@@ -292,6 +292,17 @@ def register_page(request: Request):
     return _render_auth(request, "register.html", invites_required=invites.invites_required())
 
 
+def _normalize_email(email: str) -> str:
+    """Lowercase, strip whitespace, and strip dots from Gmail local parts."""
+    email = email.strip().lower()
+    if "@" not in email:
+        return email
+    local, domain = email.rsplit("@", 1)
+    if domain in ("gmail.com", "googlemail.com"):
+        local = local.replace(".", "")
+    return f"{local}@{domain}"
+
+
 def register_submit(
     request: Request,
     email: str = Form(...),
@@ -300,10 +311,11 @@ def register_submit(
     invite_code: str = Form(""),
 ):
     _require_multi()
-    email = email.strip().lower()
+    raw_email = email.strip().lower()
+    email = _normalize_email(raw_email)
     invite_code = (invite_code or "").strip()
     errors: list[str] = []
-    if not _EMAIL_RE.match(email):
+    if not _EMAIL_RE.match(raw_email) or not _EMAIL_RE.match(email):
         errors.append("Enter a valid email address.")
     if len(password) < _MIN_PASSWORD_LENGTH:
         errors.append(f"Password must be at least {_MIN_PASSWORD_LENGTH} characters.")

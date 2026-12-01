@@ -14,6 +14,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from fastapi import Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
@@ -269,6 +270,11 @@ def _set_session_cookie(
 def _render_auth(request: Request, template: str, status_code: int = 200, **kwargs):
     from app import render
 
+    if template == "register.html":
+        kwargs.setdefault(
+            "turnstile_site_key",
+            settings.TURNSTILE_SITE_KEY if settings.turnstile_enabled() else "",
+        )
     return render(template, request, status_code=status_code, **kwargs)
 
 
@@ -303,17 +309,53 @@ def _normalize_email(email: str) -> str:
     return f"{local}@{domain}"
 
 
+_TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+
+def _verify_turnstile(token: str, remoteip: str = "") -> bool:
+    """Verify a Cloudflare Turnstile response token server-side."""
+    token = (token or "").strip()
+    if not token:
+        return False
+    payload = {
+        "secret": settings.TURNSTILE_SECRET_KEY,
+        "response": token,
+    }
+    if remoteip:
+        payload["remoteip"] = remoteip
+    try:
+        resp = httpx.post(_TURNSTILE_VERIFY_URL, data=payload, timeout=5.0)
+        resp.raise_for_status()
+        data = resp.json()
+        return bool(data.get("success"))
+    except Exception as exc:
+        logging.getLogger("feedecho").warning("Turnstile verification failed: %s", exc)
+        return False
+
+
 def register_submit(
     request: Request,
     email: str = Form(...),
     password: str = Form(...),
     confirm: str = Form(...),
     invite_code: str = Form(""),
+    cf_turnstile_response: str = Form("", alias="cf-turnstile-response"),
 ):
     _require_multi()
     raw_email = email.strip().lower()
     email = _normalize_email(raw_email)
     invite_code = (invite_code or "").strip()
+    if settings.turnstile_enabled() and not _verify_turnstile(
+        cf_turnstile_response, _client_ip(request)
+    ):
+        return _render_auth(
+            request,
+            "register.html",
+            error="Please complete the verification challenge.",
+            email=email,
+            invite_code=invite_code,
+            invites_required=invites.invites_required(),
+        )
     errors: list[str] = []
     if not _EMAIL_RE.match(raw_email) or not _EMAIL_RE.match(email):
         errors.append("Enter a valid email address.")

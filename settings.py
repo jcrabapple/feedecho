@@ -269,6 +269,16 @@ REGISTER_DAILY_CAP = max(1, _env_int("REGISTER_DAILY_CAP", 300))
 # ON; set FEEDECHO_DISPOSABLE_EMAIL_BLOCK=0 to accept every domain.
 DISPOSABLE_EMAIL_BLOCK = env("DISPOSABLE_EMAIL_BLOCK", "1") != "0"
 
+# Cloudflare Turnstile bot protection on /register (multi mode only). Both keys
+# must be set to enable the widget and server-side verification.
+TURNSTILE_SITE_KEY = env("TURNSTILE_SITE_KEY", "")
+TURNSTILE_SECRET_KEY = env("TURNSTILE_SECRET_KEY", "")
+
+
+def turnstile_enabled() -> bool:
+    """Return True when multi-mode signup Turnstile verification is configured."""
+    return bool(MULTI and TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY)
+
 
 # ── Billing (hosted-only seam) ────────────────────────────────────────────────
 #

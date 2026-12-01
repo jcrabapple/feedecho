@@ -624,10 +624,11 @@ def register_submit(
     password: str = Form(...),
     confirm: str = Form(...),
     invite_code: str = Form(""),
+    cf_turnstile_response: str = Form("", alias="cf-turnstile-response"),
 ):
     return auth.register_submit(
         request, email=email, password=password, confirm=confirm,
-        invite_code=invite_code,
+        invite_code=invite_code, cf_turnstile_response=cf_turnstile_response,
     )
 
 
@@ -728,11 +729,21 @@ def _csp_header(path: str | None = None) -> str:
     import: the flag is env-fixed in production, and per-request composition
     keeps tests able to flip it without reimporting the app.
     """
-    wide = path is not None and path.rstrip("/") in _FORM_ACTION_WIDE_PAGES
+    clean_path = path.rstrip("/") if path is not None else ""
+    base = _CSP_BASE
+    if clean_path == "/register" and settings.turnstile_enabled():
+        base = base.replace(
+            "script-src 'self' 'unsafe-inline'; ",
+            "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; ",
+        ).replace(
+            "frame-src 'none'; ",
+            "frame-src https://challenges.cloudflare.com; ",
+        )
+    wide = path is not None and clean_path in _FORM_ACTION_WIDE_PAGES
     form_action = "form-action 'self' https:" if wide else "form-action 'self'"
     if settings.BILLING_ENABLED:
         form_action += " " + _BILLING_FORM_ACTION_ORIGINS
-    return f"{_CSP_BASE}; {form_action}"
+    return f"{base}; {form_action}"
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

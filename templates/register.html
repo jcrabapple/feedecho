@@ -33,10 +33,18 @@
                 <p class="hint">FeedEcho is in an invite-only beta. Need a code? Email <a href="mailto:support@feedecho.net">support@feedecho.net</a> and we'll send you one.</p>
             </div>
             {% endif %}
+            {% if turnstile_site_key %}
+            <div class="form-row">
+                <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}"></div>
+            </div>
+            {% endif %}
             <button type="submit" class="btn">Sign up</button>
         </form>
         <p class="auth-footer">Already have an account? <a href="/login">Log in</a></p>
         <p class="auth-footer">Signing up means agreeing to our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
     </div>
 </div>
+{% if turnstile_site_key %}
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+{% endif %}
 {% endblock %}

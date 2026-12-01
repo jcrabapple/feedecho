@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import app
 import auth
+import settings
 
 
 def test_normalize_email_strips_gmail_dots():
@@ -14,7 +15,8 @@ def test_normalize_email_strips_gmail_dots():
 
 
 @pytest.mark.multi
-def test_register_rejects_gmail_dot_trick_duplicate(db_tmp):
+def test_register_rejects_gmail_dot_trick_duplicate(db_tmp, monkeypatch):
+    monkeypatch.setattr(settings, "ALLOW_SQLITE_FALLBACK", True)
     with TestClient(app.app) as client:
         r1 = client.post(
             "/register",

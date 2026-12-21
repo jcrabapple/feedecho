@@ -280,6 +280,24 @@ def turnstile_enabled() -> bool:
     return bool(MULTI and TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY)
 
 
+# ── Tumblr OAuth 2.0 ─────────────────────────────────────────────────────────
+#
+# Tumblr API v2 requires a registered OAuth 2.0 application (created at
+# https://www.tumblr.com/oauth/apps) with a configured redirect URI
+# (<BASE_URL>/oauth/tumblr/callback). When both values are set, the Accounts
+# page offers one-click "Connect with Tumblr" OAuth 2.0 authorization.
+TUMBLR_CLIENT_ID = env("TUMBLR_CLIENT_ID", "").strip()
+TUMBLR_CLIENT_SECRET = env("TUMBLR_CLIENT_SECRET", "").strip()
+TUMBLR_CALLBACK_URL = env("TUMBLR_CALLBACK_URL", "").strip() or (
+    f"{BASE_URL.rstrip('/')}/oauth/tumblr/callback" if BASE_URL else ""
+)
+
+
+def tumblr_oauth_configured() -> bool:
+    """Return True when Tumblr OAuth 2.0 client credentials are configured."""
+    return bool(TUMBLR_CLIENT_ID and TUMBLR_CLIENT_SECRET)
+
+
 # ── Billing (hosted-only seam) ────────────────────────────────────────────────
 #
 # When True, multi-mode templates render billing UI (a "Subscribe" CTA on the

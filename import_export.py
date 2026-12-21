@@ -37,6 +37,7 @@ from github import (
     parse_repo as github_parse_repo,
     render_path as github_render_path,
 )
+from tumblr import VALID_STATES as TUMBLR_VALID_STATES, normalize_state as tumblr_normalize_state
 
 FORMAT = "feedecho-export"
 VERSION = 1
@@ -63,6 +64,10 @@ _ACCOUNTS = [
     ("github", "github_accounts", [
         "name", "repo", "branch", "token", "committer_name", "committer_email",
     ], ("repo", "branch")),
+    ("tumblr", "tumblr_accounts", [
+        "name", "blog_name", "blog_uuid", "blog_url", "tumblr_user",
+        "access_token", "refresh_token", "token_expires_at",
+    ], ("blog_uuid",)),
 ]
 
 ACCOUNT_TYPES = tuple(section for section, *_ in _ACCOUNTS)
@@ -80,6 +85,7 @@ _CREDENTIAL_COLS = {
     "discord": {"webhook_url"},
     "telegram": {"bot_token"},
     "github": {"token"},
+    "tumblr": {"access_token", "refresh_token"},
 }
 
 # Required columns per account section: NOT NULL in the schema (database.py)
@@ -98,6 +104,7 @@ _REQUIRED_ACCOUNT_FIELDS = {
     "telegram": ("name", "bot_token", "chat_id"),
     "webhook": ("name", "url"),
     "github": ("name", "repo", "token"),
+    "tumblr": ("name", "blog_name", "blog_uuid", "access_token"),
 }
 
 # The one credential a user can CLEAR without deleting the account row: the
@@ -115,7 +122,7 @@ _ECHO_COLS = [
     "feed_id", "destination_type", "destination_id", "template", "visibility",
     "enabled", "filter_keywords", "filter_mode", "content_warning",
     "attach_image", "render_html", "use_markdown", "delivery_mode", "drip_limit",
-    "github_path", "github_commit",
+    "github_path", "github_commit", "tumblr_state", "tumblr_tags",
 ]
 
 _VALID_VISIBILITY = ("public", "unlisted", "private", "direct")
@@ -366,6 +373,17 @@ def _normalize_account(section: str, account: dict) -> None:
             account["repo"] = github_parse_repo(account.get("repo") or "")
         except ValueError as e:
             raise ExportError(f"github account has an invalid 'repo': {e}") from e
+    if section == "tumblr":
+        if not isinstance(account.get("blog_url"), str):
+            account["blog_url"] = ""
+        if not isinstance(account.get("tumblr_user"), str):
+            account["tumblr_user"] = ""
+        if not isinstance(account.get("refresh_token"), str):
+            account["refresh_token"] = ""
+        if not account.get("token_expires_at"):
+            account["token_expires_at"] = None
+        elif not isinstance(account.get("token_expires_at"), str):
+            account["token_expires_at"] = str(account["token_expires_at"])
 
 
 def _validate_account(section: str, account: dict, record_id) -> None:
@@ -690,12 +708,22 @@ def import_data(db, uid: int, payload: dict) -> dict:
                 continue
             github_path = candidate
             github_commit = str(echo.get("github_commit") or "").strip()
+        tumblr_state = ""
+        tumblr_tags = ""
+        if dest_type == "tumblr":
+            raw_state = str(echo.get("tumblr_state") or "published").strip().lower()
+            tumblr_state = (
+                tumblr_normalize_state(raw_state)
+                if raw_state in TUMBLR_VALID_STATES
+                else "published"
+            )
+            tumblr_tags = str(echo.get("tumblr_tags") or "").strip()[:1000]
         db.execute(
             "INSERT INTO echoes (feed_id, destination_type, destination_id, template,"
             " visibility, enabled, filter_keywords, filter_mode, content_warning,"
             " attach_image, render_html, use_markdown, delivery_mode, drip_limit,"
-            " github_path, github_commit, user_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " github_path, github_commit, tumblr_state, tumblr_tags, user_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 new_feed,
                 dest_type,
@@ -715,6 +743,8 @@ def import_data(db, uid: int, payload: dict) -> dict:
                 drip,
                 github_path,
                 github_commit,
+                tumblr_state,
+                tumblr_tags,
                 uid,
             ),
         )

@@ -109,6 +109,21 @@ from github import (
     render_path as github_render_path,
     send_file as github_send_file,
 )
+from tumblr import (
+    MAX_IMAGES as TUMBLR_MAX_IMAGES,
+    MAX_IMAGE_BYTES as TUMBLR_MAX_IMAGE_BYTES,
+    TUMBLR_IMAGE_TYPES,
+    TumblrAuthError,
+    TumblrError,
+    TumblrNotFoundError,
+    TumblrRateLimitError,
+    TumblrRejectedError,
+    build_npf_blocks as tumblr_build_npf_blocks,
+    create_post as tumblr_create_post,
+    normalize_state as tumblr_normalize_state,
+    refresh_access_token as tumblr_refresh_access_token,
+    token_needs_refresh as tumblr_token_needs_refresh,
+)
 from notify import (
     max_attempts,
     next_retry_delay,
@@ -3296,16 +3311,271 @@ def _send_github(
     )
 
 
-# Strategy registry: destination_type -> sender. All eight share the
+def _persist_tumblr_tokens(
+    account_id: int,
+    user_id: int,
+    tumblr_user: str,
+    tokens: dict,
+) -> None:
+    """Persist refreshed Tumblr OAuth 2.0 tokens.
+
+    Tumblr can rotate refresh tokens on refresh. Because every blog connected
+    in one OAuth flow belongs to the same Tumblr user and initially shares the
+    same refresh token, syncing sibling rows for ``(user_id, tumblr_user)``
+    prevents other blogs from breaking on their next post.
+    """
+    enc_access = encrypt_secret(tokens["access_token"])
+    enc_refresh = encrypt_secret(tokens["refresh_token"]) if tokens.get("refresh_token") else ""
+    expires_at = tokens.get("expires_at") or None
+    with get_db() as db:
+        if tumblr_user:
+            db.execute(
+                """UPDATE tumblr_accounts
+                      SET access_token = ?, refresh_token = ?, token_expires_at = ?
+                    WHERE user_id = ? AND (id = ? OR tumblr_user = ?)""",
+                (enc_access, enc_refresh, expires_at, user_id, account_id, tumblr_user),
+            )
+        else:
+            db.execute(
+                """UPDATE tumblr_accounts
+                      SET access_token = ?, refresh_token = ?, token_expires_at = ?
+                    WHERE id = ? AND user_id = ?""",
+                (enc_access, enc_refresh, expires_at, account_id, user_id),
+            )
+
+
+def _prepare_tumblr_images(
+    echo, item: FeedItem
+) -> list[tuple[bytes, str, str]]:
+    """Fetch, validate/downscale, and alt-text up to TUMBLR_MAX_IMAGES images.
+
+    Runs before the claim guard; individual image failures degrade gracefully
+    so a broken image host never blocks the text post.
+    """
+    entries = _item_image_entries(item, limit=TUMBLR_MAX_IMAGES)
+    if not entries:
+        return []
+    prepared: list[tuple[bytes, str, str]] = []
+    for entry in entries:
+        image_result = fetch_image(entry["url"])
+        if not image_result:
+            logger.info(
+                "Echo %s: Tumblr image fetch failed for %s, skipping",
+                echo["id"], entry["url"],
+            )
+            continue
+        img_bytes, img_type = image_result
+        if img_type not in TUMBLR_IMAGE_TYPES or len(img_bytes) > TUMBLR_MAX_IMAGE_BYTES:
+            resized = images.downscale_image(
+                img_bytes, img_type, max_bytes=TUMBLR_MAX_IMAGE_BYTES
+            )
+            if not resized or resized[1] not in TUMBLR_IMAGE_TYPES:
+                logger.info(
+                    "Echo %s: Tumblr image %s unsupported or over %d-byte cap, skipping",
+                    echo["id"], entry["url"], TUMBLR_MAX_IMAGE_BYTES,
+                )
+                continue
+            img_bytes, img_type = resized
+        alt = _resolve_alt_text(echo, item, entry["alt"], img_bytes, img_type)
+        prepared.append((img_bytes, img_type, alt))
+    return prepared
+
+
+def _send_tumblr(
+    echo,
+    item: FeedItem,
+    content: str,
+    account_id: int,
+    posted_id: int,
+    claim_token: str,
+) -> bool:
+    """Dispatch one rendered item to a Tumblr blog via NPF (API v2).
+
+    Proactively refreshes expiring OAuth 2.0 access tokens and retries once
+    on 401 via a bounded ``while`` loop, persisting rotated tokens across all
+    sibling blogs of the same Tumblr user. Auth/revoked-refresh failures,
+    vanished blogs (404), and payload rejections (400/422) are permanent;
+    rate limits (429 / 403 code 8023) and 5xx ride the transient retry path.
+    """
+    account, fail_result = _destination_account(
+        "tumblr_accounts", account_id, echo, posted_id, claim_token,
+        "Tumblr account", user_scoped=True,
+    )
+    if account is None:
+        return bool(fail_result)
+
+    try:
+        access_token = decrypt_secret(account["access_token"])
+        refresh_token = (
+            decrypt_secret(account["refresh_token"])
+            if account["refresh_token"]
+            else ""
+        )
+    except ValueError:
+        logger.exception("Echo %s: tumblr credential decryption failed", echo["id"])
+        return _fail_post(
+            posted_id, claim_token, echo["id"],
+            "Tumblr credential could not be decrypted", permanent=True,
+        )
+
+    raw_state = (
+        echo["tumblr_state"] if "tumblr_state" in echo.keys() else ""
+    ) or "published"
+    try:
+        state = tumblr_normalize_state(raw_state)
+    except ValueError:
+        state = "published"
+
+    rendered_tags = ""
+    raw_tags_tpl = (
+        echo["tumblr_tags"] if "tumblr_tags" in echo.keys() else ""
+    ) or ""
+    if raw_tags_tpl.strip():
+        feed_name = ""
+        with get_db() as db:
+            feed = db.execute(
+                "SELECT name FROM feeds WHERE id = ?", (echo["feed_id"],)
+            ).fetchone()
+        if feed is not None:
+            feed_name = feed["name"] or ""
+        try:
+            rendered_tags = render_template(raw_tags_tpl, item, feed_name=feed_name)
+        except Exception as e:
+            logger.warning(
+                "Echo %s: tumblr_tags template failed (%s); posting without tags",
+                echo["id"], e,
+            )
+            rendered_tags = ""
+
+    rich = "content_html" in (echo["template"] or "")
+    blocks = tumblr_build_npf_blocks(content or "", rich=rich)
+    media_files = _prepare_tumblr_images(echo, item) if _echo_attach_image(echo) else []
+    if not blocks and not media_files:
+        return _fail_post(
+            posted_id, claim_token, echo["id"],
+            "Rendered Tumblr post was empty", permanent=True,
+        )
+
+    tumblr_user = account["tumblr_user"] or ""
+    user_id = echo["user_id"]
+    refreshed_once = False
+
+    if refresh_token and tumblr_token_needs_refresh(account["token_expires_at"]):
+        try:
+            new_tokens = tumblr_refresh_access_token(refresh_token)
+            _persist_tumblr_tokens(account["id"], user_id, tumblr_user, new_tokens)
+            access_token = new_tokens["access_token"]
+            refresh_token = new_tokens["refresh_token"]
+            refreshed_once = True
+        except TumblrRateLimitError as e:
+            return _fail_post(
+                posted_id, claim_token, echo["id"], f"Tumblr token refresh rate-limited: {e}"
+            )
+        except TumblrAuthError as e:
+            logger.error("Echo %s: Tumblr token refresh refused: %s", echo["id"], e)
+            return _fail_post(
+                posted_id, claim_token, echo["id"],
+                f"Tumblr delivery refused: {e}", permanent=True,
+            )
+        except TumblrError as e:
+            logger.exception("Echo %s: Tumblr token refresh failed", echo["id"])
+            return _fail_post(
+                posted_id, claim_token, echo["id"], f"Tumblr delivery failed: {e}"
+            )
+
+    if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "Tumblr"):
+        return False
+
+    source_url = (item.get("link") or "").strip()
+    attempts = 0
+    result = None
+    while attempts < 2:
+        attempts += 1
+        try:
+            result = tumblr_create_post(
+                access_token=access_token,
+                blog_uuid=account["blog_uuid"],
+                content_blocks=blocks,
+                state=state,
+                tags=rendered_tags,
+                source_url=source_url,
+                media_files=media_files or None,
+                blog_url=account["blog_url"] or "",
+            )
+            break
+        except TumblrAuthError as e:
+            if not refreshed_once and refresh_token:
+                refreshed_once = True
+                try:
+                    new_tokens = tumblr_refresh_access_token(refresh_token)
+                    _persist_tumblr_tokens(
+                        account["id"], user_id, tumblr_user, new_tokens
+                    )
+                    access_token = new_tokens["access_token"]
+                    refresh_token = new_tokens["refresh_token"]
+                except TumblrRateLimitError as re_err:
+                    return _fail_post(
+                        posted_id, claim_token, echo["id"],
+                        f"Tumblr token refresh rate-limited: {re_err}",
+                    )
+                except TumblrAuthError as re_auth:
+                    logger.error("Echo %s: Tumblr refresh refused: %s", echo["id"], re_auth)
+                    return _fail_post(
+                        posted_id, claim_token, echo["id"],
+                        f"Tumblr delivery refused: {re_auth}", permanent=True,
+                    )
+                except TumblrError as re_err:
+                    logger.exception("Echo %s: Tumblr refresh failed", echo["id"])
+                    return _fail_post(
+                        posted_id, claim_token, echo["id"],
+                        f"Tumblr delivery failed: {re_err}",
+                    )
+                if not _guard_claim(
+                    posted_id, claim_token, echo["id"], item["id"], "Tumblr"
+                ):
+                    return False
+                continue
+            logger.error("Echo %s: Tumblr delivery refused: %s", echo["id"], e)
+            return _fail_post(
+                posted_id, claim_token, echo["id"],
+                f"Tumblr delivery refused: {e}", permanent=True,
+            )
+        except TumblrRateLimitError as e:
+            return _fail_post(
+                posted_id, claim_token, echo["id"], f"Tumblr delivery rate-limited: {e}"
+            )
+        except (TumblrNotFoundError, TumblrRejectedError) as e:
+            logger.error("Echo %s: Tumblr delivery refused: %s", echo["id"], e)
+            return _fail_post(
+                posted_id, claim_token, echo["id"],
+                f"Tumblr delivery refused: {e}", permanent=True,
+            )
+        except TumblrError as e:
+            logger.exception("Echo %s: Tumblr delivery failed", echo["id"])
+            return _fail_post(
+                posted_id, claim_token, echo["id"], f"Tumblr delivery failed: {e}"
+            )
+        except Exception:
+            logger.exception("Echo %s: Tumblr delivery failed unexpectedly", echo["id"])
+            return _fail_post(
+                posted_id, claim_token, echo["id"], "Tumblr delivery failed"
+            )
+
+    return _finalize_success(
+        posted_id, claim_token, echo["id"], post_url=(result or {}).get("post_url", "")
+    )
+
+
+# Strategy registry: destination_type -> sender. All nine share the
 # (echo, item, content, account_id, posted_id, claim_token) -> bool shape
 # except _send_webhook, which additionally needs feed_name for its payload
 # template — handled as a special case in _render_and_dispatch rather than
-# forcing an unused parameter onto the other seven. Replaces an 8-arm
-# if/elif chain that was hand-copied in at least four other places
-# (add_echo/edit_echo's destination-field resolution, echoes.html's
-# destination-type badge, and the two account-table registries in app.py
-# and import_export.py) — this is the one place a destination TYPE maps to
-# posting BEHAVIOR, as opposed to a table name or form field.
+# forcing an unused parameter onto the others. Replaces an if/elif chain that
+# was hand-copied in at least four other places (add_echo/edit_echo's
+# destination-field resolution, echoes.html's destination-type badge, and the
+# two account-table registries in app.py and import_export.py) — this is the
+# one place a destination TYPE maps to posting BEHAVIOR, as opposed to a table
+# name or form field.
 _DESTINATION_HANDLERS: dict[str, Callable[[dict, FeedItem, str, int, int, str], bool]] = {
     "mastodon": _send_mastodon,
     "email": _send_email_echo,
@@ -3315,6 +3585,7 @@ _DESTINATION_HANDLERS: dict[str, Callable[[dict, FeedItem, str, int, int, str], 
     "discord": _send_discord,
     "telegram": _send_telegram,
     "github": _send_github,
+    "tumblr": _send_tumblr,
 }
 
 

@@ -88,6 +88,13 @@ tags: {{ tags }}
 {{ content }}
 {{ link }}</pre>{% endraw %}
     <p class="hint">The <strong>commit message template</strong> is optional and defaults to {% raw %}<code>Add {{ title }}</code>{% endraw %}. Successful deliveries link straight to the file on GitHub from post history.</p>
+    <h3>Tumblr</h3>
+    <ol class="howto-steps">
+        <li>If you self-host FeedEcho, register an application at <a href="https://www.tumblr.com/oauth/apps" rel="noopener noreferrer">tumblr.com/oauth/apps</a> with the OAuth 2 redirect URL set to <code>&lt;your-base-url&gt;/oauth/tumblr/callback</code>, then set <code>FEEDECHO_TUMBLR_CLIENT_ID</code> and <code>FEEDECHO_TUMBLR_CLIENT_SECRET</code>.</li>
+        <li>Open <a href="/accounts">Accounts</a>, expand <strong>Tumblr</strong>, and click <strong>Connect with Tumblr</strong>. FeedEcho discovers every blog on your Tumblr account and refreshes OAuth tokens automatically.</li>
+        <li>When creating an echo to a Tumblr blog, choose a <strong>Post State</strong> (<code>Published</code>, <code>Draft</code>, <code>Queue</code>, or <code>Private</code>) and an optional comma-separated <strong>Tags template</strong> such as {% raw %}<code>{{ tags | join(', ') }}</code>{% endraw %}.</li>
+        <li>Turn on <strong>Attach image</strong> to upload up to 4 images with alt text, or include {% raw %}<code>{{ content_html }}</code>{% endraw %} in your echo template to convert rich article HTML (headings, quotes, lists, bold, italic, and links) into Tumblr NPF blocks automatically.</li>
+    </ol>
 </section>
 
 <section>
@@ -101,7 +108,7 @@ tags: {{ tags }}
             <ul>
                 <li><strong>Filter keywords</strong> — post only items containing a keyword, or skip items containing it. Comma-separated, case-insensitive. Plain text matches title and summary; prefixes <code>tag:</code>, <code>author:</code>, <code>url:</code> (or <code>link:</code>), and <code>content:</code> match that field.</li>
                 <li><strong>Content warning</strong> — for Mastodon, adds a spoiler label and marks posts sensitive.</li>
-                <li><strong>Attach image</strong> — include the item's images with the post where the destination supports media uploads (up to 4 on Mastodon and Bluesky; email embeds up to 4 inline; Matrix, micro.blog, and Discord use the first).</li>
+                <li><strong>Attach image</strong> — include the item's images with the post where the destination supports media uploads (up to 4 on Mastodon, Bluesky, and Tumblr; email embeds up to 4 inline; Matrix, micro.blog, and Discord use the first).</li>
                 <li><strong>Alt text precedence</strong> — each echo follows its feed's setting. By default, the feed's description wins and the vision API is used only when the feed has none. Edit the feed on the <a href="/feeds">Feeds</a> page and turn on <strong>Prefer AI alt text over the feed's own</strong> to prefer the generated description instead. Enable the vision API in <a href="/settings">Settings</a> first. If it is disabled, the request fails, or the provider returns nothing, FeedEcho falls back to the feed's description.</li>
                 <li><strong>Render body as HTML</strong> — email destinations, instant mode only: the email's HTML part is your template output as-is. Combine with {% raw %}<code>{{ content_html }}</code>{% endraw %} in the template to keep the article's formatting and links. Digests stay text-only.</li>
                 <li><strong>Links and hashtags</strong> — URLs in the post text stay clickable and <code>#hashtags</code> become real, searchable tags on Mastodon and Bluesky. On Bluesky, {% raw %}<code>{{ content_html }}</code>{% endraw %} also renders as clean text: links inside the article become clickable Bluesky links instead of raw HTML tags.</li>

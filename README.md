@@ -4,7 +4,7 @@
   <p><em>Your feeds, echoed everywhere.</em></p>
 </div>
 
-Self-hosted RSS feed cross-poster. Route items from RSS, Atom, and JSON feeds to Mastodon, Bluesky, micro.blog, Matrix, Discord, Telegram, generic webhooks, GitHub repositories, and email using configurable templates.
+Self-hosted RSS feed cross-poster. Route items from RSS, Atom, and JSON feeds to Mastodon, Bluesky, micro.blog, Tumblr, Matrix, Discord, Telegram, generic webhooks, GitHub repositories, and email using configurable templates.
 
 Inspired by, and built as a replacement for [Echofeed](https://rknight.me/blog/shutting-down-echofeed/), which began shutting down in August 2026.
 
@@ -21,8 +21,9 @@ A hosted version with accounts, plans, and a 14-day free trial is live at [feede
 - **Telegram support** — connect a bot token + chat; posts land in the chat (public channels get a t.me link in post history)
 - **Generic webhooks** — POST items as JSON to any HTTP endpoint: Slack and Mattermost incoming webhooks, ntfy, Gotify, Zapier, n8n, push services like brrr, or anything you run yourself (optional custom JSON body template per endpoint)
 - **GitHub** — write each item as a markdown file into a repository through the contents API: a static-site content folder, a link log, or a feed backup. Each echo carries a file-path template (with the `| slug` filter for filename-safe titles) and an optional commit-message template; your echo template becomes the file body, so front matter is just template text
+- **Tumblr support** — connect via OAuth 2.0 (`FEEDECHO_TUMBLR_CLIENT_ID` / `FEEDECHO_TUMBLR_CLIENT_SECRET`); FeedEcho discovers every blog on the account, refreshes short-lived access tokens automatically, and posts using Tumblr's Neue Post Format (NPF) with per-echo post state (`published`, `draft`, `queue`, `private`), optional tags template, up to 4 uploaded images with alt text, and HTML-to-NPF rich formatting when templates use `{{ content_html }}`
 - **Template engine** — sandboxed Jinja2 templates with conditionals, filters, and a live Preview button: `{{ title }}`, `{{ link }}`, `{{ content_link }}`, `{{ summary }}`, `{{ content }}`, `{{ content_html }}` (sanitized HTML passthrough for markup-aware destinations), `{{ author }}`, `{{ date }}`, `{{ date_iso }}`, `{{ date_short }}`, `{{ tags }}`, `{{ hashtags }}`, `{{ categories }}` (RSS/Atom category domains), `{{ image_url }}`, `{{ feed_name }}`, and the full `{{ item }}` dict
-- **Multiple accounts** — post to multiple Mastodon instances, Bluesky accounts, micro.blog blogs, Matrix rooms, Discord channels, Telegram chats, webhook endpoints, and GitHub repositories
+- **Multiple accounts** — post to multiple Mastodon instances, Bluesky accounts, micro.blog blogs, Tumblr blogs, Matrix rooms, Discord channels, Telegram chats, webhook endpoints, and GitHub repositories
 - **Per-feed poll intervals** — each feed checked on its own schedule
 - **Built-in feed reader** — read items in place instead of a third-party app: folders with OPML import/export, unread and starred tracking with CSV/JSON export of starred items, saved searches, a full-text view, and a compose desk that turns any item into a post without leaving FeedEcho
 - **Post history** with success/failure tracking, error messages, and per-feed / per-destination filtering
@@ -117,6 +118,8 @@ Updating later? A running install does not pick up new releases by itself. See [
 | `FEEDECHO_ALLOW_BACKDATED_ENTRIES` | no | Set to `1` to deliver feed items that appear positionally older than the cursor but whose publish date is within `FEEDECHO_MAX_BACKDATED_ENTRY_DAYS` of now. Off by default. |
 | `FEEDECHO_MAX_BACKDATED_ENTRY_DAYS` | no | How many days back to accept backdated entries (default `3`). Only consulted when `FEEDECHO_ALLOW_BACKDATED_ENTRIES=1`. |
 | `FEEDECHO_BOOSTER_URL` / `FEEDECHO_BOOSTER_TOKEN` | no | FeedBooster service URL and shared token. When both are set, Mastodon destinations get a Boost toggle — per account on /accounts and per echo on /echoes (echoed posts are announced by the booster's fediverse account). Without them, the feature is hidden and inert. |
+| `FEEDECHO_TUMBLR_CLIENT_ID` / `FEEDECHO_TUMBLR_CLIENT_SECRET` | for Tumblr OAuth | Tumblr OAuth 2.0 application credentials from `https://www.tumblr.com/oauth/apps` (with callback URL `<BASE_URL>/oauth/tumblr/callback`). When both are set, `/accounts` offers one-click **Connect with Tumblr**. |
+| `FEEDECHO_TUMBLR_CALLBACK_URL` | no | Override the Tumblr OAuth 2.0 callback URL. Defaults to `<FEEDECHO_BASE_URL>/oauth/tumblr/callback` (or the request origin if `FEEDECHO_BASE_URL` is unset). |
 
 Behind a reverse proxy (nginx, Caddy, Traefik), point the proxy at port `8453` and set `FEEDECHO_CALLBACK_URL` to the public HTTPS URL.
 
@@ -274,6 +277,15 @@ On NixOS, see [`nix/README.md`](nix/README.md).
 - GitHub is deliberately **not offered in the Reader's Compose/Shout picker**: a compose post has no per-echo file path template, so there is no filename to write to. Use an echo (or the queue, for a github echo) to deliver to a repository.
 - A github account whose token was cleared with the `{}` sentinel on the connect form is **omitted from exports**, together with every echo pointing at it — a cleared token cannot pass import validation, and one blank required field would make the whole export document unimportable.
 
+### Tumblr details
+
+- Tumblr uses **OAuth 2.0** (`basic write offline_access`). Register an application at [tumblr.com/oauth/apps](https://www.tumblr.com/oauth/apps) with the OAuth 2 redirect URL set to `<your-base-url>/oauth/tumblr/callback`, and set `FEEDECHO_TUMBLR_CLIENT_ID` and `FEEDECHO_TUMBLR_CLIENT_SECRET`.
+- Click **Connect with Tumblr** under the Tumblr section on `/accounts`. FeedEcho discovers every blog on the authorized account via `GET /v2/user/info` and stores one row per blog keyed by Tumblr's immutable blog UUID (`t:...`), so blog renames and custom domains never break echoes.
+- Tumblr access tokens are short-lived (~42 minutes). FeedEcho proactively refreshes expiring tokens before posting, retries once on 401, and syncs rotated refresh tokens across all sibling blogs belonging to the same Tumblr user. Access and refresh tokens are encrypted at rest whenever `FEEDECHO_CREDENTIAL_KEY` is set and are never rendered in the UI or logged.
+- Posts use Tumblr's **Neue Post Format (NPF)** (`POST /v2/blog/{uuid}/posts`). Plain-text templates split into paragraph blocks with bare `http(s)://` URLs auto-linked; templates using `{{ content_html }}` automatically convert sanitized HTML into NPF blocks (headings, blockquotes, lists, bold, italic, strikethrough, inline links). Feed item links are passed as `source_url`.
+- Each Tumblr echo supports a **Post State** (`published`, `draft`, `queue`, `private`), an optional comma-separated **Tags template** (Jinja2 allowed, e.g. `{{ tags | join(', ') }}`), and up to **4 attached images** uploaded via multipart NPF with alt text when **Attach image** is enabled.
+- Revoked/expired refresh tokens (401/403), missing blogs (404), and invalid NPF payloads (400/422) fail permanently until reconnected or fixed; rate limits (429 and Tumblr's daily post cap error code 8023) and 5xx ride the normal retry pipeline. Success records the post's `post_url` in post history.
+
 ### FeedBooster details
 
 - When a booster is configured (`FEEDECHO_BOOSTER_URL` + `FEEDECHO_BOOSTER_TOKEN`; the hosted service runs one at `@feedbooster@feedecho.net`), each Mastodon account row on `/accounts` gains a **Boost: On/Off** toggle.
@@ -407,6 +419,9 @@ Only the endpoints that require unauthenticated access (OAuth callback, health c
 | `FEEDECHO_ALLOW_INSECURE` | Boot single-user mode with no auth at all | Unset (auth required) |
 | `FEEDECHO_CREDENTIAL_KEY` | Fernet key encrypting third-party credentials at rest | Unset (plaintext in single mode; required in multi mode) |
 | `FEEDECHO_CALLBACK_URL` | Public URL for OAuth callback | `<FEEDECHO_BASE_URL>/oauth/callback`, else `https://feedecho.example.com/oauth/callback` |
+| `FEEDECHO_TUMBLR_CLIENT_ID` | Tumblr OAuth 2.0 client ID (OAuth consumer key) | Unset (Tumblr OAuth connect disabled) |
+| `FEEDECHO_TUMBLR_CLIENT_SECRET` | Tumblr OAuth 2.0 client secret | Unset (Tumblr OAuth connect disabled) |
+| `FEEDECHO_TUMBLR_CALLBACK_URL` | Public URL for Tumblr OAuth 2.0 callback | `<FEEDECHO_BASE_URL>/oauth/tumblr/callback`, else request origin |
 | `FEEDECHO_APP_WEBSITE` | Website registered with the Mastodon OAuth app (the link on posts) | `FEEDECHO_BASE_URL`, else `https://github.com/jcrabapple/feedecho` |
 | `FEEDECHO_DB_PATH` | Path to SQLite database | `./feedecho.db` |
 

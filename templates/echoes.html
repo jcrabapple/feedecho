@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}FeedEcho — Echoes{% endblock %}
 {% block content %}
-{% set has_destination = mastodon_accounts or email_accounts or bluesky_accounts or microblog_accounts or matrix_accounts or discord_accounts or telegram_accounts or webhook_accounts or github_accounts %}
+{% set has_destination = mastodon_accounts or email_accounts or bluesky_accounts or microblog_accounts or matrix_accounts or discord_accounts or telegram_accounts or webhook_accounts or github_accounts or tumblr_accounts %}
 
 <div class="page-header">
     <div class="page-header-text">
@@ -75,6 +75,9 @@
                             {% if github_accounts %}
                             <option value="github">GitHub Repository</option>
                             {% endif %}
+                            {% if tumblr_accounts %}
+                            <option value="tumblr">Tumblr Blog</option>
+                            {% endif %}
                         </select>
                     </label>
                 </div>
@@ -82,7 +85,7 @@
                 {# The first <option> in #destination-type is whichever account type exists
                    first in the same if-chain below. Its field block starts visible and the
                    rest hidden server-side so there is no flash on load. #}
-                {% set first_dest = 'mastodon' if mastodon_accounts else ('email' if email_accounts else ('bluesky' if bluesky_accounts else ('microblog' if microblog_accounts else ('matrix' if matrix_accounts else ('discord' if discord_accounts else ('telegram' if telegram_accounts else ('webhook' if webhook_accounts else ('github' if github_accounts else '')))))))) %}
+                {% set first_dest = 'mastodon' if mastodon_accounts else ('email' if email_accounts else ('bluesky' if bluesky_accounts else ('microblog' if microblog_accounts else ('matrix' if matrix_accounts else ('discord' if discord_accounts else ('telegram' if telegram_accounts else ('webhook' if webhook_accounts else ('github' if github_accounts else ('tumblr' if tumblr_accounts else ''))))))))) %}
                 {% macro dest_hidden(dest) %}{% if dest != first_dest %} style="display: none;"{% endif %}{% endmacro %}
 
                 <div class="dest-block" id="mastodon-fields"{{ dest_hidden('mastodon') }}>
@@ -227,6 +230,33 @@
                         </div>
                     </div>
                 </div>
+
+                <div class="dest-block" id="tumblr-fields"{{ dest_hidden('tumblr') }}>
+                    <div class="form-row">
+                        <label>Tumblr Blog
+                            <select name="tumblr_account_id">
+                                {% for account in tumblr_accounts %}
+                                <option value="{{ account.id }}">{{ account.name }} ({{ account.blog_name }})</option>
+                                {% endfor %}
+                            </select>
+                        </label>
+                        <label>Post State
+                            <select name="tumblr_state">
+                                <option value="published">Published</option>
+                                <option value="draft">Draft</option>
+                                <option value="queue">Queue</option>
+                                <option value="private">Private</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-field">
+                            <label for="echo-tumblr-tags">Tags template (optional)</label>
+                            {% raw %}<input type="text" id="echo-tumblr-tags" name="tumblr_tags" placeholder="{{ tags | join(', ') }}" aria-describedby="echo-tumblr-tags-hint">{% endraw %}
+                            <span class="hint" id="echo-tumblr-tags-hint">Comma-separated Tumblr tags (Jinja2 allowed, e.g. <code>{% raw %}rss, {{ tags | join(', ') }}{% endraw %}</code>). Templates using <code>{% raw %}{{ content_html }}{% endraw %}</code> automatically convert rich HTML to Tumblr NPF blocks.</span>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div class="form-section">
@@ -286,7 +316,7 @@
                     <div class="check-field" id="attach-image-fields">
                         <input type="checkbox" id="echo-attach-image" name="attach_image" value="true" aria-describedby="echo-attach-image-hint">
                         <label for="echo-attach-image">Attach image</label>
-                        <span class="hint" id="echo-attach-image-hint">Attach the feed item's images. Mastodon and Bluesky attach up to 4 with alt text where available; email embeds up to 4 inline in instant mode; Matrix, micro.blog, and Discord use the first image. Webhook deliveries always include image_url in the payload.</span>
+                        <span class="hint" id="echo-attach-image-hint">Attach the feed item's images. Mastodon, Bluesky, and Tumblr attach up to 4 with alt text where available; email embeds up to 4 inline in instant mode; Matrix, micro.blog, and Discord use the first image. Webhook deliveries always include image_url in the payload.</span>
                     </div>
                 </div>
 
@@ -360,6 +390,8 @@
             data-drip-limit="{{ echo.drip_limit }}"
             data-github-path="{{ echo.github_path | e if echo.github_path else '' }}"
             data-github-commit="{{ echo.github_commit | e if echo.github_commit else '' }}"
+            data-tumblr-state="{{ echo.tumblr_state | e if echo.tumblr_state else 'published' }}"
+            data-tumblr-tags="{{ echo.tumblr_tags | e if echo.tumblr_tags else '' }}"
             data-enabled="{{ echo.enabled }}">
             <td data-label="Feed"><strong>{{ echo.feed_name }}</strong></td>
             <td data-label="Destination">
@@ -383,11 +415,13 @@
                         <span class="badge badge-info">Webhook</span>
                         {% elif echo.destination_type == 'github' %}
                         <span class="badge badge-info">GitHub</span>
+                        {% elif echo.destination_type == 'tumblr' %}
+                        <span class="badge badge-info">Tumblr</span>
                         {% endif %}
                     </span>
                     <code class="dest-name">{{ echo.destination_name }}</code>
                 </span>
-                {% set has_badges = echo.filter_keywords or echo.content_warning or echo.attach_image or (echo.destination_type in ('email', 'matrix') and echo.render_html) or (echo.destination_type == 'mastodon' and echo.use_markdown) or echo.delivery_mode in ('queue', 'review') or (echo.destination_type == 'email' and echo.delivery_mode == 'digest') or (echo.destination_type == 'github' and echo.github_path) or (echo.drip_limit and echo.delivery_mode != 'digest') %}
+                {% set has_badges = echo.filter_keywords or echo.content_warning or echo.attach_image or (echo.destination_type in ('email', 'matrix') and echo.render_html) or (echo.destination_type == 'mastodon' and echo.use_markdown) or echo.delivery_mode in ('queue', 'review') or (echo.destination_type == 'email' and echo.delivery_mode == 'digest') or (echo.destination_type == 'github' and echo.github_path) or (echo.destination_type == 'tumblr' and ((echo.tumblr_state and echo.tumblr_state != 'published') or echo.tumblr_tags)) or (echo.drip_limit and echo.delivery_mode != 'digest') %}
                 {% if has_badges %}
                 <div class="echo-badges">
                     {% if echo.filter_keywords %}
@@ -417,13 +451,19 @@
                     {% if echo.destination_type == 'github' and echo.github_path %}
                     <span class="badge badge-muted" title="GitHub file path template">path: {{ echo.github_path }}</span>
                     {% endif %}
+                    {% if echo.destination_type == 'tumblr' and echo.tumblr_state and echo.tumblr_state != 'published' %}
+                    <span class="badge badge-muted" title="Tumblr post state">{{ echo.tumblr_state | upper }}</span>
+                    {% endif %}
+                    {% if echo.destination_type == 'tumblr' and echo.tumblr_tags %}
+                    <span class="badge badge-muted" title="Tumblr tags template">tags: {{ echo.tumblr_tags }}</span>
+                    {% endif %}
                     {% if echo.drip_limit and echo.delivery_mode != 'digest' %}
                     <span class="badge badge-warning">DRIP {{ echo.drip_limit }}/h</span>
                     {% endif %}
                 </div>
                 {% endif %}
             </td>
-            <td data-label="Visibility">{{ '—' if echo.destination_type in ('bluesky', 'microblog', 'matrix', 'discord', 'telegram', 'webhook', 'github') else echo.visibility }}</td>
+            <td data-label="Visibility">{{ '—' if echo.destination_type in ('bluesky', 'microblog', 'matrix', 'discord', 'telegram', 'webhook', 'github', 'tumblr') else echo.visibility }}</td>
             <td data-label="Status">
                 {% if echo.enabled %}
                 <span class="badge badge-success">Enabled</span>
@@ -490,6 +530,9 @@
 </script>
 <script id="github-options" type="text/html">
     {% for a in github_accounts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.repo }}, {{ a.branch }})</option>{% endfor %}
+</script>
+<script id="tumblr-options" type="text/html">
+    {% for a in tumblr_accounts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.blog_name }})</option>{% endfor %}
 </script>
 <script id="template-vars-html" type="text/html">
     <summary>Available template variables</summary>

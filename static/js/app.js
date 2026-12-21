@@ -342,6 +342,8 @@ function editEcho(echoId) {
     const dripLimit = row.dataset.dripLimit || '0';
     const githubPath = row.dataset.githubPath || '';
     const githubCommit = row.dataset.githubCommit || '';
+    const tumblrState = row.dataset.tumblrState || 'published';
+    const tumblrTags = row.dataset.tumblrTags || '';
     const enabled = row.dataset.enabled === '1';
 
     // .trim(): an empty {% for %} still leaves newlines and indentation, which
@@ -357,6 +359,7 @@ function editEcho(echoId) {
     const telegramOpts = document.getElementById('telegram-options').innerHTML.trim();
     const webhookOpts = document.getElementById('webhook-options').innerHTML.trim();
     const githubOpts = document.getElementById('github-options').innerHTML.trim();
+    const tumblrOpts = (document.getElementById('tumblr-options')?.innerHTML || '').trim();
 
     const mastoStyle = destType === 'mastodon' ? '' : 'display:none';
     const emailStyle = destType === 'email' ? '' : 'display:none';
@@ -367,6 +370,7 @@ function editEcho(echoId) {
     const telegramStyle = destType === 'telegram' ? '' : 'display:none';
     const webhookStyle = destType === 'webhook' ? '' : 'display:none';
     const githubStyle = destType === 'github' ? '' : 'display:none';
+    const tumblrStyle = destType === 'tumblr' ? '' : 'display:none';
 
     const hasAdvanced = Boolean(
         filterKeywords.trim() || contentWarning.trim() || Number(dripLimit) > 0
@@ -396,6 +400,7 @@ function editEcho(echoId) {
                             ${telegramOpts ? '<option value="telegram"' + (destType === 'telegram' ? ' selected' : '') + '>Telegram Chat</option>' : ''}
                             ${webhookOpts ? '<option value="webhook"' + (destType === 'webhook' ? ' selected' : '') + '>Webhook</option>' : ''}
                             ${githubOpts ? '<option value="github"' + (destType === 'github' ? ' selected' : '') + '>GitHub Repository</option>' : ''}
+                            ${tumblrOpts ? '<option value="tumblr"' + (destType === 'tumblr' ? ' selected' : '') + '>Tumblr Blog</option>' : ''}
                         </select>
                     </label>
                 </div>
@@ -493,6 +498,27 @@ function editEcho(echoId) {
                         <div class="form-field">
                             <label for="edit-gh-commit-${echoId}">Commit message template (optional)</label>
                             <input type="text" id="edit-gh-commit-${echoId}" name="github_commit" value="${escapeHTML(githubCommit)}" placeholder="Add {{ title }}">
+                        </div>
+                    </div>
+                </div>
+                <div class="dest-block" id="edit-tumblr-fields-${echoId}" style="${tumblrStyle}">
+                    <div class="form-row">
+                        <label>Tumblr Blog
+                            <select name="tumblr_account_id">${tumblrOpts}</select>
+                        </label>
+                        <label>Post State
+                            <select name="tumblr_state">
+                                <option value="published"${tumblrState === 'published' ? ' selected' : ''}>Published</option>
+                                <option value="draft"${tumblrState === 'draft' ? ' selected' : ''}>Draft</option>
+                                <option value="queue"${tumblrState === 'queue' ? ' selected' : ''}>Queue</option>
+                                <option value="private"${tumblrState === 'private' ? ' selected' : ''}>Private</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-field">
+                            <label for="edit-tumblr-tags-${echoId}">Tags template (optional)</label>
+                            <input type="text" id="edit-tumblr-tags-${echoId}" name="tumblr_tags" value="${escapeHTML(tumblrTags)}" placeholder="{{ tags | join(', ') }}">
                         </div>
                     </div>
                 </div>
@@ -594,6 +620,8 @@ function editEcho(echoId) {
     if (webhookSelect) webhookSelect.value = destId;
     const githubSelect = row.querySelector('select[name="github_account_id"]');
     if (githubSelect) githubSelect.value = destId;
+    const tumblrSelect = row.querySelector('select[name="tumblr_account_id"]');
+    if (tumblrSelect) tumblrSelect.value = destId;
 
     // Sync conditional rows to the echo's current delivery mode: without this
     // a digest echo opens showing both "batch into one email" and "Max posts
@@ -618,6 +646,13 @@ function toggleDestFields() {
     document.getElementById('telegram-fields').style.display = destType === 'telegram' ? '' : 'none';
     document.getElementById('webhook-fields').style.display = destType === 'webhook' ? '' : 'none';
     document.getElementById('github-fields').style.display = destType === 'github' ? '' : 'none';
+    const tumblrRow = document.getElementById('tumblr-fields');
+    if (tumblrRow) {
+        tumblrRow.style.display = destType === 'tumblr' ? '' : 'none';
+        tumblrRow.querySelectorAll('input, select').forEach((el) => {
+            el.disabled = tumblrRow.style.display === 'none';
+        });
+    }
     const githubRow = document.getElementById('github-fields');
     if (githubRow) {
         githubRow.querySelectorAll('input, select').forEach((el) => {
@@ -662,6 +697,13 @@ function toggleEditDest(echoId) {
     document.getElementById(`edit-telegram-fields-${echoId}`).style.display = destType === 'telegram' ? '' : 'none';
     document.getElementById(`edit-webhook-fields-${echoId}`).style.display = destType === 'webhook' ? '' : 'none';
     document.getElementById(`edit-github-fields-${echoId}`).style.display = destType === 'github' ? '' : 'none';
+    const tumblrEditRow = document.getElementById(`edit-tumblr-fields-${echoId}`);
+    if (tumblrEditRow) {
+        tumblrEditRow.style.display = destType === 'tumblr' ? '' : 'none';
+        tumblrEditRow.querySelectorAll('input, select').forEach((el) => {
+            el.disabled = tumblrEditRow.style.display === 'none';
+        });
+    }
     // github path/commit inputs (and the account select) must not ride along
     // onto another destination type: hidden inputs still submit, so disable
     // everything in the github row whenever it is not the selected

@@ -680,6 +680,14 @@ def init_db_sqlite() -> None:
         _add_column_if_missing(
             db, "echoes", "github_commit", "TEXT NOT NULL DEFAULT ''"
         )
+        # Tumblr destination: per-echo post state (published/draft/queue/private)
+        # and optional comma-separated tags template ('' = not a tumblr echo).
+        _add_column_if_missing(
+            db, "echoes", "tumblr_state", "TEXT NOT NULL DEFAULT ''"
+        )
+        _add_column_if_missing(
+            db, "echoes", "tumblr_tags", "TEXT NOT NULL DEFAULT ''"
+        )
 
         db.execute("""
             CREATE TABLE IF NOT EXISTS digest_items (
@@ -873,6 +881,29 @@ def init_db_sqlite() -> None:
             " ON github_accounts(user_id, repo, branch)"
         )
 
+        # One row per Tumblr blog: blog_uuid (t:...) is Tumblr's immutable blog
+        # identifier so renames and custom domains never break delivery.
+        # access_token and refresh_token are encrypted at rest.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS tumblr_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                blog_name TEXT NOT NULL,
+                blog_uuid TEXT NOT NULL,
+                blog_url TEXT NOT NULL DEFAULT '',
+                tumblr_user TEXT NOT NULL DEFAULT '',
+                access_token TEXT NOT NULL,
+                refresh_token TEXT NOT NULL DEFAULT '',
+                token_expires_at TIMESTAMP,
+                user_id INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tumblr_user_blog_uuid"
+            " ON tumblr_accounts(user_id, blog_uuid)"
+        )
+
         db.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -895,7 +926,7 @@ def init_db_sqlite() -> None:
 
         # Owned tables carry user_id. Existing single-tenant databases
         # backfill to user 1 via the column default.
-        for table in ("accounts", "feeds", "echoes", "email_accounts", "bluesky_accounts", "microblog_accounts", "matrix_accounts", "discord_accounts", "telegram_accounts", "webhook_accounts", "github_accounts"):
+        for table in ("accounts", "feeds", "echoes", "email_accounts", "bluesky_accounts", "microblog_accounts", "matrix_accounts", "discord_accounts", "telegram_accounts", "webhook_accounts", "github_accounts", "tumblr_accounts"):
             _add_column_if_missing(
                 db, table, "user_id", "INTEGER NOT NULL DEFAULT 1"
             )
@@ -1308,6 +1339,27 @@ def init_db_postgres() -> None:
             " ON github_accounts(user_id, repo, branch)"
         )
 
+        # Tumblr destination — see init_db_sqlite for the column notes.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS tumblr_accounts (
+                id BIGSERIAL PRIMARY KEY,
+                name TEXT NOT NULL,
+                blog_name TEXT NOT NULL,
+                blog_uuid TEXT NOT NULL,
+                blog_url TEXT NOT NULL DEFAULT '',
+                tumblr_user TEXT NOT NULL DEFAULT '',
+                access_token TEXT NOT NULL,
+                refresh_token TEXT NOT NULL DEFAULT '',
+                token_expires_at TIMESTAMP,
+                user_id BIGINT NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tumblr_user_blog_uuid"
+            " ON tumblr_accounts(user_id, blog_uuid)"
+        )
+
         db.execute("""
             CREATE TABLE IF NOT EXISTS accounts (
                 id BIGSERIAL PRIMARY KEY,
@@ -1507,6 +1559,13 @@ def init_db_postgres() -> None:
         )
         _add_column_if_missing(
             db, "echoes", "github_commit", "TEXT NOT NULL DEFAULT ''"
+        )
+        # Tumblr destination: per-echo post state and tags template.
+        _add_column_if_missing(
+            db, "echoes", "tumblr_state", "TEXT NOT NULL DEFAULT ''"
+        )
+        _add_column_if_missing(
+            db, "echoes", "tumblr_tags", "TEXT NOT NULL DEFAULT ''"
         )
         _add_column_if_missing(db, "echoes", "filter_keywords", "TEXT DEFAULT ''")
         _add_column_if_missing(

@@ -295,6 +295,9 @@ class TestNoBlockingCallsOnAsyncHandlers:
         # connect/test routes that call it are plain `def`, and this entry
         # keeps a future async handler from calling it directly.
         "connect",
+        # tumblr OAuth/API calls issue blocking httpx requests.
+        "fetch_user_blogs",
+        "refresh_access_token",
     }
 
     def test_no_async_route_performs_blocking_io(self):

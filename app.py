@@ -102,6 +102,7 @@ from webhook import (
     test_connection as test_webhook_connection,
 )
 import github
+import tumblr
 import scheduler  # noqa: E402 — module-qualified access (tests monkeypatch through it)
 from scheduler import (
     start_scheduler,
@@ -203,6 +204,7 @@ DESTINATION_TABLES_BY_TYPE = {
     "telegram": "telegram_accounts",
     "webhook": "webhook_accounts",
     "github": "github_accounts",
+    "tumblr": "tumblr_accounts",
 }
 DESTINATION_TABLES = tuple(DESTINATION_TABLES_BY_TYPE.values())
 
@@ -216,6 +218,7 @@ DESTINATION_LIMITS = {
     "microblog": None,
     "webhook": None,
     "github": None,
+    "tumblr": None,
 }
 
 OAUTH_SESSION_COOKIE = "feedecho_oauth_session"
@@ -234,7 +237,7 @@ from settings import AUTH_TOKEN  # noqa: F401  (re-exported for tests/legacy)
 # Only /oauth/callback must be reachable without a cookie (Mastodon redirects
 # the user's browser here). /oauth/connect requires auth so unauthenticated
 # users cannot trigger outbound requests to arbitrary instance URLs.
-_AUTH_EXEMPT_PATHS = {"/healthz", "/favicon.svg", "/static", "/oauth/callback"}
+_AUTH_EXEMPT_PATHS = {"/healthz", "/favicon.svg", "/static", "/oauth/callback", "/oauth/tumblr/callback"}
 _AUTH_EXEMPT_PREFIXES = ("/static", "/poke/")
 
 # S10f: index the route table once, splitting literal paths (dict lookup of
@@ -359,6 +362,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         "/healthz",
         "/favicon.svg",
         "/oauth/callback",
+        "/oauth/tumblr/callback",
         "/register",
         "/login",
         "/logout",
@@ -719,7 +723,7 @@ _BILLING_FORM_ACTION_ORIGINS = (
 # admin), and those pages have no business posting anywhere off-origin.
 # Review-gate finding (Gemini 3.8 Flash, 2026-09-10): the first cut applied
 # it to every response.
-_FORM_ACTION_WIDE_PAGES = ("/accounts", "/oauth/connect")
+_FORM_ACTION_WIDE_PAGES = ("/accounts", "/oauth/connect", "/oauth/tumblr/connect")
 
 
 def _csp_header(path: str | None = None) -> str:
@@ -1296,7 +1300,34 @@ def _get_all_accounts(user_id: int = 1):
             " WHERE user_id = ? ORDER BY name",
             (user_id,),
         ).fetchall()
-    return mastodon, email, bluesky, microblog, matrix_rows, discord_rows, telegram_rows, webhook_rows, github_rows
+        # Tumblr rows: access_token and refresh_token are credentials — never
+        # selected for display.
+        tumblr_rows = db.execute(
+            "SELECT id, name, blog_name, blog_uuid, blog_url, tumblr_user, created_at"
+            " FROM tumblr_accounts"
+            " WHERE user_id = ? ORDER BY name",
+            (user_id,),
+        ).fetchall()
+    return (
+        mastodon,
+        email,
+        bluesky,
+        microblog,
+        matrix_rows,
+        discord_rows,
+        telegram_rows,
+        webhook_rows,
+        github_rows,
+        tumblr_rows,
+    )
+
+
+def _tumblr_callback_url(request: Request) -> str:
+    """Resolve the Tumblr OAuth 2.0 redirect URI for this deployment."""
+    configured = getattr(settings, "TUMBLR_CALLBACK_URL", "").strip()
+    if configured:
+        return configured
+    return f"{str(request.base_url).rstrip('/')}/oauth/tumblr/callback"
 
 
 def _shout_destinations(user_id: int):
@@ -1308,7 +1339,18 @@ def _shout_destinations(user_id: int):
     template, so there is no filename to write to. That deviation is documented
     in the README's GitHub section; the picker does not offer a broken option.
     """
-    (mastodon, email, bluesky, microblog, matrix_rows, discord_rows, telegram_rows, webhook_rows, _github_rows) = _get_all_accounts(user_id)
+    (
+        mastodon,
+        email,
+        bluesky,
+        microblog,
+        matrix_rows,
+        discord_rows,
+        telegram_rows,
+        webhook_rows,
+        _github_rows,
+        tumblr_rows,
+    ) = _get_all_accounts(user_id)
     out = []
     for row in mastodon:
         out.append({"value": f"mastodon:{row['id']}", "label": f"Mastodon · {row['name']}", "limit": DESTINATION_LIMITS.get("mastodon")})
@@ -1326,6 +1368,8 @@ def _shout_destinations(user_id: int):
         out.append({"value": f"telegram:{row['id']}", "label": f"Telegram · {row['name']}", "limit": DESTINATION_LIMITS.get("telegram")})
     for row in webhook_rows:
         out.append({"value": f"webhook:{row['id']}", "label": f"Webhook · {row['name']}", "limit": DESTINATION_LIMITS.get("webhook")})
+    for row in tumblr_rows:
+        out.append({"value": f"tumblr:{row['id']}", "label": f"Tumblr · {row['name']}", "limit": DESTINATION_LIMITS.get("tumblr")})
     return out
 
 
@@ -1342,6 +1386,7 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
         telegram_accounts,
         webhook_accounts,
         github_accounts,
+        tumblr_accounts,
     ) = _get_all_accounts(uid)
     smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
     return render(
@@ -1357,6 +1402,9 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
         telegram_accounts=telegram_accounts,
         webhook_accounts=webhook_accounts,
         github_accounts=github_accounts,
+        tumblr_accounts=tumblr_accounts,
+        tumblr_oauth_configured=settings.tumblr_oauth_configured(),
+        tumblr_callback_url=_tumblr_callback_url(request),
         smtp_configured=bool(smtp_settings.get("smtp_host")),
         smtp_settings=smtp_settings,
         booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
@@ -1401,6 +1449,9 @@ async def dashboard(request: Request):
         github_accounts = db.execute(
             "SELECT COUNT(*) as c FROM github_accounts WHERE user_id = ?", (uid,)
         ).fetchone()["c"]
+        tumblr_accounts = db.execute(
+            "SELECT COUNT(*) as c FROM tumblr_accounts WHERE user_id = ?", (uid,)
+        ).fetchone()["c"]
         feeds = db.execute(
             "SELECT * FROM feeds WHERE deleted_at IS NULL AND user_id = ? ORDER BY name",
             (uid,),
@@ -1417,6 +1468,7 @@ async def dashboard(request: Request):
                      WHEN e.destination_type = 'telegram' THEN tg.name
                      WHEN e.destination_type = 'webhook' THEN wh.name
                      WHEN e.destination_type = 'github' THEN gh.name
+                     WHEN e.destination_type = 'tumblr' THEN tb.name
                    END as destination_name
             FROM echoes e
             JOIN feeds f ON e.feed_id = f.id
@@ -1429,6 +1481,7 @@ async def dashboard(request: Request):
             LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
             LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
             LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
+            LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id
             WHERE e.deleted_at IS NULL AND e.user_id = ?
             ORDER BY e.created_at DESC
         """, (uid,)).fetchall()
@@ -1444,6 +1497,7 @@ async def dashboard(request: Request):
                      WHEN e.destination_type = 'telegram' THEN tg.name
                      WHEN e.destination_type = 'webhook' THEN wh.name
                      WHEN e.destination_type = 'github' THEN gh.name
+                     WHEN e.destination_type = 'tumblr' THEN tb.name
                    END as account_name,
                    CASE
                      WHEN e.destination_type = 'mastodon' THEN a.instance
@@ -1455,6 +1509,7 @@ async def dashboard(request: Request):
                      WHEN e.destination_type = 'telegram' THEN tg.chat_id
                      WHEN e.destination_type = 'webhook' THEN wh.url
                      WHEN e.destination_type = 'github' THEN gh.repo
+                     WHEN e.destination_type = 'tumblr' THEN tb.blog_url
                    END as instance
             FROM posted_items pi
             JOIN echoes e ON pi.echo_id = e.id
@@ -1468,6 +1523,7 @@ async def dashboard(request: Request):
             LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
             LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
             LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
+            LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id
             WHERE e.user_id = ?
             ORDER BY pi.posted_at DESC
             LIMIT 20
@@ -1485,6 +1541,7 @@ async def dashboard(request: Request):
                 + telegram_accounts
                 + webhook_accounts
                 + github_accounts
+                + tumblr_accounts
             ),
             "feeds": len(feeds),
             "echoes": len(echoes),
@@ -1670,7 +1727,9 @@ def _admin_usage(db) -> list:
             (SELECT COUNT(*) FROM webhook_accounts wh
               WHERE wh.user_id = u.id) +
             (SELECT COUNT(*) FROM github_accounts gh
-              WHERE gh.user_id = u.id) AS destinations,
+              WHERE gh.user_id = u.id) +
+            (SELECT COUNT(*) FROM tumblr_accounts tb
+              WHERE tb.user_id = u.id) AS destinations,
             (SELECT COUNT(*) FROM posted_items pi
               JOIN echoes e2 ON pi.echo_id = e2.id
               WHERE e2.user_id = u.id AND pi.status = 'success'
@@ -2647,6 +2706,7 @@ async def accounts_page(request: Request):
         telegram_accounts,
         webhook_accounts,
         github_accounts,
+        tumblr_accounts,
     ) = _get_all_accounts(uid)
     smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
     smtp_configured = bool(smtp_settings.get("smtp_host"))
@@ -2660,6 +2720,9 @@ async def accounts_page(request: Request):
                   telegram_accounts=telegram_accounts,
                   webhook_accounts=webhook_accounts,
                   github_accounts=github_accounts,
+                  tumblr_accounts=tumblr_accounts,
+                  tumblr_oauth_configured=settings.tumblr_oauth_configured(),
+                  tumblr_callback_url=_tumblr_callback_url(request),
                   smtp_configured=smtp_configured,
                   smtp_settings=smtp_settings,
                   booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN))
@@ -2684,6 +2747,7 @@ def _echoes_page_context(db, uid: int) -> dict:
                  WHEN e.destination_type = 'telegram' THEN tg.name
                  WHEN e.destination_type = 'webhook' THEN wh.name
                  WHEN e.destination_type = 'github' THEN gh.name
+                 WHEN e.destination_type = 'tumblr' THEN tb.name
                END as destination_name,
                a.booster_enabled as dest_booster_enabled
         FROM echoes e
@@ -2697,6 +2761,7 @@ def _echoes_page_context(db, uid: int) -> dict:
         LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
         LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
         LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
+        LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id
         WHERE e.deleted_at IS NULL AND e.user_id = ?
         ORDER BY e.created_at DESC
     """, (uid,)).fetchall()
@@ -2745,6 +2810,11 @@ def _echoes_page_context(db, uid: int) -> dict:
         " WHERE user_id = ? ORDER BY name",
         (uid,),
     ).fetchall()
+    tumblr_accounts = db.execute(
+        "SELECT id, name, blog_name, blog_url FROM tumblr_accounts"
+        " WHERE user_id = ? ORDER BY name",
+        (uid,),
+    ).fetchall()
     return {
         "echoes": echoes,
         "feeds": feeds,
@@ -2757,6 +2827,7 @@ def _echoes_page_context(db, uid: int) -> dict:
         "telegram_accounts": telegram_accounts,
         "webhook_accounts": webhook_accounts,
         "github_accounts": github_accounts,
+        "tumblr_accounts": tumblr_accounts,
     }
 
 
@@ -2807,6 +2878,7 @@ _HISTORY_ACCOUNT_LABEL_SQL = """CASE
                      WHEN e.destination_type = 'telegram' THEN tg.name
                      WHEN e.destination_type = 'webhook' THEN wh.name
                      WHEN e.destination_type = 'github' THEN gh.name
+                     WHEN e.destination_type = 'tumblr' THEN tb.name
                    END"""
 
 _HISTORY_ACCOUNT_INSTANCE_SQL = """CASE
@@ -2819,6 +2891,7 @@ _HISTORY_ACCOUNT_INSTANCE_SQL = """CASE
                      WHEN e.destination_type = 'telegram' THEN tg.chat_id
                      WHEN e.destination_type = 'webhook' THEN wh.url
                      WHEN e.destination_type = 'github' THEN gh.repo
+                     WHEN e.destination_type = 'tumblr' THEN tb.blog_url
                    END"""
 
 _HISTORY_DESTINATION_JOINS_SQL = """
@@ -2830,7 +2903,8 @@ _HISTORY_DESTINATION_JOINS_SQL = """
             LEFT JOIN discord_accounts dc ON e.destination_type = 'discord' AND e.destination_id = dc.id AND dc.user_id = e.user_id
             LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
             LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
-            LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id"""
+            LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
+            LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id"""
 
 
 def _filter_int(value: str) -> int | None:
@@ -3686,6 +3760,7 @@ def _hard_delete_user(db, uid: int) -> None:
         "telegram_accounts",
         "webhook_accounts",
         "github_accounts",
+        "tumblr_accounts",
     ):
         db.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
     db.execute("DELETE FROM settings WHERE user_id = ?", (uid,))
@@ -4695,6 +4770,92 @@ def delete_github_account(request: Request, account_id: int):
             (account_id, uid),
         )
     return RedirectResponse(url="/accounts?status=github_deleted", status_code=303)
+
+
+@app.post("/api/tumblr-accounts/{account_id}/test")
+def test_tumblr_account(request: Request, account_id: int):
+    """Verify a connected Tumblr blog is still reachable (read-only).
+
+    Proactively refreshes expiring tokens and retries once on 401 via a
+    bounded ``while`` loop, persisting rotated tokens across sibling blogs.
+    """
+    uid = current_user_id(request)
+    with get_db() as db:
+        account = db.execute(
+            "SELECT * FROM tumblr_accounts WHERE id = ? AND user_id = ?",
+            (account_id, uid),
+        ).fetchone()
+    if not account:
+        raise HTTPException(status_code=404, detail="Tumblr account not found")
+    try:
+        access_token = security.decrypt_secret(account["access_token"])
+        refresh_token = (
+            security.decrypt_secret(account["refresh_token"])
+            if account["refresh_token"]
+            else ""
+        )
+    except ValueError:
+        return {"success": False, "message": "Tumblr credential could not be decrypted"}
+
+    tumblr_user = account["tumblr_user"] or ""
+    refreshed_once = False
+    if refresh_token and tumblr.token_needs_refresh(account["token_expires_at"]):
+        try:
+            new_tokens = tumblr.refresh_access_token(refresh_token)
+            scheduler._persist_tumblr_tokens(
+                account["id"], uid, tumblr_user, new_tokens
+            )
+            access_token = new_tokens["access_token"]
+            refresh_token = new_tokens["refresh_token"]
+            refreshed_once = True
+        except tumblr.TumblrError as e:
+            return {"success": False, "message": str(e)}
+
+    attempts = 0
+    while attempts < 2:
+        attempts += 1
+        try:
+            _user, blogs = tumblr.fetch_user_blogs(access_token)
+            for b in blogs:
+                if b["uuid"] == account["blog_uuid"] or b["name"] == account["blog_name"]:
+                    return {"success": True, "message": f"Tumblr blog is reachable ({b['name']})."}
+            return {
+                "success": False,
+                "message": "Tumblr token is valid, but this blog is no longer listed on the account.",
+            }
+        except tumblr.TumblrAuthError as e:
+            if not refreshed_once and refresh_token:
+                refreshed_once = True
+                try:
+                    new_tokens = tumblr.refresh_access_token(refresh_token)
+                    scheduler._persist_tumblr_tokens(
+                        account["id"], uid, tumblr_user, new_tokens
+                    )
+                    access_token = new_tokens["access_token"]
+                    refresh_token = new_tokens["refresh_token"]
+                    continue
+                except tumblr.TumblrError as re_err:
+                    return {"success": False, "message": str(re_err)}
+            return {"success": False, "message": str(e)}
+        except tumblr.TumblrError as e:
+            return {"success": False, "message": str(e)}
+    return {"success": False, "message": "Tumblr connection check failed."}
+
+
+@app.post("/api/tumblr-accounts/{account_id}/delete")
+def delete_tumblr_account(request: Request, account_id: int):
+    uid = current_user_id(request)
+    with get_db() as db:
+        if _dependent_echo_count_tx(db, uid, "tumblr", account_id):
+            return _render_accounts_error(
+                request,
+                "This Tumblr blog is used by echoes. Delete or reassign those echoes first.",
+            )
+        db.execute(
+            "DELETE FROM tumblr_accounts WHERE id = ? AND user_id = ?",
+            (account_id, uid),
+        )
+    return RedirectResponse(url="/accounts?status=tumblr_deleted", status_code=303)
 
 
 _ROTATABLE_ACCOUNT_TABLES = {
@@ -6825,6 +6986,37 @@ def _github_echo_fields(destination_type: str, github_path: str, github_commit: 
     return path, commit
 
 
+def _tumblr_echo_fields(
+    destination_type: str, tumblr_state: str, tumblr_tags: str
+) -> tuple[str, str]:
+    """Resolve the per-echo tumblr_state / tumblr_tags columns for a save.
+
+    Non-tumblr echoes always store '' for both so stale values never ride
+    along when switching destination types.
+    """
+    if destination_type != "tumblr":
+        return "", ""
+    try:
+        state = tumblr.normalize_state(tumblr_state)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    tags = (tumblr_tags or "").strip()
+    if len(tags) > 1000:
+        raise HTTPException(
+            status_code=400,
+            detail="Tumblr tags template must be at most 1000 characters",
+        )
+    if tags:
+        try:
+            validate_template(tags)
+        except Exception as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Tumblr tags template is invalid: {e}",
+            )
+    return state, tags
+
+
 @app.post("/api/echoes")
 async def add_echo(
     request: Request,
@@ -6841,6 +7033,9 @@ async def add_echo(
     github_account_id: int = Form(None),
     github_path: str = Form(""),
     github_commit: str = Form(""),
+    tumblr_account_id: int = Form(None),
+    tumblr_state: str = Form("published"),
+    tumblr_tags: str = Form(""),
     template: str = Form("{{ title }} {{ link }}"),
     visibility: str = Form("public"),
     filter_keywords: str = Form(""),
@@ -6937,6 +7132,10 @@ async def add_echo(
         destination_id = github_account_id
         if not destination_id:
             raise HTTPException(status_code=400, detail="github_account_id required for github destination")
+    elif destination_type == "tumblr":
+        destination_id = tumblr_account_id
+        if not destination_id:
+            raise HTTPException(status_code=400, detail="tumblr_account_id required for tumblr destination")
     else:
         # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
         # future destination type cannot silently fall through.
@@ -6944,6 +7143,9 @@ async def add_echo(
 
     github_path_value, github_commit_value = _github_echo_fields(
         destination_type, github_path, github_commit
+    )
+    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
+        destination_type, tumblr_state, tumblr_tags
     )
 
     is_enabled = 1 if enabled else 0
@@ -6971,12 +7173,12 @@ async def add_echo(
             """INSERT INTO echoes (feed_id, destination_type, destination_id, template, visibility,
                                    filter_keywords, filter_mode, content_warning, attach_image,
                                    render_html, use_markdown, delivery_mode, drip_limit, enabled,
-                                   github_path, github_commit, user_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                   github_path, github_commit, tumblr_state, tumblr_tags, user_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (feed_id, destination_type, destination_id, template, visibility,
              filter_keywords.strip(), filter_mode, content_warning.strip(), is_attach_image,
              is_render_html, is_use_markdown, delivery_mode, drip_limit, is_enabled,
-             github_path_value, github_commit_value, uid),
+             github_path_value, github_commit_value, tumblr_state_value, tumblr_tags_value, uid),
         )
     # Return to the originating surface. Allowlist rather than prefix checks:
     # the WHATWG URL parser treats backslashes as slashes, so a prefix check
@@ -7094,6 +7296,9 @@ async def edit_echo(
     github_account_id: int = Form(None),
     github_path: str = Form(""),
     github_commit: str = Form(""),
+    tumblr_account_id: int = Form(None),
+    tumblr_state: str = Form("published"),
+    tumblr_tags: str = Form(""),
     template: str = Form("{{ title }} {{ link }}"),
     visibility: str = Form("public"),
     filter_keywords: str = Form(""),
@@ -7186,6 +7391,10 @@ async def edit_echo(
         destination_id = github_account_id
         if not destination_id:
             raise HTTPException(status_code=400, detail="github_account_id required for github destination")
+    elif destination_type == "tumblr":
+        destination_id = tumblr_account_id
+        if not destination_id:
+            raise HTTPException(status_code=400, detail="tumblr_account_id required for tumblr destination")
     else:
         # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
         # future destination type cannot silently fall through.
@@ -7193,6 +7402,9 @@ async def edit_echo(
 
     github_path_value, github_commit_value = _github_echo_fields(
         destination_type, github_path, github_commit
+    )
+    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
+        destination_type, tumblr_state, tumblr_tags
     )
 
     is_enabled = 1 if enabled else 0
@@ -7228,12 +7440,14 @@ async def edit_echo(
                content_warning = ?, attach_image = ?, render_html = ?, use_markdown = ?,
                delivery_mode = ?, drip_limit = ?,
                github_path = ?, github_commit = ?,
+               tumblr_state = ?, tumblr_tags = ?,
                enabled = ?
                WHERE id = ? AND user_id = ?""",
             (feed_id, destination_type, destination_id, template, visibility,
              filter_keywords.strip(), filter_mode, content_warning.strip(), is_attach_image,
              is_render_html, is_use_markdown, delivery_mode, drip_limit,
              github_path_value, github_commit_value,
+             tumblr_state_value, tumblr_tags_value,
              is_enabled, echo_id, uid),
         )
         if (
@@ -7517,6 +7731,14 @@ def oauth_callback(
             detail="Invalid, expired, already-used, or session-mismatched OAuth state.",
         )
 
+    # Reject non-Mastodon OAuth states (e.g. a Tumblr OAuth state replayed
+    # against the Mastodon callback).
+    if instance == tumblr.OAUTH_STATE_PROVIDER or not instance.startswith("https://"):
+        raise HTTPException(
+            status_code=400,
+            detail="OAuth state does not belong to a Mastodon connection.",
+        )
+
     # In multi mode the state must be bound to a user. A NULL user_id
     # (legacy row) would otherwise attribute the account to tenant 1.
     if settings.MULTI and state_user_id is None:
@@ -7573,6 +7795,178 @@ def oauth_callback(
         )
 
     response = RedirectResponse(url="/accounts?status=connected", status_code=303)
+    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+    return response
+
+
+@app.get("/oauth/tumblr/connect")
+def tumblr_oauth_connect(request: Request):
+    """Start a session-bound Tumblr OAuth 2.0 authorization flow."""
+    if not settings.tumblr_oauth_configured():
+        return _render_accounts_error(
+            request,
+            "Tumblr OAuth is not configured on this server. "
+            "Set FEEDECHO_TUMBLR_CLIENT_ID and FEEDECHO_TUMBLR_CLIENT_SECRET.",
+        )
+
+    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
+    if not oauth_session:
+        oauth_session = _secrets.token_urlsafe(32)
+
+    try:
+        auth_url = tumblr.get_authorize_url(
+            oauth_session,
+            _tumblr_callback_url(request),
+            user_id=current_user_id(request),
+        )
+    except Exception:
+        logger.exception("Tumblr OAuth connect failed")
+        return _render_accounts_error(
+            request,
+            "Failed to start Tumblr authorization. Check the server configuration and try again.",
+        )
+
+    response = RedirectResponse(url=auth_url, status_code=302)
+    response.set_cookie(
+        key=OAUTH_SESSION_COOKIE,
+        value=oauth_session,
+        max_age=OAUTH_SESSION_MAX_AGE,
+        httponly=True,
+        secure=request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE,
+        samesite="lax",
+        path="/oauth",
+    )
+    return response
+
+
+@app.get("/oauth/tumblr/callback")
+def tumblr_oauth_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+):
+    """Handle a one-time, session-bound Tumblr OAuth 2.0 callback."""
+    if error:
+        response = _render_oauth_error(
+            request, "Authorization was denied by Tumblr."
+        )
+        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+        return response
+
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="Missing code or state parameter")
+
+    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
+    if not oauth_session:
+        raise HTTPException(
+            status_code=400,
+            detail="OAuth session is missing or expired. Start the connection again.",
+        )
+
+    try:
+        provider, state_user_id = verify_state(state, oauth_session)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, expired, already-used, or session-mismatched OAuth state.",
+        )
+
+    if provider != tumblr.OAUTH_STATE_PROVIDER:
+        raise HTTPException(
+            status_code=400,
+            detail="OAuth state does not belong to a Tumblr connection.",
+        )
+
+    if settings.MULTI and state_user_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="OAuth session is not bound to a user. Start the connection again.",
+        )
+
+    try:
+        tokens = tumblr.exchange_code(code, _tumblr_callback_url(request))
+        tumblr_user, blogs = tumblr.fetch_user_blogs(tokens["access_token"])
+    except Exception as exc:
+        logger.exception("Tumblr OAuth token exchange / blog discovery failed")
+        response = _render_oauth_error(
+            request,
+            f"Tumblr authorization failed: {exc}" if isinstance(exc, tumblr.TumblrError)
+            else "Tumblr authorization failed. Please try connecting again.",
+        )
+        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+        return response
+
+    uid = state_user_id or 1
+    enc_access = security.encrypt_secret(tokens["access_token"])
+    enc_refresh = (
+        security.encrypt_secret(tokens["refresh_token"])
+        if tokens.get("refresh_token")
+        else ""
+    )
+    expires_at = tokens.get("expires_at") or None
+
+    with get_db() as db:
+        # Cap counts NEW rows only: reconnecting an already-connected Tumblr
+        # account refreshes tokens in place without counting against the cap.
+        existing_uuids = {
+            row["blog_uuid"]
+            for row in db.execute(
+                "SELECT blog_uuid FROM tumblr_accounts WHERE user_id = ?", (uid,)
+            ).fetchall()
+        }
+        new_blog_count = sum(1 for b in blogs if b["uuid"] not in existing_uuids)
+        if settings.MULTI and new_blog_count:
+            current_total = sum(
+                db.execute(
+                    f"SELECT COUNT(*) AS c FROM {t} WHERE user_id = ?", (uid,)
+                ).fetchone()["c"]
+                for t in DESTINATION_TABLES
+            )
+            plan = _user_plan(db, uid)
+            cap = plans.limit_for(plan, "max_destinations")
+            if cap and current_total + new_blog_count > cap:
+                room = max(0, cap - current_total)
+                response = _render_oauth_error(
+                    request,
+                    f"Your plan allows {cap} connected accounts and this Tumblr account covers "
+                    f"{len(blogs)} blog{'s' if len(blogs) != 1 else ''} "
+                    f"({new_blog_count} new, {room} would fit). "
+                    "Upgrade or disconnect accounts to connect them all.",
+                )
+                response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+                return response
+
+        for blog in blogs:
+            db.execute(
+                """
+                INSERT INTO tumblr_accounts
+                    (name, blog_name, blog_uuid, blog_url, tumblr_user,
+                     access_token, refresh_token, token_expires_at, user_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, blog_uuid) DO UPDATE SET
+                    name = excluded.name,
+                    blog_name = excluded.blog_name,
+                    blog_url = excluded.blog_url,
+                    tumblr_user = excluded.tumblr_user,
+                    access_token = excluded.access_token,
+                    refresh_token = excluded.refresh_token,
+                    token_expires_at = excluded.token_expires_at
+                """,
+                (
+                    blog["title"],
+                    blog["name"],
+                    blog["uuid"],
+                    blog["url"],
+                    tumblr_user,
+                    enc_access,
+                    enc_refresh,
+                    expires_at,
+                    uid,
+                ),
+            )
+
+    response = RedirectResponse(url="/accounts?status=tumblr_connected", status_code=303)
     response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
     return response
 

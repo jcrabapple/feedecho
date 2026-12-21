@@ -40,8 +40,8 @@ class TestAccountsPageSections:
         r = multi_client.get("/accounts")
         assert r.status_code == 200
         body = r.text
-        assert body.count('<details class="account-section') == 9
-        for title in ("Mastodon", "Email", "Bluesky", "Micro.blog", "Matrix", "Discord", "Telegram", "Webhook", "GitHub"):
+        assert body.count('<details class="account-section') == 10
+        for title in ("Mastodon", "Email", "Bluesky", "Micro.blog", "Matrix", "Discord", "Telegram", "Webhook", "GitHub", "Tumblr"):
             assert f'class="account-section-title">{title}</span>' in body
 
     def test_sections_collapsed_when_no_accounts(self, multi_client):

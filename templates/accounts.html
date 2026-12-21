@@ -6,7 +6,7 @@
         <div class="page-header-title">
             <h1>Accounts</h1>
         </div>
-        <p class="page-header-subtitle">Connect social accounts, chat rooms, email addresses, webhooks, and GitHub repositories for FeedEcho to post to.</p>
+        <p class="page-header-subtitle">Connect social accounts, blogs, chat rooms, email addresses, webhooks, and GitHub repositories for FeedEcho to post to.</p>
     </div>
     <div class="page-header-actions account-sections-toolbar">
         <button type="button" class="btn-sm" onclick="setAccountSections(true)">Expand all</button>
@@ -80,6 +80,14 @@
 
 {% if request.query_params.get('status') == 'github_deleted' %}
 <div class="alert alert-success" role="status">GitHub repository deleted.</div>
+{% endif %}
+
+{% if request.query_params.get('status') == 'tumblr_connected' %}
+<div class="alert alert-success" role="status">Tumblr blog(s) connected successfully.</div>
+{% endif %}
+
+{% if request.query_params.get('status') == 'tumblr_deleted' %}
+<div class="alert alert-success" role="status">Tumblr blog deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'updated' %}
@@ -655,8 +663,66 @@
     </div>
 </details>
 
-{% if not mastodon_accounts and not email_accounts and not bluesky_accounts and not microblog_accounts and not matrix_accounts and not discord_accounts and not telegram_accounts and not webhook_accounts and not github_accounts %}
-<p class="empty-state">No accounts yet. Connect a Mastodon instance, Bluesky account, micro.blog blog, Matrix room, Discord webhook, Telegram chat, generic webhook, or GitHub repository above, or add an email address above.</p>
+<details class="account-section"{% if tumblr_accounts %} open{% endif %}>
+    <summary>
+        <span class="account-section-title">Tumblr</span>
+        <span class="account-count{% if tumblr_accounts %} count-active{% endif %}">{% if tumblr_accounts %}{{ tumblr_accounts | length }} connected{% else %}Not connected{% endif %}</span>
+    </summary>
+    <div class="account-section-body">
+        <section class="oauth-section">
+            <h2>Connect Tumblr via OAuth 2.0</h2>
+            {% if tumblr_oauth_configured %}
+            <p class="hint">Connect your Tumblr account with one click. FeedEcho discovers every blog on your account and refreshes OAuth tokens automatically.</p>
+            <form method="get" action="/oauth/tumblr/connect" class="inline-form stacked">
+                <button type="submit">Connect with Tumblr</button>
+            </form>
+            {% else %}
+            {% if not MULTI or is_admin %}
+            <p class="hint">To enable Tumblr connections, register an OAuth application at <a href="https://www.tumblr.com/oauth/apps" rel="noopener noreferrer">tumblr.com/oauth/apps</a> with redirect URL <code>{{ tumblr_callback_url }}</code>, then set <code>FEEDECHO_TUMBLR_CLIENT_ID</code> and <code>FEEDECHO_TUMBLR_CLIENT_SECRET</code> and restart FeedEcho.</p>
+            {% else %}
+            <p class="hint">Tumblr OAuth is not currently configured on this server.</p>
+            {% endif %}
+            {% endif %}
+        </section>
+
+        {% if tumblr_accounts %}
+        <h2>Tumblr Blogs</h2>
+        <div class="data-table-wrapper">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th scope="col">Blog</th>
+                    <th scope="col">Handle</th>
+                    <th scope="col">Added</th>
+                    <th scope="col">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for account in tumblr_accounts %}
+                <tr>
+                    <td data-label="Blog">{{ account.name }}</td>
+                    <td data-label="Handle">{% if account.blog_url %}<a href="{{ account.blog_url | safe_url }}" target="_blank" rel="noopener noreferrer"><code>{{ account.blog_name }}</code></a>{% else %}<code>{{ account.blog_name }}</code>{% endif %}</td>
+                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                    <td data-label="Actions" class="action-cell">
+                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('tumblr', {{ account.id }}, btn))">Test</button>
+                        {% if tumblr_oauth_configured %}
+                        <a href="/oauth/tumblr/connect" class="btn-sm">Reconnect</a>
+                        {% endif %}
+                        <form method="post" action="/api/tumblr-accounts/{{ account.id }}/delete" class="inline">
+                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Tumblr blog? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        {% endif %}
+    </div>
+</details>
+
+{% if not mastodon_accounts and not email_accounts and not bluesky_accounts and not microblog_accounts and not matrix_accounts and not discord_accounts and not telegram_accounts and not webhook_accounts and not github_accounts and not tumblr_accounts %}
+<p class="empty-state">No accounts yet. Connect a Mastodon instance, Bluesky account, micro.blog blog, Tumblr blog, Matrix room, Discord webhook, Telegram chat, generic webhook, or GitHub repository above, or add an email address above.</p>
 {% endif %}
 
 <script>

@@ -73,6 +73,7 @@ class TestPostgresInit:
             "discord_accounts",
             "webhook_accounts",
             "github_accounts",
+            "tumblr_accounts",
             "settings",
             "users",
             "posted_items",

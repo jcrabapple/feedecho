@@ -197,3 +197,72 @@ class TestDateFilters:
         assert render_template(
             "{{ date | date_short }}", {"date": "Thu, 31 Dec 2026 00:00:00 +0000"}
         ) == "2026-12-31"
+
+
+class TestImageAltVariable:
+    def test_top_level_image_alt_renders(self):
+        assert render_template(
+            "{{ image_alt }}", {"image_alt": "A sunset over the ridge"}
+        ) == "A sunset over the ridge"
+
+    def test_missing_or_none_image_alt_is_empty(self):
+        assert render_template("{{ image_alt }}", {}) == ""
+        assert render_template("{{ image_alt }}", {"image_alt": None}) == ""
+
+    def test_available_variables_lists_image_alt(self):
+        entries = [v for v in available_variables() if v["var"] == "{{ image_alt }}"]
+        assert len(entries) == 1
+        assert "automatically" in entries[0]["desc"].lower()
+
+
+class TestStripHashtagsFilter:
+    def test_strips_trailing_hashtags(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "Hello world #mastodon #rss #indieweb"},
+        ) == "Hello world"
+
+    def test_strips_trailing_hashtag_block_and_blank_lines(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "Paragraph one.\n\n#foo #bar"},
+        ) == "Paragraph one."
+
+    def test_strips_inline_hashtags_and_collapses_spaces(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "Working on #Mastodon today"},
+        ) == "Working on today"
+
+    def test_cleans_space_before_punctuation_when_tag_removed(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "Great #post! Really #fun."},
+        ) == "Great! Really."
+
+    def test_preserves_url_fragments(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "See https://example.com/page#section #news"},
+        ) == "See https://example.com/page#section"
+
+    def test_preserves_numeric_refs(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "Fixed issue #123 #dev"},
+        ) == "Fixed issue #123"
+
+    def test_strips_unicode_hashtags(self):
+        assert render_template(
+            "{{ content | strip_hashtags }}",
+            {"content": "News from #Attualità and #café"},
+        ) == "News from and"
+
+    def test_empty_and_no_hashtag_passthrough(self):
+        assert render_template("{{ content | strip_hashtags }}", {"content": ""}) == ""
+        assert render_template(
+            "{{ content | strip_hashtags }}", {"content": "No tags here !"}
+        ) == "No tags here !"
+
+    def test_available_variables_lists_strip_hashtags(self):
+        assert any("strip_hashtags" in v["var"] for v in available_variables())

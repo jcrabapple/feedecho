@@ -316,7 +316,7 @@
                     <div class="check-field" id="attach-image-fields">
                         <input type="checkbox" id="echo-attach-image" name="attach_image" value="true" aria-describedby="echo-attach-image-hint">
                         <label for="echo-attach-image">Attach image</label>
-                        <span class="hint" id="echo-attach-image-hint">Attach the feed item's images. Mastodon, Bluesky, and Tumblr attach up to 4 with alt text where available; email embeds up to 4 inline in instant mode; Matrix, micro.blog, and Discord use the first image. Webhook deliveries always include image_url in the payload.</span>
+                        <span class="hint" id="echo-attach-image-hint">Attach the feed item's images (alt text is sent automatically where supported — no <code>{% raw %}{{ image_alt }}{% endraw %}</code> placeholder needed). Mastodon, Bluesky, and Tumblr attach up to 4 with alt text; email embeds up to 4 inline in instant mode; Matrix (with alt text), micro.blog, and Discord use the first image. Webhook deliveries always include image_url and image_alt in the payload.</span>
                     </div>
                 </div>
 

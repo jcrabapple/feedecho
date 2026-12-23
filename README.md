@@ -22,7 +22,7 @@ A hosted version with accounts, plans, and a 14-day free trial is live at [feede
 - **Generic webhooks** — POST items as JSON to any HTTP endpoint: Slack and Mattermost incoming webhooks, ntfy, Gotify, Zapier, n8n, push services like brrr, or anything you run yourself (optional custom JSON body template per endpoint)
 - **GitHub** — write each item as a markdown file into a repository through the contents API: a static-site content folder, a link log, or a feed backup. Each echo carries a file-path template (with the `| slug` filter for filename-safe titles) and an optional commit-message template; your echo template becomes the file body, so front matter is just template text
 - **Tumblr support** — connect via OAuth 2.0 (`FEEDECHO_TUMBLR_CLIENT_ID` / `FEEDECHO_TUMBLR_CLIENT_SECRET`); FeedEcho discovers every blog on the account, refreshes short-lived access tokens automatically, and posts using Tumblr's Neue Post Format (NPF) with per-echo post state (`published`, `draft`, `queue`, `private`), optional tags template, up to 4 uploaded images with alt text, and HTML-to-NPF rich formatting when templates use `{{ content_html }}`
-- **Template engine** — sandboxed Jinja2 templates with conditionals, filters, and a live Preview button: `{{ title }}`, `{{ link }}`, `{{ content_link }}`, `{{ summary }}`, `{{ content }}`, `{{ content_html }}` (sanitized HTML passthrough for markup-aware destinations), `{{ author }}`, `{{ date }}`, `{{ date_iso }}`, `{{ date_short }}`, `{{ tags }}`, `{{ hashtags }}`, `{{ categories }}` (RSS/Atom category domains), `{{ image_url }}`, `{{ feed_name }}`, and the full `{{ item }}` dict
+- **Template engine** — sandboxed Jinja2 templates with conditionals, filters, and a live Preview button: `{{ title }}`, `{{ link }}`, `{{ content_link }}`, `{{ summary }}`, `{{ content }}`, `{{ content_html }}` (sanitized HTML passthrough for markup-aware destinations), `{{ author }}`, `{{ date }}`, `{{ date_iso }}`, `{{ date_short }}`, `{{ tags }}`, `{{ hashtags }}`, `{{ categories }}` (RSS/Atom category domains), `{{ image_url }}`, `{{ image_alt }}`, `{{ feed_name }}`, and the full `{{ item }}` dict
 - **Multiple accounts** — post to multiple Mastodon instances, Bluesky accounts, micro.blog blogs, Tumblr blogs, Matrix rooms, Discord channels, Telegram chats, webhook endpoints, and GitHub repositories
 - **Per-feed poll intervals** — each feed checked on its own schedule
 - **Built-in feed reader** — read items in place instead of a third-party app: folders with OPML import/export, unread and starred tracking with CSV/JSON export of starred items, saved searches, a full-text view, and a compose desk that turns any item into a post without leaving FeedEcho
@@ -320,12 +320,14 @@ or missing list raises at render time — use `| first` or `| default(...)`.
 | `{{ hashtags }}` | Feed tags as #hashtags |
 | `{{ categories }}` | Dict of RSS/Atom `<category domain="…">` values keyed by domain URI and by URL `#fragment` (e.g. AlboPOP `{{ categories['item-category-type'] }}`). Empty for JSON Feed / tags without a domain |
 | `{{ image_url }}` | First image URL from the item |
+| `{{ image_alt }}` | First image's alt text from the feed (may be empty). Not needed when **Attach image** is enabled — alt text is sent automatically with attached images |
 | `{{ content_link }}` | First outbound link inside the item's content (link-blogs) |
 | `{{ content_html }}` | Full content as sanitized HTML — links, formatting, and images kept; scripts/handlers/foreign schemes stripped at ingest. Renders in webhook bodies, email HTML parts (render_html echo flag), and Matrix formatted bodies. On Bluesky it converts to clean text with clickable link facets for article links. On Mastodon it embeds as HTML (Mastodon renders a safe subset); other plain-text destinations show the raw tags, so use `{{ content }}` there |
 | `{{ feed_name }}` | Name of the source feed |
 | `{{ link \| clean_url }}` | Strip UTM/tracking params from a URL (utm_*, fbclid, gclid, ...); everything else is preserved |
 | `{{ link \| utm('mastodon') }}` | Append tracking params to a URL: utm(source, medium=, campaign=, term=, content=) |
 | `{{ item['tags'] \| hashtags(exclude='internal,heartbeat') }}` | Convert a tag list to #hashtags, dropping the listed ones (comma/whitespace separated) |
+| `{{ content \| strip_hashtags }}` | Remove inline `#hashtags` from text (useful for Mastodon RSS feeds). Leaves URL fragments (`#section`) and numeric refs (`#123`) intact |
 
 Legacy spellings `{{ date:iso }}` and `{{ date:short }}` keep working.
 

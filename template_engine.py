@@ -14,7 +14,7 @@ Supported flat variables: {{ title }}, {{ link }}, {{ content_link }},
 renders in webhook bodies and other markup-aware destinations; on Bluesky
 it converts to clean text whose article links become clickable facets), {{ author }},
 {{ date }}, {{ date_iso }}, {{ date_short }}, {{ tags }}, {{ hashtags }},
-{{ categories }}, {{ image_url }}, {{ feed_name }}.
+{{ categories }}, {{ image_url }}, {{ image_alt }}, {{ feed_name }}.
 
 Date filters accept ISO 8601 or RFC 822 strings (e.g. RSS ``pubDate`` /
 ``lastBuildDate``) and format them; unparseable input is returned
@@ -346,9 +346,45 @@ def _filter_hashtags(value, exclude=None) -> str:
     return _format_hashtags(tags)
 
 
+_HASHTAG_TOKEN_RE = re.compile(r"(?:^|(?<=\s))#(\w+)")
+
+
+def _filter_strip_hashtags(value) -> str:
+    """Jinja filter: remove inline ``#hashtags`` from plain text.
+
+    Useful for Mastodon RSS feeds where hashtags appear both in the tag list
+    and inside the post body. URL fragments (``https://example.com/a#section``)
+    and purely numeric references (``#123``) are left intact. Non-string or
+    empty input passes through unchanged.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    removed = False
+
+    def _replace(match: re.Match) -> str:
+        nonlocal removed
+        if not any(ch.isalpha() for ch in match.group(1)):
+            return match.group(0)
+        removed = True
+        return ""
+
+    stripped = _HASHTAG_TOKEN_RE.sub(_replace, value)
+    if not removed:
+        return value
+    lines = []
+    for line in stripped.splitlines():
+        cleaned = re.sub(r"[ \t]{2,}", " ", line)
+        cleaned = re.sub(r"[ \t]+([,.!?;:])", r"\1", cleaned).strip()
+        lines.append(cleaned)
+    result = "\n".join(lines)
+    result = re.sub(r"\n{3,}", "\n\n", result).strip()
+    return result
+
+
 env.filters["clean_url"] = _filter_clean_url
 env.filters["utm"] = _filter_utm
 env.filters["hashtags"] = _filter_hashtags
+env.filters["strip_hashtags"] = _filter_strip_hashtags
 env.filters["slug"] = _filter_slug
 
 
@@ -399,6 +435,7 @@ def _build_context(item: dict, feed_name: str = "", rich: bool = False) -> dict:
         "hashtags": _format_hashtags(item.get("tags", [])),
         "categories": item.get("categories", {}) or {},
         "image_url": item.get("image_url", ""),
+        "image_alt": item.get("image_alt") or "",
         "feed_name": feed_name or "",
         # Full item dict for power users: {{ item.title }}, {{ item['link'] }}
         "item": item,
@@ -664,10 +701,11 @@ def available_variables() -> list[dict]:
         {"var": "{{ hashtags }}", "desc": "Feed tags as #hashtags"},
         {"var": "{{ categories }}", "desc": "RSS/Atom categories keyed by domain (and #fragment); e.g. {{ categories['item-category-type'] }}"},
         {"var": "{{ image_url }}", "desc": "First image URL from the item"},
-        {"var": "{{ image_alt }}", "desc": "The image's alt text from the feed (may be empty)"},
+        {"var": "{{ image_alt }}", "desc": "First image's alt text from the feed (may be empty). Not needed for attached images — alt text is sent automatically where supported"},
         {"var": "{{ feed_name }}", "desc": "Name of the source feed"},
         {"var": "{{ item.title }}", "desc": "Any item field via the item dict"},
         {"var": "{{ link | clean_url }}", "desc": "Strip UTM/tracking params from a URL (utm_*, fbclid, gclid, ...); everything else is preserved"},
         {"var": "{{ link | utm('mastodon') }}", "desc": "Append tracking params to a URL: utm(source, medium=, campaign=, term=, content=)"},
         {"var": "{{ item['tags'] | hashtags(exclude='internal,heartbeat') }}", "desc": "Convert a tag list to #hashtags, dropping the listed ones (comma/whitespace separated)"},
+        {"var": "{{ content | strip_hashtags }}", "desc": "Remove inline #hashtags from text (useful for Mastodon RSS feeds). Leaves URL fragments and numeric refs like #123 intact"},
     ]

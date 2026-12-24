@@ -87,6 +87,29 @@ class TestMultiChrome:
         assert "trial@example.com" not in page
         assert 'action="/logout"' not in page
 
+    @pytest.mark.parametrize(
+        ("param", "flash_cls", "expected"),
+        [
+            ("already-subscribed", "flash-ok", "already have an active subscription"),
+            ("checkout-failed", "flash-warn", "start checkout right now"),
+            ("portal-failed", "flash-warn", "open the billing portal right now"),
+        ],
+    )
+    def test_settings_billing_redirect_flashes(
+        self, monkeypatch, multi_env, param, flash_cls, expected
+    ):
+        import app as app_module
+
+        monkeypatch.setattr(multi_env, "BILLING_ENABLED", True)
+        monkeypatch.setattr(app_module, "_assert_billing_mounted", lambda _a: None)
+        with TestClient(app) as c:
+            c.cookies.set(
+                "feedecho_session", security.sign_session(A_ID, "trial@example.com")
+            )
+            page = c.get(f"/settings?billing={param}").text
+        assert f'class="flash {flash_cls}"' in page
+        assert expected in page
+
 
 class TestSingleModeUnchanged:
     @pytest.fixture(autouse=True)
@@ -102,3 +125,9 @@ class TestSingleModeUnchanged:
         assert "trial-banner" not in page
         assert 'action="/logout"' not in page
         assert "nav-account" not in page
+
+    def test_settings_hides_billing_flashes_in_single_mode(self):
+        with TestClient(app) as c:
+            page = c.get("/settings?billing=checkout-failed").text
+        assert "start checkout right now" not in page
+        assert 'id="billing"' not in page

@@ -1,0 +1,164 @@
+{
+  "integrity": {
+    "manifestHash": "a5bdc2d82c36adce526cbaaf2ee6d4fdd8c8033574557c948396c22bfe1241f6",
+    "manifestHashAlgo": "sha256",
+    "publicKey": "84b7cf4139c0e8cdafedf1f458945b10694504551925584f6a82de389e635cee",
+    "seedDerivation": "sha256(gitCommit + ':witness/v1')",
+    "signature": "bf06392f2df1a3b0242b26d1187880f516d2c1e15576c8970f2c0dda6fcc91afb5143a8207ef34512b14cb245d676a1992c822d70f04a529da08779481132a02",
+    "signatureAlgo": "ed25519"
+  },
+  "manifest": {
+    "branch": "ci/regression-witness",
+    "fixes": [
+      {
+        "desc": "v1.47.1: null Origin accepted only with Sec-Fetch-Site: same-origin (mobile login 403s)",
+        "file": "app.py",
+        "id": "CSRF-NULL-ORIGIN",
+        "marker": "if request.headers.get(\"sec-fetch-site\", \"\").strip().lower() == \"same-origin\":",
+        "markerVerified": true,
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.47.1: strict-origin-when-cross-origin, never no-referrer (no-referrer serializes same-origin POSTs as Origin: null)",
+        "file": "app.py",
+        "forbid": "\"Referrer-Policy\"\\]\\s*=\\s*\"no-referrer\"",
+        "id": "REFERRER-POLICY-HEADER",
+        "marker": "h[\"Referrer-Policy\"] = \"strict-origin-when-cross-origin\"",
+        "markerVerified": true,
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.47.1: base.html meta must match the header policy",
+        "file": "templates/base.html",
+        "id": "REFERRER-POLICY-META",
+        "marker": "<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">",
+        "markerVerified": true,
+        "sha256": "be5b1f17483d13afc771b5431d2ed6b5289a9f132b2c386cb48b48f1ed8172d1",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.54.1: scheme-level form-action only on pages whose forms leave the origin (Stripe/OAuth redirects)",
+        "file": "app.py",
+        "id": "CSP-FORM-ACTION-SCOPED",
+        "marker": "form_action = \"form-action 'self' https:\" if wide else \"form-action 'self'\"",
+        "markerVerified": true,
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.13.6: no USER directive; a bare USER breaks pre-existing volumes (readonly sqlite)",
+        "file": "Dockerfile",
+        "forbid": "^USER\\s",
+        "id": "CONTAINER-NO-USER",
+        "marker": "ENTRYPOINT [\"/app/docker-entrypoint.sh\"]",
+        "markerVerified": true,
+        "sha256": "88e7c4716e7bd92cac0d3dbba982a667bab582026c8c1da6c695ab1bdd47e7e8",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.13.6: entrypoint drops root to uid 10001 after the conditional chown",
+        "file": "docker-entrypoint.sh",
+        "id": "CONTAINER-SETPRIV-DROP",
+        "marker": "exec setpriv --reuid=\"$APP_UID\" --regid=\"$APP_GID\" --clear-groups \"$@\"",
+        "markerVerified": true,
+        "sha256": "048a1ed1249929d2e8b121ddcd0f7f7c1c04638d8ad8f7c5d3c6ec5413f16ea0",
+        "status": "verified"
+      },
+      {
+        "desc": "issue #7: token exchange pins the cached registration; a re-register mid-flow swaps client_id",
+        "file": "oauth.py",
+        "id": "OAUTH-EXCHANGE-NO-REFRESH",
+        "marker": "app = get_or_create_app(instance, allow_refresh=False)",
+        "markerVerified": true,
+        "sha256": "d297c6f8672ffbccdc374be25ddd1f29ffb7bc1ec661fd4cc7eca4bb93a4b5a0",
+        "status": "verified"
+      },
+      {
+        "desc": "dialect: Postgres sorts NULLs first on DESC; explicit IS NULL key keeps sqlite/PG identical",
+        "file": "database.py",
+        "id": "PG-NULLS-LAST-ORDER",
+        "marker": "ORDER BY published_at IS NULL, published_at DESC, id DESC",
+        "markerVerified": true,
+        "sha256": "93235dfe2e1029b8519db7b54140e1addad719cd8a0dee887116cd25f362860e",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.62.2: one-shot no-ALPN retry for edges that drop ALPN-advertising clients",
+        "file": "feed_parser.py",
+        "id": "ALPN-RETRY",
+        "marker": "client, backend = ssrf_client([url], no_alpn=True)",
+        "markerVerified": true,
+        "sha256": "9b8f07d970d0a9bd7752f445936de28505258be3ec9454031e610bb12fe585f5",
+        "status": "verified"
+      },
+      {
+        "desc": "SSRF: explicit range checks + CGNAT; `not is_global` would allow multicast/NAT64 on 3.14",
+        "file": "feed_parser.py",
+        "forbid": "return\\s+not\\s+ip\\.is_global",
+        "id": "SSRF-CGNAT-EXPLICIT-CHECKS",
+        "marker": "or (ip.version == 4 and ip in _CGNAT_V4)",
+        "markerVerified": true,
+        "sha256": "9b8f07d970d0a9bd7752f445936de28505258be3ec9454031e610bb12fe585f5",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.69.0 SEC-01: no AUTH_TOKEN and no ALLOW_INSECURE fails closed even under --lifespan off",
+        "file": "app.py",
+        "id": "SINGLE-AUTH-FAIL-CLOSED",
+        "marker": "if not settings.AUTH_TOKEN and not settings.ALLOW_INSECURE:",
+        "markerVerified": true,
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
+        "status": "verified"
+      },
+      {
+        "desc": "compare_digest on bytes; str with non-ASCII raises TypeError -> attacker-triggered 500",
+        "file": "app.py",
+        "id": "TOKEN-COMPARE-BYTES",
+        "marker": "token.encode(\"utf-8\", \"surrogatepass\"),",
+        "markerVerified": true,
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.34.1: reader gate reads the plan's own dict; limit_for falls back to trial for unknown plans",
+        "file": "plans.py",
+        "id": "READER-PLAN-FAIL-CLOSED",
+        "marker": "limits = settings.PLAN_LIMITS.get(plan)\n    if limits is None:\n        return False\n    return bool(limits.get(\"reader\", 0))",
+        "markerVerified": true,
+        "sha256": "fa7bdb4e541c9233608bbcd2b26b96dc744106d42a099adb98c41feca4306465",
+        "status": "verified"
+      },
+      {
+        "desc": "issue #15: settings.env() still honours the pre-v1.32 misspelled prefix",
+        "file": "settings.py",
+        "id": "ENV-LEGACY-PREFIX",
+        "marker": "legacy = LEGACY_ENV_PREFIX + name",
+        "markerVerified": true,
+        "sha256": "f54bd0933c12acd4918698377265cc1b3a0dcfdb8f9fc48cb07468085150f9ee",
+        "status": "verified"
+      },
+      {
+        "desc": "v1.73.0: external-embed thumb cap is 1 MB per lexicon, not the 2 MB image cap",
+        "file": "bluesky.py",
+        "id": "BLUESKY-THUMB-1MB",
+        "marker": "EXTERNAL_THUMB_MAX_BYTES = 1_000_000",
+        "markerVerified": true,
+        "sha256": "372c24bdb695421141b671bacc9a545b3339e192997f9004020d8ea8b01027c6",
+        "status": "verified"
+      }
+    ],
+    "gitCommit": "b87f7d79542542a03427f2af648e132212a41f83",
+    "issuedAt": "2026-12-24T16:09:43Z",
+    "os": "linux",
+    "schema": "witness/v1",
+    "summary": {
+      "drift": 0,
+      "missing": 0,
+      "regressed": 0,
+      "totalFixes": 15,
+      "verified": 15
+    }
+  }
+}

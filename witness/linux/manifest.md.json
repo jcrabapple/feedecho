@@ -1,10 +1,10 @@
 {
   "integrity": {
-    "manifestHash": "e1ff22867004eb045d254da3c0fec1745a12e92ad3fde0452d4381d21494b102",
+    "manifestHash": "a5bdc2d82c36adce526cbaaf2ee6d4fdd8c8033574557c948396c22bfe1241f6",
     "manifestHashAlgo": "sha256",
-    "publicKey": "3b46edc5f4d7b16a44db03b56cbfd11ece94936f3569a2d95c8e082d232ab98b",
+    "publicKey": "84b7cf4139c0e8cdafedf1f458945b10694504551925584f6a82de389e635cee",
     "seedDerivation": "sha256(gitCommit + ':witness/v1')",
-    "signature": "4ae9ff197eec0cf51785d0918a66e789236b716a18ca16aee1de30aca1a8b20c04719dcacb43a27a378a020140480aa5fdf629cacedb079e66f072e220d78104",
+    "signature": "bf06392f2df1a3b0242b26d1187880f516d2c1e15576c8970f2c0dda6fcc91afb5143a8207ef34512b14cb245d676a1992c822d70f04a529da08779481132a02",
     "signatureAlgo": "ed25519"
   },
   "manifest": {
@@ -16,7 +16,7 @@
         "id": "CSRF-NULL-ORIGIN",
         "marker": "if request.headers.get(\"sec-fetch-site\", \"\").strip().lower() == \"same-origin\":",
         "markerVerified": true,
-        "sha256": "3957920c142f706fbe474c41f33610c682b411c2e8afe962586b469e6a361e7f",
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
         "status": "verified"
       },
       {
@@ -26,7 +26,7 @@
         "id": "REFERRER-POLICY-HEADER",
         "marker": "h[\"Referrer-Policy\"] = \"strict-origin-when-cross-origin\"",
         "markerVerified": true,
-        "sha256": "3957920c142f706fbe474c41f33610c682b411c2e8afe962586b469e6a361e7f",
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
         "status": "verified"
       },
       {
@@ -35,7 +35,7 @@
         "id": "REFERRER-POLICY-META",
         "marker": "<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">",
         "markerVerified": true,
-        "sha256": "fddb5ba2ae23cb0827787175f00eaa4fbf09f506ef0005d24d003eae47f5192c",
+        "sha256": "be5b1f17483d13afc771b5431d2ed6b5289a9f132b2c386cb48b48f1ed8172d1",
         "status": "verified"
       },
       {
@@ -44,7 +44,7 @@
         "id": "CSP-FORM-ACTION-SCOPED",
         "marker": "form_action = \"form-action 'self' https:\" if wide else \"form-action 'self'\"",
         "markerVerified": true,
-        "sha256": "3957920c142f706fbe474c41f33610c682b411c2e8afe962586b469e6a361e7f",
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
         "status": "verified"
       },
       {
@@ -81,7 +81,7 @@
         "id": "PG-NULLS-LAST-ORDER",
         "marker": "ORDER BY published_at IS NULL, published_at DESC, id DESC",
         "markerVerified": true,
-        "sha256": "3d96f370d5a024284b2fddbf8d391966c5e9c39d645745a23f0499be7ec7c0b0",
+        "sha256": "93235dfe2e1029b8519db7b54140e1addad719cd8a0dee887116cd25f362860e",
         "status": "verified"
       },
       {
@@ -90,7 +90,7 @@
         "id": "ALPN-RETRY",
         "marker": "client, backend = ssrf_client([url], no_alpn=True)",
         "markerVerified": true,
-        "sha256": "b403bd0bea7a4b4007ab78493c849e77b7da731c05b59cc91433d5c4c12a139d",
+        "sha256": "9b8f07d970d0a9bd7752f445936de28505258be3ec9454031e610bb12fe585f5",
         "status": "verified"
       },
       {
@@ -100,7 +100,7 @@
         "id": "SSRF-CGNAT-EXPLICIT-CHECKS",
         "marker": "or (ip.version == 4 and ip in _CGNAT_V4)",
         "markerVerified": true,
-        "sha256": "b403bd0bea7a4b4007ab78493c849e77b7da731c05b59cc91433d5c4c12a139d",
+        "sha256": "9b8f07d970d0a9bd7752f445936de28505258be3ec9454031e610bb12fe585f5",
         "status": "verified"
       },
       {
@@ -109,7 +109,7 @@
         "id": "SINGLE-AUTH-FAIL-CLOSED",
         "marker": "if not settings.AUTH_TOKEN and not settings.ALLOW_INSECURE:",
         "markerVerified": true,
-        "sha256": "3957920c142f706fbe474c41f33610c682b411c2e8afe962586b469e6a361e7f",
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
         "status": "verified"
       },
       {
@@ -118,7 +118,7 @@
         "id": "TOKEN-COMPARE-BYTES",
         "marker": "token.encode(\"utf-8\", \"surrogatepass\"),",
         "markerVerified": true,
-        "sha256": "3957920c142f706fbe474c41f33610c682b411c2e8afe962586b469e6a361e7f",
+        "sha256": "4cac38aabe347a396a9664160dc70a32dc44743f0cc09ad4755f916f93a9949d",
         "status": "verified"
       },
       {
@@ -136,7 +136,7 @@
         "id": "ENV-LEGACY-PREFIX",
         "marker": "legacy = LEGACY_ENV_PREFIX + name",
         "markerVerified": true,
-        "sha256": "f74e03eab444fff22e279eb96895891c2975c0f53c81309eaa34861a78260646",
+        "sha256": "f54bd0933c12acd4918698377265cc1b3a0dcfdb8f9fc48cb07468085150f9ee",
         "status": "verified"
       },
       {
@@ -145,12 +145,12 @@
         "id": "BLUESKY-THUMB-1MB",
         "marker": "EXTERNAL_THUMB_MAX_BYTES = 1_000_000",
         "markerVerified": true,
-        "sha256": "7e6e3eba918a41c8dd95d6a1e1b1a4c41762367472104f8b96c32c9240b438eb",
+        "sha256": "372c24bdb695421141b671bacc9a545b3339e192997f9004020d8ea8b01027c6",
         "status": "verified"
       }
     ],
-    "gitCommit": "44431316388618ca0eb4def687d8a37103c338e5",
-    "issuedAt": "2026-10-11T04:08:07Z",
+    "gitCommit": "b87f7d79542542a03427f2af648e132212a41f83",
+    "issuedAt": "2026-12-24T16:09:43Z",
     "os": "linux",
     "schema": "witness/v1",
     "summary": {

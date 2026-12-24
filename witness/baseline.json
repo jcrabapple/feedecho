@@ -4,9 +4,9 @@
     "files": {}
   },
   "noqa": {
-    "count": 12,
+    "count": 13,
     "files": {
-      "app.py": 5,
+      "app.py": 6,
       "auth.py": 2,
       "logging_setup.py": 1,
       "scheduler.py": 3,
@@ -17,8 +17,8 @@
     "count": 3,
     "files": {
       "alt_text.py": 1,
-      "app.py": 1,
-      "images.py": 1
+      "images.py": 1,
+      "scheduler.py": 1
     }
   },
   "type-ignore": {

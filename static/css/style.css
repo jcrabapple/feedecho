@@ -2741,7 +2741,7 @@ details.account-section > summary:hover { background: var(--surface-light); }
 .reader-item-audio { width: 100%; margin-bottom: 0.6rem; }
 .reader-item-shouted { color: var(--primary); font-weight: 600; }
 .reader-badge-delivery { text-decoration: none; font-size: 0.72rem; padding: 0.14rem 0.45rem; vertical-align: middle; }
-.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
+a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .reader-save-search-btn { font-size: 0.84rem; padding: 0.4rem 0.75rem; white-space: nowrap; }
 .reader-new-pill {
     position: fixed; top: 64px; left: 50%; transform: translateX(-50%);

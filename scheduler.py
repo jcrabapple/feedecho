@@ -9,6 +9,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
@@ -192,6 +193,38 @@ def _drip_lock(echo_id: int) -> threading.Lock:
             lock = threading.Lock()
             _drip_locks[echo_id] = lock
         return lock
+
+
+# Per-hostname semaphores limiting concurrent outbound feed fetches to the
+# same origin host so parallel polling workers do not overload one host.
+PER_HOST_FETCH_CONCURRENCY = 2
+_host_semaphores: dict[str, threading.BoundedSemaphore] = {}
+_host_semaphores_guard = threading.Lock()
+
+
+def _host_semaphore(url: str) -> threading.BoundedSemaphore | None:
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    with _host_semaphores_guard:
+        sem = _host_semaphores.get(host)
+        if sem is None:
+            sem = threading.BoundedSemaphore(PER_HOST_FETCH_CONCURRENCY)
+            _host_semaphores[host] = sem
+        return sem
+
+
+@contextmanager
+def _host_fetch_slot(url: str):
+    sem = _host_semaphore(url)
+    if sem is None:
+        yield
+        return
+    with sem:
+        yield
 
 
 def _timestamp_after(seconds: int) -> str:
@@ -512,7 +545,8 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
         fetch_kwargs["last_modified"] = feed["last_modified"]
 
     try:
-        feed_data = fetch_feed(feed_url, **fetch_kwargs)
+        with _host_fetch_slot(feed_url):
+            feed_data = fetch_feed(feed_url, **fetch_kwargs)
         _clear_feed_error(feed_id, lease_token)
         _save_feed_validators(
             feed_id,
@@ -635,10 +669,15 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
     else:
         _update_last_fetched(feed_id, lease_token)
 
-    _retry_due_failures(feed_id, echoes, feed_name=feed_name)
+    _retry_due_failures(feed_id, echoes, feed_name=feed_name, fetched_items=items)
 
 
-def _retry_due_failures(feed_id: int, echoes, feed_name: str = "") -> None:
+def _retry_due_failures(
+    feed_id: int,
+    echoes,
+    feed_name: str = "",
+    fetched_items: list[FeedItem] | None = None,
+) -> None:
     """Reprocess failed rows whose backoff has elapsed, regardless of cursor.
 
     Normal cursor replay only covers items at-or-after the cursor. Failed rows
@@ -668,18 +707,24 @@ def _retry_due_failures(feed_id: int, echoes, feed_name: str = "") -> None:
     if not due:
         return
 
-    # We only have item_id stored, not the full item payload. Fetch the feed
-    # once and match; items that have aged out of the feed are marked gave_up.
-    # This fetch is deliberately UNCONDITIONAL (no etag/last_modified): the
-    # sweep needs the full current body to match item_ids, and a 304 here
-    # would leave every pending item unmatched and marked "gave_up".
-    try:
-        feed_data = fetch_feed(db_feed_url(feed_id))
-    except Exception:
-        logger.exception("Feed %s: fetch failed during retry sweep", feed_id)
-        return
+    if fetched_items is None:
+        # We only have item_id stored, not the full item payload. Fetch the feed
+        # once and match; items that have aged out of the feed are marked gave_up.
+        # This fetch is deliberately UNCONDITIONAL (no etag/last_modified): the
+        # sweep needs the full current body to match item_ids, and a 304 here
+        # would leave every pending item unmatched and marked "gave_up".
+        try:
+            feed_url = db_feed_url(feed_id)
+            with _host_fetch_slot(feed_url):
+                feed_data = fetch_feed(feed_url)
+        except Exception:
+            logger.exception("Feed %s: fetch failed during retry sweep", feed_id)
+            return
+        items = feed_data.get("items") or []
+    else:
+        items = fetched_items
 
-    items_by_id = {it["id"]: it for it in (feed_data.get("items") or [])}
+    items_by_id = {it["id"]: it for it in items}
     echoes_by_id = {e["id"]: e for e in echoes}
 
     for row in due:
@@ -4570,11 +4615,22 @@ def check_all_feeds() -> None:
         if last <= now - timedelta(minutes=interval):
             due.append(feed)
 
-    for feed in due:
+    def _run_feed(feed) -> None:
         try:
             check_feed(feed["id"])
         except Exception:
             logger.exception("Error checking feed %s (%s)", feed["id"], feed["name"])
+
+    max_workers = max(1, settings.POLL_CONCURRENCY)
+    if len(due) <= 1 or max_workers == 1:
+        for feed in due:
+            _run_feed(feed)
+        return
+
+    with ThreadPoolExecutor(max_workers=min(len(due), max_workers)) as pool:
+        futures = [pool.submit(_run_feed, feed) for feed in due]
+        for future in futures:
+            future.result()
 
 
 def cleanup_pending_accounts() -> int:

@@ -180,6 +180,291 @@ class TestPreviewEndpoint:
         assert resp.status_code == 200
         assert resp.json()["items"] == []
 
+    def test_preview_backwards_compatible_without_optional_params(self, client, monkeypatch):
+        import app as app_module
+
+        feed_id = _seed_feed()
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: _fake_feed_data(1))
+
+        resp = client.post(
+            "/api/preview",
+            data={"template": "{{ title }}", "feed_id": str(feed_id)},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["success"] is True
+        assert body["destination_type"] is None
+        assert body["limit"] is None
+        item = body["items"][0]
+        assert item["rendered"] == "Post 0"
+        assert item["length"] == len("Post 0")
+        assert item["limit"] is None
+        assert item["unit"] == "chars"
+        assert item["over_limit"] is False
+        assert item["truncated_preview"] is None
+        assert item["filtered"] is False
+        assert item["filter_reason"] is None
+
+    def test_preview_bluesky_graphemes_and_truncation(self, client, monkeypatch):
+        import app as app_module
+        import bluesky
+
+        feed_id = _seed_feed()
+        # Family emoji (multi-codepoint ZWJ) counts as 1 grapheme cluster
+        family_emoji = "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466"
+        short_summary = f"Short update {family_emoji}"
+        long_summary = "Word " * 75  # > 300 graphemes
+        feed_data = {
+            "title": "Blog",
+            "type": "rss",
+            "items": [
+                {
+                    "id": "1",
+                    "title": "Short Post",
+                    "link": "https://example.com/short",
+                    "summary": short_summary,
+                    "author": "Alex",
+                    "date": "2024-01-15T09:30:00Z",
+                    "tags": [],
+                    "image_url": "",
+                },
+                {
+                    "id": "2",
+                    "title": "Long Post",
+                    "link": "https://example.com/long",
+                    "summary": long_summary,
+                    "author": "Alex",
+                    "date": "2024-01-15T09:30:00Z",
+                    "tags": [],
+                    "image_url": "",
+                },
+            ],
+        }
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: feed_data)
+
+        resp = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ title }} - {{ summary }} {{ link }}",
+                "feed_id": str(feed_id),
+                "destination_type": "bluesky",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["destination_type"] == "bluesky"
+        assert body["limit"] == 300
+        assert body["unit"] == "graphemes"
+
+        first, second = body["items"]
+        assert first["unit"] == "graphemes"
+        assert first["limit"] == 300
+        assert first["over_limit"] is False
+        assert first["truncated_preview"] is None
+        # Grapheme length is strictly smaller than UTF-16/codepoint length because of ZWJ emoji
+        assert first["length"] == len(bluesky._grapheme_clusters(first["rendered"]))
+        assert first["length"] < len(first["rendered"])
+
+        assert second["unit"] == "graphemes"
+        assert second["limit"] == 300
+        assert second["over_limit"] is True
+        expected_trunc = bluesky.truncate_graphemes(
+            second["rendered"], 300, max_bytes=bluesky.MAX_POST_BYTES
+        )
+        assert second["truncated_preview"] == expected_trunc
+        assert len(bluesky._grapheme_clusters(second["truncated_preview"])) <= 300
+        assert "https://example.com/long" in second["truncated_preview"]
+
+    @pytest.mark.parametrize(
+        "dest_type,expected_limit",
+        [
+            ("mastodon", 500),
+            ("discord", 2000),
+            ("telegram", 4096),
+        ],
+    )
+    def test_preview_char_limited_destinations(
+        self, client, monkeypatch, dest_type, expected_limit
+    ):
+        import app as app_module
+        import discord
+        from utils import truncate_chars
+
+        feed_id = _seed_feed()
+        long_text = "x" * (expected_limit + 50)
+        feed_data = {
+            "title": "Feed",
+            "type": "rss",
+            "items": [
+                {
+                    "id": "1",
+                    "title": "Under Limit",
+                    "link": "https://example.com/ok",
+                    "summary": "Brief",
+                    "tags": [],
+                },
+                {
+                    "id": "2",
+                    "title": "Over Limit",
+                    "link": "https://example.com/over",
+                    "summary": long_text,
+                    "tags": [],
+                },
+            ],
+        }
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: feed_data)
+
+        resp = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ summary }} {{ link }}",
+                "feed_id": str(feed_id),
+                "destination_type": dest_type,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["limit"] == expected_limit
+        assert body["unit"] == "chars"
+
+        under, over = body["items"]
+        assert under["over_limit"] is False
+        assert under["truncated_preview"] is None
+        assert under["length"] == len(under["rendered"])
+
+        assert over["over_limit"] is True
+        assert over["limit"] == expected_limit
+        assert over["unit"] == "chars"
+        expected_trunc = (
+            discord.truncate_content(over["rendered"])
+            if dest_type == "discord"
+            else truncate_chars(over["rendered"], expected_limit)
+        )
+        assert over["truncated_preview"] == expected_trunc
+        assert len(over["truncated_preview"]) <= expected_limit
+
+    def test_preview_uncapped_destination(self, client, monkeypatch):
+        import app as app_module
+
+        feed_id = _seed_feed()
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: _fake_feed_data(1))
+
+        resp = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ title }} {{ link }}",
+                "feed_id": str(feed_id),
+                "destination_type": "microblog",
+            },
+        )
+        assert resp.status_code == 200
+        item = resp.json()["items"][0]
+        assert item["limit"] is None
+        assert item["unit"] == "chars"
+        assert item["over_limit"] is False
+        assert item["truncated_preview"] is None
+
+    def test_preview_keyword_filters_exclude_and_include(self, client, monkeypatch):
+        import app as app_module
+
+        feed_id = _seed_feed()
+        feed_data = {
+            "title": "Feed",
+            "type": "rss",
+            "items": [
+                {
+                    "id": "1",
+                    "title": "Regular Update",
+                    "link": "https://example.com/1",
+                    "summary": "Nothing secret here",
+                    "tags": ["news"],
+                },
+                {
+                    "id": "2",
+                    "title": "Spoiler: Finale Recap",
+                    "link": "https://example.com/2",
+                    "summary": "Big twist",
+                    "tags": ["tv"],
+                },
+                {
+                    "id": "3",
+                    "title": "Work in progress",
+                    "link": "https://example.com/3",
+                    "summary": "Still writing",
+                    "tags": ["draft"],
+                },
+            ],
+        }
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: feed_data)
+
+        # Exclude mode
+        resp = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ title }}",
+                "feed_id": str(feed_id),
+                "destination_type": "bluesky",
+                "filter_keywords": "spoiler, tag:draft",
+                "filter_mode": "exclude",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["has_filter"] is True
+        normal, spoiler, draft = body["items"]
+        assert normal["filtered"] is False
+        assert normal["filter_reason"] is None
+        assert spoiler["filtered"] is True
+        assert spoiler["filter_reason"] == 'matched "spoiler"'
+        assert draft["filtered"] is True
+        assert draft["filter_reason"] == 'matched tag "draft"'
+
+        # Include mode
+        resp_inc = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ title }}",
+                "feed_id": str(feed_id),
+                "filter_keywords": "tag:news",
+                "filter_mode": "include",
+            },
+        )
+        assert resp_inc.status_code == 200
+        inc_normal, inc_spoiler, inc_draft = resp_inc.json()["items"]
+        assert inc_normal["filtered"] is False
+        assert inc_normal["filter_reason"] is None
+        assert inc_spoiler["filtered"] is True
+        assert inc_spoiler["filter_reason"] == "no include keyword matched"
+        assert inc_draft["filtered"] is True
+        assert inc_draft["filter_reason"] == "no include keyword matched"
+
+
+class TestEchoesVariableChipsMarkup:
+    def test_echoes_page_renders_variable_chips_and_more_toggle(self, client):
+        import html as html_lib
+        from template_engine import available_variables
+
+        _seed_feed()
+        _seed_account()
+        resp = client.get("/echoes")
+        assert resp.status_code == 200
+        raw_html = resp.text
+        unescaped = html_lib.unescape(raw_html)
+        for primary in (
+            "{{ title }}",
+            "{{ link }}",
+            "{{ summary }}",
+            "{{ author }}",
+            "{{ hashtags }}",
+            "{{ date_short }}",
+        ):
+            assert f'data-var="{primary}"' in unescaped
+        assert 'class="template-var-more-btn"' in raw_html
+        assert 'id="template-var-chips-html"' in raw_html
+        # Every variable from available_variables() is present as a clickable chip
+        for entry in available_variables():
+            assert f'data-var="{entry["var"]}"' in unescaped
+
 
 class TestEchoFormValidation:
     def _mastodon_form(self, feed_id, account_id, template):
@@ -279,3 +564,39 @@ class TestStartupRevalidation:
         assert not any(
             "no longer parses" in record.message for record in caplog.records
         )
+
+
+class TestBlueskyRichPreview:
+    def test_bluesky_preview_renders_content_html_as_plain_text(self, client, monkeypatch):
+        import app as app_module
+
+        feed_id = _seed_feed()
+        feed_data = {
+            "title": "Feed",
+            "type": "rss",
+            "items": [
+                {
+                    "id": "rich-1",
+                    "title": "Rich Post",
+                    "link": "https://example.com/rich",
+                    "summary": "Check docs",
+                    "content_html": '<p>Read <a href="https://example.com/docs">the docs</a> now.</p>',
+                    "tags": [],
+                }
+            ],
+        }
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: feed_data)
+
+        resp = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ content_html }}",
+                "feed_id": str(feed_id),
+                "destination_type": "bluesky",
+            },
+        )
+        assert resp.status_code == 200
+        rendered = resp.json()["items"][0]["rendered"]
+        assert "<p>" not in rendered
+        assert "<a " not in rendered
+        assert "the docs" in rendered

@@ -61,13 +61,22 @@ from mastodon import test_connection, post_status, verify_credentials
 from bluesky import (
     BlueskyAuthError,
     BlueskyError,
+    MAX_POST_BYTES as BLUESKY_MAX_POST_BYTES,
+    _grapheme_clusters as bluesky_grapheme_clusters,
     create_session as bluesky_create_session,
     normalize_handle as bluesky_normalize_handle,
     resolve_pds as bluesky_resolve_pds,
     session_expiry as bluesky_session_expiry,
     test_connection as test_bluesky_connection,
+    truncate_graphemes as bluesky_truncate_graphemes,
 )
-from template_engine import render_template, available_variables, validate_template
+import filters
+from template_engine import (
+    available_variables,
+    render_template,
+    render_template_rich,
+    validate_template,
+)
 from microblog import (
     MicroblogAuthError,
     MicroblogError,
@@ -90,6 +99,7 @@ from discord import (
     connect as discord_connect,
     normalize_discord_webhook_url as discord_normalize_webhook_url,
     test_connection as test_discord_connection,
+    truncate_content as discord_truncate_content,
 )
 import telegram
 from telegram import (
@@ -128,7 +138,7 @@ from scheduler import (
 _SCHEDULER_PROCESS_ECHO = process_echo
 from oauth import get_authorize_url, exchange_code, verify_state
 from email_sender import get_smtp_settings, test_smtp_connection
-from utils import is_valid_email
+from utils import is_valid_email, truncate_chars
 from utils import categories_from_value
 
 import logging_setup
@@ -7629,17 +7639,64 @@ def _preview_throttled(ip: str) -> bool:
         return False
 
 
+def _preview_limit_info(rendered: str, destination_type: str | None) -> dict:
+    """Compute length, platform limit, unit, and exact truncated output for a preview item."""
+    dest = (destination_type or "").strip().lower() or None
+    limit = DESTINATION_LIMITS.get(dest) if dest else None
+
+    if dest == "bluesky" and limit is not None:
+        unit = "graphemes"
+        length = len(bluesky_grapheme_clusters(rendered))
+        truncated = bluesky_truncate_graphemes(
+            rendered, limit, max_bytes=BLUESKY_MAX_POST_BYTES
+        )
+        over_limit = length > limit or truncated != rendered
+        truncated_preview = truncated if over_limit else None
+    elif limit is not None:
+        unit = "chars"
+        length = len(rendered)
+        over_limit = length > limit
+        if over_limit:
+            if dest == "discord":
+                truncated_preview = discord_truncate_content(rendered)
+            else:
+                truncated_preview = truncate_chars(rendered, limit)
+        else:
+            truncated_preview = None
+    else:
+        unit = "chars"
+        length = len(rendered)
+        over_limit = False
+        truncated_preview = None
+
+    return {
+        "length": length,
+        "limit": limit,
+        "unit": unit,
+        "over_limit": over_limit,
+        "truncated_preview": truncated_preview,
+    }
+
+
 @app.post("/api/preview")
 def preview_template(
     request: Request,
     template: str = Form(...),
     feed_id: int = Form(...),
+    destination_type: str | None = Form(None),
+    filter_keywords: str | None = Form(None),
+    filter_mode: str | None = Form(None),
 ):
     """Preview a template rendered against the feed's most recent items.
 
     Renders the given template against up to 3 recent feed items so users
     can check output before saving an echo. The template is validated
     first; syntax errors return 400 with the Jinja2 error message.
+
+    Optional ``destination_type``, ``filter_keywords``, and ``filter_mode``
+    enrich each item with platform length limits, exact truncated output,
+    and keyword filter dry-run results while remaining backwards compatible
+    for callers that only pass ``template`` and ``feed_id``.
     """
     if settings.MULTI and _preview_throttled(auth._client_ip(request)):
         return JSONResponse(
@@ -7673,20 +7730,45 @@ def preview_template(
             {"success": False, "error": "Could not fetch the feed"}, status_code=502
         )
 
+    dest = (destination_type or "").strip().lower() or None
+    dest_limit = DESTINATION_LIMITS.get(dest) if dest else None
+    dest_unit = "graphemes" if dest == "bluesky" else "chars"
+    has_filter = bool(filters.parse_keywords(filter_keywords))
+
     items = (feed_data.get("items") or [])[:3]
     previews = []
     for item in items:
         try:
-            rendered = render_template(template, item, feed_name=feed["name"])
+            if dest == "bluesky":
+                rendered, _ = render_template_rich(
+                    template, dict(item), feed_name=feed["name"]
+                )
+            else:
+                rendered = render_template(template, item, feed_name=feed["name"])
         except Exception as e:
             return JSONResponse(
                 {"success": False, "error": f"Render error: {e}"}, status_code=400
             )
+        limit_info = _preview_limit_info(rendered, dest)
+        reason = filters.match_reason(item, filter_keywords, filter_mode)
         previews.append(
-            {"title": item.get("title") or "(untitled)", "rendered": rendered}
+            {
+                "title": item.get("title") or "(untitled)",
+                "rendered": rendered,
+                **limit_info,
+                "filtered": reason is not None,
+                "filter_reason": reason,
+            }
         )
 
-    return {"success": True, "items": previews}
+    return {
+        "success": True,
+        "destination_type": dest,
+        "limit": dest_limit,
+        "unit": dest_unit,
+        "has_filter": has_filter,
+        "items": previews,
+    }
 
 
 # ── API: OAuth ───────────────────────────────────────────────────────────────

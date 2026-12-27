@@ -555,11 +555,12 @@ class TestAltTextCheckbox:
 
 class TestOauthStateSecretPrecedence:
     @pytest.fixture()
-    def restore_oauth(self, restore_settings):
-        """Put the reloaded-by-this-test oauth module back after the env."""
+    def restore_oauth(self):
+        """Put reloaded settings + oauth modules back after monkeypatch restores env."""
         yield
         import oauth
 
+        importlib.reload(settings)
         importlib.reload(oauth)
 
     def _reload(self, monkeypatch, env):
@@ -573,7 +574,7 @@ class TestOauthStateSecretPrecedence:
         importlib.reload(settings)
         importlib.reload(oauth)
 
-    def test_state_secret_beats_auth_token(self, monkeypatch, restore_oauth):
+    def test_state_secret_beats_auth_token(self, restore_oauth, monkeypatch):
         self._reload(monkeypatch, {
             "FEEDECHO_MODE": "single",
             "FEEDECHO_AUTH_TOKEN": "auth-token-value",
@@ -584,7 +585,7 @@ class TestOauthStateSecretPrecedence:
         assert oauth._state_secret() == b"state-secret-value"
 
     def test_auth_token_still_fallback_without_state_secret(
-        self, monkeypatch, restore_oauth,
+        self, restore_oauth, monkeypatch,
     ):
         # Single mode only: the multi-mode case (no silent AUTH_TOKEN
         # fallback) is covered by TestStateSecretMultiModeGate below.

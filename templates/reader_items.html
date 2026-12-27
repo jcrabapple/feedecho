@@ -12,10 +12,10 @@
         {% if item.author %} · {{ item.author }}{% endif %}
         {% if item.published_at %} · <time class="local-time" datetime="{{ item.published_at | iso_utc }}">{{ item.published_at | utc_text }} UTC</time>{% endif %}
         {% if item.shouted %} · <span class="reader-item-shouted" title="Posted to a destination"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg> Posted</span>{% endif %}
-        {% if item.n_sent %} · <a href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}" class="badge badge-success reader-badge-delivery" title="Delivered to {{ item.n_sent }} destination{{ 's' if item.n_sent != 1 else '' }}">Echoed</a>{% endif %}
-        {% if item.n_queued %} · <a href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}" class="badge badge-info reader-badge-delivery" title="Queued for delivery">Queued</a>{% endif %}
-        {% if item.n_filtered %} · <a href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}" class="badge badge-warning reader-badge-delivery" title="Filtered{% if item.filter_reason %}: {{ item.filter_reason }}{% endif %}">Filtered</a>{% endif %}
-        {% if item.n_failed %} · <a href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}" class="badge badge-danger reader-badge-delivery" title="Delivery failed or gave up">Failed</a>{% endif %}
+        {% if item.n_sent %} · <span class="badge badge-success reader-badge-delivery" title="Delivered to {{ item.n_sent }} destination{{ 's' if item.n_sent != 1 else '' }}">Echoed</span>{% endif %}
+        {% if item.n_queued %} · <span class="badge badge-info reader-badge-delivery" title="Queued for delivery">Queued</span>{% endif %}
+        {% if item.n_filtered %} · <span class="badge badge-warning reader-badge-delivery" title="Filtered{% if item.filter_reason %}: {{ item.filter_reason }}{% endif %}">Filtered</span>{% endif %}
+        {% if item.n_failed %} · <span class="badge badge-danger reader-badge-delivery" title="Delivery failed or gave up">Failed</span>{% endif %}
       </span>
     </summary>
     <div class="reader-item-body">
@@ -39,13 +39,16 @@
         <span class="action-group">
           <button class="action-btn" type="button" onclick="readerToggleRead({{ item.id }}, this)">{% if item.is_read %}Mark unread{% else %}Mark read{% endif %}</button>
           <button class="action-btn action-btn--star{% if item.starred %} is-starred{% endif %}" type="button"
-                  onclick="readerToggleStar({{ item.id }}, this)" aria-pressed="{{ 'true' if item.starred else 'false' }}" aria-label="{{ 'Unstar' if item.starred else 'Star' }}">
+                  onclick="readerToggleStar({{ item.id }}, this)" aria-pressed="{{ 'true' if item.starred else 'false' }}" aria-label="Star">
             <span class="action-btn__star" aria-hidden="true">{{ star_icon(item.starred) }}</span>
           </button>
         </span>
         <span class="action-group action-group--echo">
           <button class="action-btn reader-mute-btn" type="button" data-item-id="{{ item.id }}" data-item-title="{{ (item.title or '') | e }}" onclick="readerOpenMute({{ item.id }}, this.dataset.itemTitle)">Mute…</button>
           <a class="action-btn" href="/echoes?feed={{ item.feed_id }}&from_=reader">New echo rule</a>
+          {% if item.n_sent or item.n_queued or item.n_filtered or item.n_failed %}
+          <a class="action-btn" href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}">Delivery history</a>
+          {% endif %}
           {% if has_shout_destinations or shout_destinations %}
           <button class="action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose</button>
           {% endif %}

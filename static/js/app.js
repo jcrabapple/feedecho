@@ -2035,6 +2035,9 @@ function readerShowShortcuts() {
 
 document.addEventListener('keydown', (e) => {
     if (!document.querySelector('.reader-entry')) return;
+    if (document.querySelector('dialog[open]')) return;
+    const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
+    if (readerDrawerIsMobile() && aside && aside.classList.contains('open')) return;
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -2091,6 +2094,7 @@ function readerUndoToast(ids) {
     btn.onclick = () => readerUndo(ids);
     toast.appendChild(btn);
     document.body.appendChild(toast);
+    readerSyncDrawerViewport();
     setTimeout(() => { toast.remove(); sessionStorage.removeItem('feedecho-reader-undo'); }, 5000);
 }
 
@@ -2116,6 +2120,7 @@ function readerMuteUndoToast(phrase, feedIds) {
     };
     toast.appendChild(btn);
     document.body.appendChild(toast);
+    readerSyncDrawerViewport();
     setTimeout(() => { toast.remove(); }, 6000);
 }
 
@@ -2309,7 +2314,7 @@ function readerDrawerIsMobile() {
 }
 
 function readerSetDrawerChromeInert(isInert) {
-    document.querySelectorAll('.reader-main, .skip-link, .navbar, .site-footer, #reader-new-pill, .flash').forEach((el) => {
+    document.querySelectorAll('.reader-main, .skip-link, .navbar, .site-footer, #reader-new-pill, .reader-undo-toast, .flash').forEach((el) => {
         el.inert = isInert;
     });
 }
@@ -2327,7 +2332,15 @@ function readerSyncDrawerViewport() {
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
     if (!aside) return;
     const isMobile = readerDrawerIsMobile();
-    const isOpen = aside.classList.contains('open');
+    let isOpen = aside.classList.contains('open');
+    if (!isMobile && isOpen) {
+        aside.classList.remove('open');
+        isOpen = false;
+        const backdrop = document.getElementById('reader-drawer-backdrop');
+        if (backdrop) backdrop.hidden = true;
+        const toggleBtn = document.querySelector('.reader-feeds-toggle');
+        if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+    }
     const modalOpen = isMobile && isOpen;
 
     aside.inert = isMobile ? !isOpen : false;

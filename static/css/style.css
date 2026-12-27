@@ -2751,7 +2751,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .reader-save-search-btn { font-size: 0.84rem; padding: 0.4rem 0.75rem; white-space: nowrap; }
 .reader-new-pill {
     position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
-    z-index: 110; background: var(--surface); color: var(--primary);
+    z-index: 102; background: var(--surface); color: var(--primary);
     border: 1px solid var(--primary); border-radius: var(--radius-pill);
     padding: 0.4rem 0.95rem; font-size: 0.84rem; font-weight: 600;
     cursor: pointer; box-shadow: var(--shadow-lg);

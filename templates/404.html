@@ -3,11 +3,20 @@
 {% block content %}
 <div class="error-page">
     <h1>404</h1>
-    <p>Page not found.</p>
-    {% if authed %}
-    <p><a href="/">Back to dashboard</a></p>
-    {% else %}
-    <p><a href="/">Back to home</a> · <a href="/login">Log in</a> or <a href="/register">sign up</a></p>
-    {% endif %}
+    <p class="error-message">Page not found.</p>
+    <div class="error-actions">
+        {% if back_url %}
+        <a href="{{ back_url }}" class="btn-sm error-action-secondary">Go back</a>
+        {% else %}
+        <button type="button" class="btn-sm error-action-secondary" onclick="if (window.history.length > 1) { window.history.back(); } else { window.location.href = '/'; }">Go back</button>
+        {% endif %}
+        {% if authed %}
+        <a href="/" class="error-action-link">Back to dashboard</a>
+        {% else %}
+        <a href="/" class="error-action-link">Back to home</a>
+        <a href="/login" class="error-action-link">Log in</a>
+        <a href="/register" class="error-action-link">Sign up</a>
+        {% endif %}
+    </div>
 </div>
 {% endblock %}

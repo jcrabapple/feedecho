@@ -272,6 +272,36 @@ async function testAltText(btn) {
     }
 }
 
+async function testSmtp(form, event) {
+    if (event) event.preventDefault();
+    const btn = form ? form.querySelector('button[type="submit"]') : null;
+    if (!btn || btn.disabled) return;
+    const emailInput = form.querySelector('input[name="test_email"]');
+    const body = new URLSearchParams();
+    body.set('test_email', emailInput ? emailInput.value.trim() : '');
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    try {
+        const resp = await fetch('/api/settings/smtp/test', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            body,
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            showStatus(btn, data.detail || data.message || resp.statusText, 'error');
+            return;
+        }
+        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+    } catch (e) {
+        showStatus(btn, 'Request failed: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+    }
+}
+
 async function giveUpPost(postedId, btn) {
     if (!confirm('Give up on this item? The feed will move past it and it will not be delivered.')) return;
     try {

@@ -13,6 +13,7 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Form, HTTPException, Request
@@ -524,18 +525,36 @@ def register_submit(
     return response
 
 
+def safe_next_url(next_url: str) -> str:
+    """Return a safe local redirect path, or '/' if empty or unsafe."""
+    if not next_url or not isinstance(next_url, str):
+        return "/"
+    if not next_url.startswith("/") or next_url.startswith(("//", "/\\")):
+        return "/"
+    if any(ch in next_url for ch in ("\r", "\n", "\x00")):
+        return "/"
+    parts = urlsplit(next_url)
+    if parts.scheme or parts.netloc:
+        return "/"
+    return next_url
+
+
 def login_page(request: Request):
+    next_url = safe_next_url(request.query_params.get("next", ""))
+    next_param = "" if next_url == "/" else next_url
     if not settings.MULTI:
-        return _render_auth(request, "login.html")
-    return _render_auth(request, "login.html", multi=True)
+        return _render_auth(request, "login.html", next_url=next_param)
+    return _render_auth(request, "login.html", multi=True, next_url=next_param)
 
 
-def _login_single_mode(request: Request, token: str):
+def _login_single_mode(request: Request, token: str, next_url: str = ""):
     """Shared-secret token login (original single-tenant behavior)."""
     import secrets as _secrets
 
+    target = safe_next_url(next_url)
+    next_param = "" if target == "/" else target
     if not settings.AUTH_TOKEN:
-        return RedirectResponse(url="/", status_code=302)
+        return RedirectResponse(url=target, status_code=302)
     ip = _client_ip(request)
     # Verify first, throttle second. Gating the comparison on the bucket
     # would let anyone who can reach /login keep the operator out of their
@@ -549,7 +568,7 @@ def _login_single_mode(request: Request, token: str):
         settings.AUTH_TOKEN.encode("utf-8", "surrogatepass"),
     ):
         _clear_failures(ip)
-        response = RedirectResponse(url="/", status_code=302)
+        response = RedirectResponse(url=target, status_code=302)
         response.set_cookie(
             key=AUTH_COOKIE_NAME,
             value=token,
@@ -564,12 +583,15 @@ def _login_single_mode(request: Request, token: str):
             request,
             "login.html",
             error="Too many failed attempts. Try again in a few minutes.",
+            next_url=next_param,
         )
-    return _render_auth(request, "login.html", error="Invalid token")
+    return _render_auth(request, "login.html", error="Invalid token", next_url=next_param)
 
 
-def _login_multi_mode(request: Request, email: str, password: str):
+def _login_multi_mode(request: Request, email: str, password: str, next_url: str = ""):
     """Email + password + session login (multi-tenant behavior)."""
+    target = safe_next_url(next_url)
+    next_param = "" if target == "/" else target
     ip = _client_ip(request)
     if _throttled(ip):
         return _render_auth(
@@ -577,6 +599,7 @@ def _login_multi_mode(request: Request, email: str, password: str):
             "login.html",
             multi=True,
             error="Too many failed attempts. Try again in a few minutes.",
+            next_url=next_param,
         )
 
     email = email.strip().lower()
@@ -592,20 +615,23 @@ def _login_multi_mode(request: Request, email: str, password: str):
         verify_password(password, _DUMMY_HASH)
         _record_failure(ip)
         return _render_auth(
-            request, "login.html", multi=True, error="Invalid email or password"
+            request, "login.html", multi=True, error="Invalid email or password",
+            next_url=next_param,
         )
     if not verify_password(password, user["password_hash"]):
         _record_failure(ip)
         return _render_auth(
-            request, "login.html", multi=True, error="Invalid email or password"
+            request, "login.html", multi=True, error="Invalid email or password",
+            next_url=next_param,
         )
     _clear_failures(ip)
     if user["suspended"]:
         return _render_auth(
-            request, "login.html", multi=True, error="This account is suspended."
+            request, "login.html", multi=True, error="This account is suspended.",
+            next_url=next_param,
         )
 
-    response = RedirectResponse(url="/", status_code=302)
+    response = RedirectResponse(url=target, status_code=302)
     _set_session_cookie(response, user["id"], user["email"], request, user["session_epoch"])
     return response
 
@@ -615,6 +641,7 @@ def login_submit(
     email: str = Form(""),
     password: str = Form(""),
     token: str = Form(""),
+    next_url: str = "",
 ):
     """Dispatch to the mode-appropriate login strategy.
 
@@ -626,8 +653,8 @@ def login_submit(
     body.
     """
     if not settings.MULTI:
-        return _login_single_mode(request, token)
-    return _login_multi_mode(request, email, password)
+        return _login_single_mode(request, token, next_url=next_url)
+    return _login_multi_mode(request, email, password, next_url=next_url)
 
 
 def logout(request: Request):

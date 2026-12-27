@@ -22,16 +22,53 @@
 <div class="alert alert-error" role="alert">{{ error }}</div>
 {% endif %}
 
-{% if not feeds or not has_destination %}
+{% if deeplink_feed %}
+<section class="deeplink-card" aria-labelledby="deeplink-feed-heading">
+    <h2 id="deeplink-feed-heading">Add feed to FeedEcho</h2>
+    <p class="hint">Confirm this feed URL to save it to your account and continue setting up your echo.</p>
+    <form method="post" action="/api/feeds" class="inline-form deeplink-feed-form">
+        <input type="hidden" name="url" value="{{ deeplink_feed.url | e }}">
+        <input type="hidden" name="next" value="echoes">
+        <span class="field-group field-group--name">
+            <label for="deeplink-feed-name">Feed name</label>
+            <input type="text" name="name" id="deeplink-feed-name" value="{{ deeplink_feed.name | e }}" required>
+        </span>
+        <span class="field-group field-group--url">
+            <label for="deeplink-feed-url">Feed URL</label>
+            <input type="url" id="deeplink-feed-url" value="{{ deeplink_feed.url | e }}" readonly>
+        </span>
+        <button type="submit" class="btn-primary">Add feed and continue</button>
+    </form>
+    {% if not has_destination %}
+    <p class="hint" style="margin-bottom: 0;">After adding this feed, you'll connect a destination before creating your echo.</p>
+    {% endif %}
+</section>
+{% elif deeplink_existing_feed %}
+<div class="alert alert-success alert-next-step" role="status">
+    <span>
+        Feed <strong>{{ deeplink_existing_feed.name }}</strong> is already in your feeds{% if has_destination %} and has been selected below.{% else %}. Connect a destination to finish creating your echo.{% endif %}
+    </span>
+    {% if not has_destination %}
+    <a href="/accounts" class="alert-action-link">Connect a destination &rarr;</a>
+    {% endif %}
+</div>
+{% endif %}
+
+{% if not deeplink_feed and (not feeds or not has_destination) %}
 <p class="empty-state">
+    {% if feeds and not has_destination and preselect_feed_id %}
+    Your feed is ready! Connect a destination to create your echo.
+    <a href="/accounts">Connect a destination</a>
+    {% else %}
     You'll need
     {% if not feeds and not has_destination %}at least one feed and one connected destination{% elif not feeds %}at least one feed{% else %}a connected destination{% endif %}
     before you can create an echo.
     {% if not feeds %}<a href="/feeds">Add a feed</a>{% endif %}
     {% if not feeds and not has_destination %}&middot;{% endif %}
     {% if not has_destination %}<a href="/accounts">Connect a destination</a>{% endif %}
+    {% endif %}
 </p>
-{% else %}
+{% elif feeds and has_destination %}
 <details class="page-drawer" id="new-echo-drawer"{% if not echoes or preselect_feed_id or error %} open{% endif %}>
     <summary class="page-drawer-summary">Create a new echo</summary>
     <div class="page-drawer-body">
@@ -266,6 +303,13 @@
                         <div class="template-field-head">
                             <label for="echo-template">Template</label>
                             <button type="button" class="btn-sm template-preview-btn" onclick="previewTemplate(this)">Preview</button>
+                        </div>
+                        <div class="template-presets" role="group" aria-label="Starter template presets">
+                            <span class="template-presets-label">Starter presets:</span>
+                            <button type="button" class="btn-sm template-preset-btn" data-preset="title-link" onclick="applyTemplatePreset(this)">Title + Link</button>
+                            <button type="button" class="btn-sm template-preset-btn" data-preset="title-summary" onclick="applyTemplatePreset(this)">Title + Summary</button>
+                            <button type="button" class="btn-sm template-preset-btn" data-preset="micro-post" onclick="applyTemplatePreset(this)">Micro-post</button>
+                            <button type="button" class="btn-sm template-preset-btn" data-preset="newsletter-html" onclick="applyTemplatePreset(this)">Newsletter HTML</button>
                         </div>
                         <textarea id="echo-template" name="template" rows="3" placeholder="{{ '{{ title }} {{ link }}' }}" aria-describedby="echo-template-hint">{{ '{{ title }} {{ link }}' }}</textarea>
                         <span class="hint" id="echo-template-hint">Jinja2 template. Use Preview to render it against this feed's latest items before saving.</span>

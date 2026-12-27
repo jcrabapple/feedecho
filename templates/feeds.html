@@ -14,6 +14,26 @@
     </div>
 </div>
 
+{% if request.query_params.get('status') == 'added' %}
+<div class="alert alert-success alert-next-step" role="status">
+    <span>
+        {% if added_feed %}Feed <strong>{{ added_feed.name }}</strong> added.{% else %}Feed added.{% endif %}
+        {% if not has_destination %}
+        Next step: connect a destination to start cross-posting.
+        {% else %}
+        Ready to cross-post items from this feed?
+        {% endif %}
+    </span>
+    {% if not has_destination %}
+    <a href="/accounts" class="alert-action-link">Connect a destination &rarr;</a>
+    {% elif added_feed %}
+    <a href="/echoes?feed={{ added_feed.id }}" class="alert-action-link">Create an echo &rarr;</a>
+    {% else %}
+    <a href="/echoes" class="alert-action-link">Create an echo &rarr;</a>
+    {% endif %}
+</div>
+{% endif %}
+
 <details class="page-drawer" id="add-feed-drawer"{% if not feeds or add_url %} open{% endif %}>
     <summary class="page-drawer-summary">Add a new feed</summary>
     <div class="page-drawer-body">

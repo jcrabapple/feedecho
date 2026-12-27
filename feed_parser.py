@@ -1131,21 +1131,30 @@ def _absoluteize_urls(html_str: str, base: str) -> str:
     sanitizer guarantees the only URL-carrying attributes are a[href] and
     img[src], so the substitution is anchored to those opening tags — plain
     text and code blocks containing `href="..."` prose are never touched.
-    Runs at ingest, right after sanitization. ``base`` must itself be an
-    http(s) URL, or nothing is rewritten (urljoin against a hostile scheme
-    could smuggle non-http URLs past the sanitizer's scheme allowlist).
+    ``base`` must itself be an http(s) URL, or nothing is rewritten (urljoin
+    against a hostile scheme could smuggle non-http URLs past the sanitizer's
+    scheme allowlist). Resolved URLs are HTML-escaped before interpolation so
+    quotes or angle brackets in ``base`` cannot break out of the attribute.
     """
-    if not html_str or not base or not base.startswith(("http://", "https://")):
+    if not html_str or not base:
+        return html_str
+    base = base.strip()
+    if not base.lower().startswith(("http://", "https://")):
         return html_str
 
     def _resolve(match: re.Match) -> str:
         prefix, attr, quote, url = (
             match.group(1), match.group(2), match.group(3), match.group(4),
         )
-        if not url or url.startswith(("http://", "https://", "#", "mailto:", "cid:")):
+        raw_url = html.unescape(url).strip()
+        if not raw_url or raw_url.lower().startswith(("http://", "https://", "#", "mailto:", "cid:")):
             return match.group(0)
+        resolved = urljoin(base, raw_url)
+        if not resolved.lower().startswith(("http://", "https://")):
+            return match.group(0)
+        escaped = html.escape(resolved, quote=True)
         # prefix already ends with 'href=' / 'src=' — only the value is replaced.
-        return f'{prefix}{quote}{urljoin(base, url)}{quote}'
+        return f'{prefix}{quote}{escaped}{quote}'
 
     return re.sub(
         r'(<(?:a|img)\b[^>]*?\b(href|src)=)(["\'])([^"\']*)\3',
@@ -1155,9 +1164,12 @@ def _absoluteize_urls(html_str: str, base: str) -> str:
 
 
 def prepare_content_html(raw, base) -> str:
-    """Sanitize then resolve relative URLs — the full ingest pipeline."""
+    """Sanitize, resolve relative URLs, and re-sanitize — the full ingest pipeline."""
     base = base if isinstance(base, str) else ""
-    return _absoluteize_urls(sanitize_html(raw), base)
+    sanitized = sanitize_html(raw)
+    if not sanitized:
+        return ""
+    return sanitize_html(_absoluteize_urls(sanitized, base))
 
 
 def sanitize_html(html_str) -> str:

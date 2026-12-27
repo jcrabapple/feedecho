@@ -36,7 +36,16 @@ from starlette.routing import Match
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from database import as_utc_naive, dialect, get_db, init_db, timestamp_str, _column_names
+from database import (
+    as_utc_naive,
+    close_db_pool,
+    dialect,
+    get_db,
+    init_db,
+    init_db_pool,
+    timestamp_str,
+    _column_names,
+)
 from _version import __version__ as APP_VERSION
 import auth
 from auth import current_user_id
@@ -1063,13 +1072,17 @@ async def lifespan(app: FastAPI):
     logging.getLogger("uvicorn.access").setLevel(logging.CRITICAL)
     settings.validate_config()
     _assert_billing_mounted(app)
-    init_db()
-    _bootstrap_admin()
-    _revalidate_stored_templates()
-    start_scheduler()
-    logger.info("FeedEcho started")
-    yield
-    stop_scheduler()
+    init_db_pool()
+    try:
+        init_db()
+        _bootstrap_admin()
+        _revalidate_stored_templates()
+        start_scheduler()
+        logger.info("FeedEcho started")
+        yield
+    finally:
+        stop_scheduler()
+        close_db_pool()
 
 
 def _assert_billing_mounted(app: FastAPI) -> None:

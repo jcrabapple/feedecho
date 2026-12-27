@@ -380,3 +380,350 @@ class TestUpgradeDedupe:
                 ("F3", "https://x/other", 1),
             )
             assert cur2.rowcount == 1
+
+
+class TestSqliteConnectionPooling:
+    def test_reuses_connection_and_runs_pragmas_once_per_path(
+        self, monkeypatch, tmp_path
+    ):
+        import sqlite3
+        import database
+
+        db_path = tmp_path / "reuse.db"
+        database.close_db_pool()
+        monkeypatch.setattr(database, "DB_PATH", db_path)
+
+        connect_calls = 0
+        pragma_calls = []
+        real_connect = sqlite3.connect
+
+        class CountingConnection(sqlite3.Connection):
+            def execute(self, sql, *args, **kwargs):
+                if isinstance(sql, str) and sql.strip().upper().startswith("PRAGMA "):
+                    pragma_calls.append(sql.strip())
+                return super().execute(sql, *args, **kwargs)
+
+        def tracked_connect(*args, **kwargs):
+            nonlocal connect_calls
+            connect_calls += 1
+            kwargs["factory"] = CountingConnection
+            return real_connect(*args, **kwargs)
+
+        monkeypatch.setattr(database.sqlite3, "connect", tracked_connect)
+
+        try:
+            seen_ids = set()
+            for _ in range(10):
+                with database.get_db() as db:
+                    seen_ids.add(id(db))
+                    assert db.execute("SELECT 1").fetchone()[0] == 1
+            assert connect_calls == 1
+            assert len(seen_ids) == 1
+            assert pragma_calls.count("PRAGMA foreign_keys=ON") == 1
+            assert pragma_calls.count("PRAGMA busy_timeout=30000") == 1
+        finally:
+            database.close_db_pool()
+
+    def test_db_path_switch_closes_stale_handle_and_opens_new(
+        self, monkeypatch, tmp_path
+    ):
+        import sqlite3
+        import database
+
+        db1 = tmp_path / "first.db"
+        db2 = tmp_path / "second.db"
+        database.close_db_pool()
+
+        try:
+            monkeypatch.setattr(database, "DB_PATH", db1)
+            database.init_db()
+            with database.get_db() as db:
+                first_conn = db
+                db.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)",
+                    ("which", "first"),
+                )
+
+            monkeypatch.setattr(database, "DB_PATH", db2)
+            database.init_db()
+            with database.get_db() as db:
+                second_conn = db
+                db.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)",
+                    ("which", "second"),
+                )
+                row = db.execute(
+                    "SELECT value FROM settings WHERE key = 'which'"
+                ).fetchone()
+                assert row["value"] == "second"
+
+            assert second_conn is not first_conn
+            with pytest.raises(sqlite3.ProgrammingError):
+                first_conn.execute("SELECT 1")
+        finally:
+            database.close_db_pool()
+
+    def test_nested_get_db_isolates_inner_and_outer_transactions(self, temp_db):
+        import database
+
+        # Case 1: Outer writes; inner reads on an isolated overflow connection
+        # (cannot see outer's uncommitted row) and rolls back on exception
+        # without rolling back outer's transaction.
+        with database.get_db() as outer:
+            outer.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?)",
+                ("outer_ok", "1"),
+            )
+            with pytest.raises(RuntimeError, match="inner boom"):
+                with database.get_db() as inner:
+                    assert inner is not outer
+                    seen = inner.execute(
+                        "SELECT value FROM settings WHERE key = 'outer_ok'"
+                    ).fetchone()
+                    assert seen is None
+                    raise RuntimeError("inner boom")
+
+        with database.get_db() as db:
+            keys = {r["key"] for r in db.execute("SELECT key FROM settings").fetchall()}
+        assert "outer_ok" in keys
+
+        # Case 2: Outer holds a read transaction (matching _check_feed_with_lease
+        # calling _update_last_fetched), inner writes and commits on its overflow
+        # connection, and outer subsequently writes and raises -> outer's write
+        # rolls back while inner's committed row persists.
+        with pytest.raises(RuntimeError, match="outer boom"):
+            with database.get_db() as outer:
+                outer.execute("SELECT key FROM settings").fetchall()
+                with database.get_db() as inner:
+                    assert inner is not outer
+                    inner.execute(
+                        "INSERT INTO settings (key, value) VALUES (?, ?)",
+                        ("inner_ok", "1"),
+                    )
+                outer.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)",
+                    ("outer_fail", "1"),
+                )
+                raise RuntimeError("outer boom")
+
+        with database.get_db() as db:
+            keys = {r["key"] for r in db.execute("SELECT key FROM settings").fetchall()}
+        assert "inner_ok" in keys
+        assert "outer_fail" not in keys
+
+    def test_close_db_pool_closes_handles_across_threads(self, temp_db):
+        import sqlite3
+        import threading
+        import database
+
+        worker_conns = []
+        released = threading.Event()
+        done = threading.Event()
+
+        def worker():
+            with database.get_db() as db:
+                worker_conns.append(db)
+                db.execute("SELECT 1").fetchone()
+            released.set()
+            done.wait(timeout=5)
+
+        t = threading.Thread(target=worker)
+        t.start()
+        try:
+            with database.get_db() as main_conn:
+                main_conn.execute("SELECT 1").fetchone()
+            assert released.wait(timeout=5)
+            database.close_db_pool()
+            with pytest.raises(sqlite3.ProgrammingError):
+                main_conn.execute("SELECT 1")
+            with pytest.raises(sqlite3.ProgrammingError):
+                worker_conns[0].execute("SELECT 1")
+            # Subsequent get_db() lazily opens a fresh connection.
+            with database.get_db() as reopened:
+                assert reopened is not main_conn
+                assert reopened.execute("SELECT 1").fetchone()[0] == 1
+        finally:
+            done.set()
+            t.join(timeout=5)
+            database.close_db_pool()
+
+
+class TestPostgresPoolLifecycleMocked:
+    def _make_fake_pool_module(self, created_pools):
+        from contextlib import contextmanager
+        import types
+
+        class FakeConn:
+            def __init__(self):
+                self.commits = 0
+                self.rollbacks = 0
+                self.closed = False
+                self.queries = []
+
+            def execute(self, sql, params=()):
+                self.queries.append((sql, params))
+                return self
+
+            def fetchone(self):
+                return {"ok": 1}
+
+            def commit(self):
+                self.commits += 1
+
+            def rollback(self):
+                self.rollbacks += 1
+
+            def close(self):
+                self.closed = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                if exc_type is None:
+                    self.commit()
+                else:
+                    self.rollback()
+                return False
+
+        class FakeConnectionPool:
+            @staticmethod
+            def check_connection(conn):
+                return None
+
+            def __init__(self, conninfo, **kwargs):
+                self.conninfo = conninfo
+                self.kwargs = kwargs
+                self.closed = False
+                self.conn = FakeConn()
+                self.borrow_count = 0
+                created_pools.append(self)
+
+            @contextmanager
+            def connection(self):
+                assert not self.closed
+                self.borrow_count += 1
+                with self.conn:
+                    yield self.conn
+
+            def close(self):
+                self.closed = True
+
+        fake_psycopg = types.SimpleNamespace(
+            rows=types.SimpleNamespace(dict_row=object())
+        )
+        fake_psycopg_pool = types.SimpleNamespace(ConnectionPool=FakeConnectionPool)
+        return fake_psycopg, fake_psycopg_pool
+
+    def test_pg_pool_reuse_commit_rollback_url_switch_and_close(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        created_pools = []
+        fake_psycopg, fake_psycopg_pool = self._make_fake_pool_module(created_pools)
+        monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", fake_psycopg_pool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db1")
+        monkeypatch.setattr(settings, "DB_POOL_MIN", 3)
+        monkeypatch.setattr(settings, "DB_POOL_MAX", 12)
+        monkeypatch.setattr(settings, "DB_POOL_TIMEOUT", 25)
+        database.close_db_pool()
+
+        try:
+            with database.get_db() as db:
+                db.execute("SELECT 1 WHERE id = ?", (1,))
+            with database.get_db() as db:
+                db.execute("SELECT 2")
+
+            assert len(created_pools) == 1
+            pool1 = created_pools[0]
+            assert pool1.conninfo == "postgresql://u:p@host/db1"
+            assert pool1.kwargs["min_size"] == 3
+            assert pool1.kwargs["max_size"] == 12
+            assert pool1.kwargs["timeout"] == 25
+            assert pool1.kwargs["open"] is True
+            assert pool1.kwargs["check"] is fake_psycopg_pool.ConnectionPool.check_connection
+            assert pool1.kwargs["kwargs"] == {
+                "row_factory": fake_psycopg.rows.dict_row,
+                "options": "-c timezone=UTC",
+            }
+            assert pool1.borrow_count == 2
+            assert pool1.conn.commits == 2
+            assert pool1.conn.rollbacks == 0
+            assert pool1.conn.closed is False
+
+            with pytest.raises(RuntimeError, match="boom"):
+                with database.get_db() as db:
+                    db.execute("SELECT 3")
+                    raise RuntimeError("boom")
+            assert pool1.conn.rollbacks == 1
+            assert pool1.conn.closed is False
+
+            # Changing DATABASE_URL replaces and closes the previous pool.
+            monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db2")
+            with database.get_db() as db:
+                db.execute("SELECT 4")
+            assert len(created_pools) == 2
+            assert pool1.closed is True
+            pool2 = created_pools[1]
+            assert pool2.conninfo == "postgresql://u:p@host/db2"
+            assert pool2.closed is False
+
+            # close_db_pool() closes the active pool cleanly.
+            database.close_db_pool()
+            assert pool2.closed is True
+        finally:
+            database.close_db_pool()
+
+    def test_clear_error_when_psycopg_pool_missing(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://localhost/feedecho")
+        monkeypatch.setitem(sys.modules, "psycopg_pool", None)
+        database.close_db_pool()
+        with pytest.raises(RuntimeError, match="feedecho\\[postgres\\]"):
+            with database.get_db():
+                pass
+
+    def test_lifespan_initializes_and_closes_pool_after_stop_scheduler(
+        self, monkeypatch, db_tmp
+    ):
+        from fastapi.testclient import TestClient
+        import app as app_module
+
+        events = []
+        orig_init_pool = app_module.init_db_pool
+        orig_init_db = app_module.init_db
+        orig_stop_sched = app_module.stop_scheduler
+        orig_close_pool = app_module.close_db_pool
+
+        monkeypatch.setattr(
+            app_module,
+            "init_db_pool",
+            lambda: (events.append("init_db_pool"), orig_init_pool()),
+        )
+        monkeypatch.setattr(
+            app_module,
+            "init_db",
+            lambda: (events.append("init_db"), orig_init_db()),
+        )
+        monkeypatch.setattr(
+            app_module,
+            "stop_scheduler",
+            lambda: (events.append("stop_scheduler"), orig_stop_sched()),
+        )
+        monkeypatch.setattr(
+            app_module,
+            "close_db_pool",
+            lambda: (events.append("close_db_pool"), orig_close_pool()),
+        )
+
+        with TestClient(app_module.app):
+            assert events[:2] == ["init_db_pool", "init_db"]
+
+        assert events == ["init_db_pool", "init_db", "stop_scheduler", "close_db_pool"]

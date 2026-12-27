@@ -49,7 +49,7 @@
           {% if item.n_sent or item.n_queued or item.n_filtered or item.n_failed %}
           <a class="action-btn" href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}">Delivery history</a>
           {% endif %}
-          {% if shout_destinations %}
+          {% if has_shout_destinations or shout_destinations %}
           <button class="action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose</button>
           {% endif %}
         </span>

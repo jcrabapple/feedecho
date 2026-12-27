@@ -248,3 +248,98 @@ def test_saved_search_badge_count_survives_mark_all_read(p5_env):
 
     after = _saved_search_badge(p5_env.get(f"/reader?saved={s_id}").text, s_id)
     assert after == 2
+
+
+def test_batched_saved_search_counts_parity_and_single_scan(p5_env, monkeypatch):
+    """Batched conditional-aggregation saved-search counts match per-search
+    page results across is:, feed:, folder:, in:, and mute-keyword filters,
+    executing 1 aggregate query over feed_items and 1 mute_keywords query."""
+    from contextlib import contextmanager
+    import app as app_mod
+
+    # Upgrade user 501 to paid so we can create >3 saved searches
+    with database.get_db() as db:
+        db.execute("UPDATE users SET plan = 'paid' WHERE id = 501")
+        db.execute(
+            "INSERT INTO folders (id, user_id, name, position) VALUES (1, 501, 'Research', 0)"
+        )
+        db.execute("UPDATE feeds SET folder_id = 1, mute_keywords = 'sponsored' WHERE id = 10")
+        db.execute(
+            "INSERT INTO feeds (id, user_id, name, url, read_enabled, folder_id)"
+            " VALUES (11, 501, 'Daily Digest', 'https://digest.example/rss', 1, NULL)"
+        )
+        # Muted item in Tech Feed (should be excluded from all counts)
+        db.execute(
+            "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+            " VALUES (4, 10, 'it-4', 'AI Sponsored Post', 'Artificial intelligence', '', 0, 1, '2026-09-01 13:00:00')"
+        )
+        # Item in Daily Digest (uncategorized, body mentions AI, title does not)
+        db.execute(
+            "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+            " VALUES (5, 11, 'it-5', 'Morning Roundup', 'Deep dive into AI tools', '', 1, 1, '2026-09-01 14:00:00')"
+        )
+
+    searches = [
+        ("Starred AI", "is:starred AI", 2),              # it-1, it-5 (it-4 muted)
+        ("Unread Research", "is:unread folder:research", 2),  # it-1, it-2 (it-4 muted)
+        ("Read Tech", "is:read feed:tech", 1),           # it-3
+        ("Title AI", "in:title AI", 2),                  # it-1, it-3 (it-4 muted, it-5 only in body)
+        ("Body AI Digest", "in:body AI feed:digest", 1), # it-5
+        ("No Matches", "quantum", 0),                    # 0 matches
+    ]
+    created_ids = []
+    for name, query, expected in searches:
+        r = p5_env.post(
+            "/api/saved-searches",
+            data={"name": name, "query": query},
+            headers={"Accept": "application/json"},
+        )
+        assert r.status_code == 200
+        created_ids.append((r.json()["id"], expected))
+
+    app_mod._saved_search_counts_cache.invalidate(501)
+
+    executed_sql: list[str] = []
+    real_get_db = app_mod.get_db
+
+    class _TracingConn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=()):
+            executed_sql.append(sql)
+            return self._conn.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def _tracing_get_db():
+        with real_get_db() as conn:
+            yield _TracingConn(conn)
+
+    monkeypatch.setattr(app_mod, "get_db", _tracing_get_db)
+
+    r_page = p5_env.get("/reader?view=all")
+    assert r_page.status_code == 200
+    html = r_page.text
+
+    # Verify every badge count matches expected count
+    for s_id, expected in created_ids:
+        assert _saved_search_badge(html, s_id) == expected
+
+    # Verify mute_keywords was loaded only once and saved-search counts ran in 1 aggregate query
+    mute_queries = [s for s in executed_sql if "mute_keywords" in s]
+    assert len(mute_queries) == 1
+    agg_queries = [
+        s for s in executed_sql
+        if "sum(case when" in s.lower() and "from feed_items" in s.lower()
+    ]
+    assert len(agg_queries) == 1
+
+    # Also confirm each saved search page renders the exact same item count as its badge
+    for s_id, expected in created_ids:
+        r_s = p5_env.get(f"/reader?saved={s_id}")
+        assert r_s.status_code == 200
+        assert r_s.text.count('class="reader-entry"') == expected
+

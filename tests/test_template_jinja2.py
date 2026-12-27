@@ -211,3 +211,69 @@ class TestSandbox:
             render_template(
                 "{% for i in range(100000) %}xxxxxxxxxxx{% endfor %}", ITEM
             )
+
+    def test_output_backstop_refused_within_range_cap(self):
+        # 25 iterations * 50,000 chars = 1.25M > 1M output backstop, staying
+        # under both _MAX_RANGE (100) and _MAX_REPEAT (100,000).
+        with pytest.raises(SecurityError):
+            render_template(
+                "{% for i in range(25) %}{{ 'x' * 50000 }}{% endfor %}", ITEM
+            )
+
+    def test_exponentiation_refused(self):
+        with pytest.raises(SecurityError):
+            render_template("{{ (2 ** 100000) > 0 }}", ITEM)
+        with pytest.raises(SecurityError):
+            validate_template("{{ (2 ** 100000) > 0 }}")
+
+    def test_repeated_integer_squaring_refused(self):
+        # Repeated squaring via {% set %} grows bit length exponentially:
+        # 2 -> 4 -> 16 -> 256 -> ... exceeds 1,024 bits well before 12 steps.
+        squaring = (
+            "{% set x = 2 %}"
+            + "{% set x = x * x %}" * 12
+            + "{{ x > 0 }}"
+        )
+        with pytest.raises(SecurityError):
+            render_template(squaring, ITEM)
+
+    def test_small_integer_multiplication_allowed(self):
+        assert render_template("{{ 6 * 7 }}", ITEM) == "42"
+
+    def test_nested_range_loops_refused(self):
+        # Single range() call over cap
+        with pytest.raises(SecurityError):
+            render_template(
+                "{% for i in range(500) %}{% for j in range(500) %}{% endfor %}{% endfor %}NESTED_OK",
+                ITEM,
+            )
+        # Per-call sizes within cap (50 <= 100) but cumulative iterations
+        # exceed the per-render budget (50 * 50 = 2500 > 500).
+        with pytest.raises(SecurityError):
+            render_template(
+                "{% for i in range(50) %}{% for j in range(50) %}{% endfor %}{% endfor %}NESTED_OK",
+                ITEM,
+            )
+
+    def test_range_budget_isolated_per_render(self):
+        # Separate renders each get a fresh range() budget.
+        tpl = "{% for i in range(100) %}{% endfor %}ok"
+        for _ in range(10):
+            assert render_template(tpl, ITEM) == "ok"
+
+    def test_deep_loop_nesting_refused(self):
+        tpl = (
+            "{% for a in tags %}{% for b in tags %}{% for c in tags %}"
+            "{{ a }}{{ b }}{{ c }}"
+            "{% endfor %}{% endfor %}{% endfor %}"
+        )
+        with pytest.raises(SecurityError):
+            validate_template(tpl)
+        with pytest.raises(SecurityError):
+            render_template(tpl, ITEM)
+
+    def test_lipsum_global_removed(self):
+        from template_engine import env
+
+        assert "lipsum" not in env.globals
+

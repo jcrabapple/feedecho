@@ -699,3 +699,49 @@ class TestConcurrentInsertRaces:
         assert rows[0]["name"] == "Racer"
         assert summary["added_accounts"] == 1  # mapped, not crashed
 
+    def test_import_skips_malformed_and_disallowed_echo_templates(self, temp_db):
+        payload = {
+            "format": "feedecho-export",
+            "version": 1,
+            "feeds": [
+                {"id": 1, "name": "Feed A", "url": "https://a.example/rss"},
+                {"id": 2, "name": "Feed B", "url": "https://b.example/rss"},
+                {"id": 3, "name": "Feed C", "url": "https://c.example/rss"},
+                {"id": 4, "name": "Feed D", "url": "https://d.example/rss"},
+            ],
+            "accounts": {
+                "mastodon": [{
+                    "id": 10, "name": "M", "username": "alice",
+                    "instance": "https://m.example", "access_token": "tok",
+                }],
+            },
+            "echoes": [
+                {
+                    "feed_id": 1, "destination_type": "mastodon", "destination_id": 10,
+                    "template": "{{ title }} {{ link }}",
+                },
+                {
+                    "feed_id": 2, "destination_type": "mastodon", "destination_id": 10,
+                    "template": "{% if title %}unclosed",
+                },
+                {
+                    "feed_id": 3, "destination_type": "mastodon", "destination_id": 10,
+                    "template": "{{ (2 ** 100000) > 0 }}",
+                },
+                {
+                    "feed_id": 4, "destination_type": "mastodon", "destination_id": 10,
+                    "template": (
+                        "{% for a in tags %}{% for b in tags %}{% for c in tags %}"
+                        "{{ a }}{% endfor %}{% endfor %}{% endfor %}"
+                    ),
+                },
+            ],
+        }
+        with get_db() as db:
+            summary = import_export.import_data(db, 1, payload)
+            rows = db.execute("SELECT template FROM echoes").fetchall()
+        assert summary["added_echoes"] == 1
+        assert summary["skipped_echoes"] == 3
+        assert [r["template"] for r in rows] == ["{{ title }} {{ link }}"]
+
+

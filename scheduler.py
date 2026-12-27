@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -3800,6 +3801,124 @@ def flush_queue() -> None:
         _release_job_lease("flush_queue")
 
 
+def resolve_queued_post_echo(
+    row,
+    *,
+    db=None,
+    now_utc: str | None = None,
+) -> tuple[int, Any]:
+    """Look up the one-shot echo for a queued post, creating and persisting a fallback if missing."""
+
+    def _resolve(conn) -> tuple[int, Any]:
+        echo_id = row["echo_id"]
+        echo = (
+            conn.execute("SELECT * FROM echoes WHERE id = ?", (echo_id,)).fetchone()
+            if echo_id
+            else None
+        )
+        if echo:
+            return echo["id"], echo
+
+        ts = now_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        new_echo_id = conn.execute(
+            """
+            INSERT INTO echoes (feed_id, destination_type, destination_id, template,
+                               visibility, attach_image, enabled, one_shot, deleted_at, user_id)
+            VALUES (?, ?, ?, '{{ title }}', ?, ?, 0, 1, ?, ?) RETURNING id
+            """,
+            (
+                row["feed_id"],
+                row["destination_type"],
+                row["destination_id"],
+                row["visibility"] or "public",
+                row["attach_image"],
+                ts,
+                row["user_id"],
+            ),
+        ).fetchone()["id"]
+        echo = conn.execute("SELECT * FROM echoes WHERE id = ?", (new_echo_id,)).fetchone()
+        conn.execute(
+            "UPDATE queued_posts SET echo_id = ? WHERE id = ?",
+            (new_echo_id, row["id"]),
+        )
+        return new_echo_id, echo
+
+    if db is not None:
+        return _resolve(db)
+    with get_db() as conn:
+        return _resolve(conn)
+
+
+def build_queued_post_item(row) -> dict:
+    """Build the 12-key item payload for a queued post and hydrate optional feed_items metadata."""
+    item = {
+        "id": row["item_id"],
+        "title": "",
+        "link": "",
+        "summary": "",
+        "content": "",
+        "content_text": "",
+        "content_link": "",
+        "content_html": "",
+        "author": "",
+        "date": "",
+        "image_url": "",
+        "image_alt": row["image_alt"] or "",
+    }
+
+    # If feed_item_id is still present, load any existing images/metadata.
+    # A missing row is NOT fatal: retention pruning removes feed_items
+    # routinely, and the queue row is self-sufficient (it carries its own
+    # materialized content).
+    if row["feed_item_id"]:
+        with get_db() as db:
+            fi = db.execute(
+                "SELECT * FROM feed_items WHERE id = ?", (row["feed_item_id"],)
+            ).fetchone()
+            if fi:
+                item.update({
+                    "title": fi["title"] or "",
+                    "link": fi["link"] or "",
+                    "summary": fi["summary"] or "",
+                    "content": fi["content"] or "",
+                    "content_html": (fi["content_html"] if "content_html" in fi.keys() else "") or "",
+                    "categories": categories_from_value(fi["categories"]) if "categories" in fi.keys() else {},
+                    "image_url": fi["image_url"] or "",
+                })
+    return item
+
+
+def dispatch_queued_post(
+    echo,
+    echo_id: int,
+    row,
+    item: dict,
+    *,
+    process_echo_fn=None,
+) -> tuple[str, str | None, int | None, str | None]:
+    """Dispatch a queued post via process_echo and return (final_status, err_msg, pi_id, post_url)."""
+    dispatch_fn = process_echo_fn or process_echo
+    dispatch_fn(
+        echo,
+        item,
+        feed_name=row["feed_name"] or "",
+        override_content=row["content"],
+    )
+
+    with get_db() as db:
+        pi = db.execute(
+            "SELECT id, status, post_url, error_message FROM posted_items"
+            " WHERE echo_id = ? AND item_id = ?",
+            (echo_id, row["item_id"]),
+        ).fetchone()
+
+    final_status = "sent" if (pi and pi["status"] == "success") else "failed"
+    err_msg = pi["error_message"] if pi else "Unknown dispatch error"
+    pi_id = pi["id"] if pi else None
+    post_url = pi["post_url"] if pi else None
+    return final_status, err_msg, pi_id, post_url
+
+
 def _flush_queue() -> None:
     now_ts = _now()
     # Re-claim rows stuck in 'sending' past a 15-minute TTL (crash recovery)
@@ -3925,73 +4044,8 @@ def _flush_queue() -> None:
                 continue
 
         # Reuse the echo_id stored at enqueue time (idempotency key for crash recovery)
-        echo_id = row["echo_id"]
-        with get_db() as db:
-            echo = db.execute("SELECT * FROM echoes WHERE id = ?", (echo_id,)).fetchone() if echo_id else None
-
-        # Fallback: create echo if missing (e.g. pre-migration rows without echo_id)
-        if not echo:
-            now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            with get_db() as db:
-                new_echo_id = db.execute(
-                    """
-                    INSERT INTO echoes (feed_id, destination_type, destination_id, template,
-                                       visibility, attach_image, enabled, one_shot, deleted_at, user_id)
-                    VALUES (?, ?, ?, '{{ title }}', ?, ?, 0, 1, ?, ?) RETURNING id
-                    """,
-                    (
-                        row["feed_id"],
-                        row["destination_type"],
-                        row["destination_id"],
-                        row["visibility"] or "public",
-                        row["attach_image"],
-                        now_utc,
-                        row["user_id"],
-                    ),
-                ).fetchone()["id"]
-                echo = db.execute("SELECT * FROM echoes WHERE id = ?", (new_echo_id,)).fetchone()
-            # Persist the echo_id so future retries reuse it
-            with get_db() as db:
-                db.execute(
-                    "UPDATE queued_posts SET echo_id = ? WHERE id = ?",
-                    (new_echo_id, qp_id),
-                )
-            echo_id = new_echo_id  # update the variable so the status lookup uses the right id
-
-        item = {
-            "id": row["item_id"],
-            "title": "",
-            "link": "",
-            "summary": "",
-            "content": "",
-            "content_text": "",
-            "content_link": "",
-            "content_html": "",
-            "author": "",
-            "date": "",
-            "image_url": "",
-            "image_alt": row["image_alt"] or "",
-        }
-
-        # If feed_item_id is still present, load any existing images/metadata.
-        # A missing row is NOT fatal: retention pruning removes feed_items
-        # routinely, and the queue row is self-sufficient (it carries its own
-        # materialized content).
-        if row["feed_item_id"]:
-            with get_db() as db:
-                fi = db.execute(
-                    "SELECT * FROM feed_items WHERE id = ?", (row["feed_item_id"],)
-                ).fetchone()
-                if fi:
-                    item.update({
-                        "title": fi["title"] or "",
-                        "link": fi["link"] or "",
-                        "summary": fi["summary"] or "",
-                        "content": fi["content"] or "",
-                        "content_html": (fi["content_html"] if "content_html" in fi.keys() else "") or "",
-                        "categories": categories_from_value(fi["categories"]) if "categories" in fi.keys() else {},
-                        "image_url": fi["image_url"] or "",
-                    })
+        echo_id, echo = resolve_queued_post_echo(row)
+        item = build_queued_post_item(row)
 
         # Race insurance: the feed may have been deleted between the claim
         # SELECT above and dispatch (feed deletion finalizes 'queued' rows,
@@ -4012,24 +4066,14 @@ def _flush_queue() -> None:
             continue
 
         try:
-            ok = process_echo(
+            final_status, err_msg, pi_id, _post_url = dispatch_queued_post(
                 echo,
+                echo_id,
+                row,
                 item,
-                feed_name=row["feed_name"] or "",
-                override_content=row["content"],
             )
 
             with get_db() as db:
-                pi = db.execute(
-                    "SELECT id, status, post_url, error_message FROM posted_items"
-                    " WHERE echo_id = ? AND item_id = ?",
-                    (echo_id, row["item_id"]),
-                ).fetchone()
-
-                final_status = "sent" if (pi and pi["status"] == "success") else "failed"
-                err_msg = pi["error_message"] if pi else "Unknown dispatch error"
-                pi_id = pi["id"] if pi else None
-
                 new_attempt = row["attempt_count"] + 1
                 if final_status == "failed":
                     # Auto-retry with backoff: up to 3 attempts, then terminal.
@@ -4038,8 +4082,8 @@ def _flush_queue() -> None:
                     # On the terminal attempt, leave the posted_items row intact
                     # so the failure is visible in /history (audit trail).
                     if new_attempt < 3:
-                        if pi:
-                            db.execute("DELETE FROM posted_items WHERE id = ?", (pi["id"],))
+                        if pi_id is not None:
+                            db.execute("DELETE FROM posted_items WHERE id = ?", (pi_id,))
                         backoff_minutes = new_attempt * 10
                         retry_at = (datetime.now(timezone.utc) + timedelta(minutes=backoff_minutes)).strftime("%Y-%m-%d %H:%M:%S")
                         db.execute(

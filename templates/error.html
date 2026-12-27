@@ -20,7 +20,9 @@
         <a href="/" class="error-action-link">Back to dashboard</a>
         {% else %}
         <a href="/login" class="error-action-link">Log in</a>
+        {% if MULTI %}
         <a href="/register" class="error-action-link">Sign up</a>
+        {% endif %}
         {% endif %}
     </div>
     {% if code == 500 and request_id %}

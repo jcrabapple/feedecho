@@ -214,20 +214,42 @@ def test_500_page_shows_retry_back_dashboard_and_request_id(error_client):
 
 
 def test_402_page_shows_upgrade_link_billing_enabled_and_disabled(error_client, monkeypatch):
+    import security
     import settings
 
+    # Single mode never advertises billing UI even if BILLING_ENABLED is set.
+    monkeypatch.setattr(settings, "MULTI", False)
     monkeypatch.setattr(settings, "BILLING_ENABLED", True)
-    r_billing = error_client.get(PAYMENT_REQUIRED_PATH, headers={"accept": BROWSER_ACCEPT})
-    assert r_billing.status_code == 402
-    assert 'href="/settings#billing"' in r_billing.text
-    assert "Upgrade plan" in r_billing.text
-    assert "Go back" in r_billing.text
+    r_single = error_client.get(PAYMENT_REQUIRED_PATH, headers={"accept": BROWSER_ACCEPT})
+    assert r_single.status_code == 402
+    assert 'href="/pricing"' in r_single.text
+    assert 'href="/settings#billing"' not in r_single.text
 
-    monkeypatch.setattr(settings, "BILLING_ENABLED", False)
-    r_pricing = error_client.get(PAYMENT_REQUIRED_PATH, headers={"accept": BROWSER_ACCEPT})
-    assert r_pricing.status_code == 402
-    assert 'href="/pricing"' in r_pricing.text
-    assert "Upgrade plan" in r_pricing.text
+    monkeypatch.setattr(settings, "MULTI", True)
+    monkeypatch.setattr(settings, "SESSION_SECRET", "s" * 48)
+    monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+    with database.get_db() as db:
+        db.execute(
+            "INSERT OR IGNORE INTO users (id, email, password_hash, email_verified, plan)"
+            " VALUES (101, 'err402@example.com', 'x', 1, 'paid')"
+        )
+    error_client.cookies.set(
+        "feedecho_session", security.sign_session(101, "err402@example.com")
+    )
+    try:
+        r_billing = error_client.get(PAYMENT_REQUIRED_PATH, headers={"accept": BROWSER_ACCEPT})
+        assert r_billing.status_code == 402
+        assert 'href="/settings#billing"' in r_billing.text
+        assert "Upgrade plan" in r_billing.text
+        assert "Go back" in r_billing.text
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        r_pricing = error_client.get(PAYMENT_REQUIRED_PATH, headers={"accept": BROWSER_ACCEPT})
+        assert r_pricing.status_code == 402
+        assert 'href="/pricing"' in r_pricing.text
+        assert "Upgrade plan" in r_pricing.text
+    finally:
+        error_client.cookies.clear()
 
 
 def test_referer_validation_allows_same_origin_and_blocks_open_redirects(error_client):

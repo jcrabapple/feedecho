@@ -340,12 +340,12 @@ async function testSmtp(form, event) {
             headers: { Accept: 'application/json' },
             body,
         });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, data.detail || data.message || resp.statusText, 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
             return;
         }
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {

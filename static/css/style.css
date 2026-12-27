@@ -1861,13 +1861,13 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
 }
 .error-page .error-action-primary {
     background: var(--primary);
-    color: #fff;
+    color: var(--primary-contrast);
     border: 1px solid var(--primary);
     font-weight: 600;
 }
 .error-page .error-action-primary:hover {
     background: var(--primary-hover, var(--primary));
-    color: #fff;
+    color: var(--primary-contrast);
 }
 .error-page .error-action-link {
     text-decoration: underline;

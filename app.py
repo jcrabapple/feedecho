@@ -1111,7 +1111,7 @@ def render(name: str, request: Request, status_code: int = 200, **kwargs) -> HTM
         "MULTI": settings.MULTI,
         "authed": authed,
         "project_url": settings.PROJECT_URL,
-        "billing_enabled": settings.BILLING_ENABLED,
+        "billing_enabled": bool(settings.MULTI and settings.BILLING_ENABLED),
     }
     if settings.MULTI:
         context.update(_trial_context(request))

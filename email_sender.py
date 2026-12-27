@@ -9,6 +9,7 @@ import html
 import logging
 import re
 import smtplib
+import socket
 import ssl
 from email.mime.image import MIMEImage
 from email.mime.text import MIMEText
@@ -16,11 +17,80 @@ from email.mime.multipart import MIMEMultipart
 
 import settings
 from database import get_db
-from feed_parser import SSRFError, html_to_text, sanitize_html, validate_outbound_url
+from feed_parser import SSRFError, html_to_text, resolve_public_host, sanitize_html
 from security import decrypt_secret
 from utils import rows_to_dict
 
 logger = logging.getLogger("feedecho.email_sender")
+
+
+class _PinnedSMTP(smtplib.SMTP):
+    """SMTP client that dials a pre-validated IP while keeping the original
+    hostname in ``self._host`` for STARTTLS SNI and certificate verification."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        pinned_ip: str,
+        timeout: float = socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address=None,
+    ) -> None:
+        self._pinned_ip = pinned_ip
+        super().__init__(
+            host=host,
+            port=port,
+            timeout=timeout,
+            source_address=source_address,
+        )
+
+    def _get_socket(self, host, port, timeout):
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        if self.debuglevel > 0:
+            self._print_debug("connect: to", (self._pinned_ip, port), self.source_address)
+        return socket.create_connection(
+            (self._pinned_ip, port), timeout, self.source_address
+        )
+
+
+class _PinnedSMTP_SSL(smtplib.SMTP_SSL):
+    """SMTP_SSL client that dials a pre-validated IP while keeping the original
+    hostname in ``self._host`` for implicit TLS SNI and certificate verification."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        pinned_ip: str,
+        context: ssl.SSLContext | None = None,
+        timeout: float = socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address=None,
+    ) -> None:
+        self._pinned_ip = pinned_ip
+        super().__init__(
+            host=host,
+            port=port,
+            timeout=timeout,
+            source_address=source_address,
+            context=context,
+        )
+
+    def _get_socket(self, host, port, timeout):
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        if self.debuglevel > 0:
+            self._print_debug("connect:", (self._pinned_ip, port))
+        new_socket = socket.create_connection(
+            (self._pinned_ip, port), timeout, self.source_address
+        )
+        try:
+            return self.context.wrap_socket(new_socket, server_hostname=self._host)
+        except BaseException:
+            new_socket.close()
+            raise
 
 
 def get_smtp_settings(user_id: int = 1) -> dict | None:
@@ -131,18 +201,18 @@ def _send_via(
     value interpolated into it is escaped at the call site (html.escape);
     the plain-text `body` remains the fallback alternative.
     """
+    pinned_ip: str | None = None
+    host = cfg["host"].strip()
     if settings.MULTI:
-        # Re-validate the relay at dial time, not just save time. smtplib
-        # re-resolves the hostname when it connects, so a save-time check
-        # alone is TOCTOU-vulnerable to a low-TTL/attacker-controlled DNS
-        # answer changing between save and send. This narrows the window and
-        # catches a relay whose address has since become private. (Full IP
-        # pinning for SMTP is deferred — no pinned smtplib transport exists;
-        # the save-time check + port allowlist bound the residual.)
+        # Resolve and validate the relay once at dial time, then dial the
+        # pinned public IP directly so smtplib cannot perform a second
+        # unvalidated DNS lookup (DNS rebinding SSRF protection).
         try:
-            validate_outbound_url(f"http://{cfg['host']}")
+            pinned_ip = resolve_public_host(host)
         except (SSRFError, ValueError) as exc:
             raise ValueError("SMTP host is not a public address") from exc
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
     from_email = cfg["from_email"] or cfg["username"]
     from_name = cfg["from_name"]
 
@@ -200,13 +270,23 @@ def _send_via(
 
     if cfg["use_tls"] and port == 465:
         # Implicit TLS (port 465)
-        with smtplib.SMTP_SSL(cfg["host"], port, context=context, timeout=30) as server:
+        if pinned_ip is not None:
+            client = _PinnedSMTP_SSL(
+                host, port, pinned_ip=pinned_ip, context=context, timeout=30
+            )
+        else:
+            client = smtplib.SMTP_SSL(cfg["host"], port, context=context, timeout=30)
+        with client as server:
             if cfg["username"]:
                 server.login(cfg["username"], cfg["password"])
             server.sendmail(from_email, [to_email], root.as_string())
     else:
         # STARTTLS (port 587 or others)
-        with smtplib.SMTP(cfg["host"], port, timeout=30) as server:
+        if pinned_ip is not None:
+            client = _PinnedSMTP(host, port, pinned_ip=pinned_ip, timeout=30)
+        else:
+            client = smtplib.SMTP(cfg["host"], port, timeout=30)
+        with client as server:
             if cfg["use_tls"]:
                 server.starttls(context=context)
             if cfg["username"]:

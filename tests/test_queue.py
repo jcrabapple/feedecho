@@ -291,3 +291,161 @@ def test_queue_page_and_actions(queue_env, monkeypatch):
     # Cannot cancel or edit already cancelled post
     assert client.post("/api/queue/20/cancel").status_code == 400
     assert client.post("/api/queue/20/edit", data={"content": "x", "scheduled_at": "2026-09-01 10:00:00"}).status_code == 400
+
+
+def test_post_now_persists_fallback_echo_id_when_echo_row_missing(queue_env, monkeypatch):
+    """When queued_posts.echo_id points to a missing echo row, queue_post_now
+    creates a single fallback one-shot echo and persists the new echo_id."""
+    dispatched = []
+
+    def fake_post_status(instance, access_token, content, **kw):
+        dispatched.append(content)
+        return {"id": "m-stale-echo", "url": "https://mastodon.social/@m1/123"}
+
+    monkeypatch.setattr(scheduler, "post_status", fake_post_status)
+
+    client = TestClient(app)
+    _as_u1(client)
+
+    with database.get_db() as db:
+        qp_id = db.execute(
+            """
+            INSERT INTO queued_posts (
+                user_id, feed_item_id, item_id, feed_id, destination_type, destination_id,
+                content, visibility, scheduled_at, status, echo_id
+            ) VALUES (101, 1, 'item-1', 1, 'mastodon', 1, 'Stale echo content', 'public',
+                      '2026-09-01 10:00:00', 'queued', 999999)
+            RETURNING id
+            """
+        ).fetchone()["id"]
+
+    resp = client.post(f"/api/queue/{qp_id}/post-now")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body == {
+        "success": True,
+        "status": "sent",
+        "post_url": "https://mastodon.social/@m1/123",
+    }
+    assert dispatched == ["Stale echo content"]
+
+    with database.get_db() as db:
+        qp = db.execute(
+            "SELECT status, echo_id, posted_item_id, attempt_count FROM queued_posts WHERE id = ?",
+            (qp_id,),
+        ).fetchone()
+        assert qp["status"] == "sent"
+        assert qp["echo_id"] is not None
+        assert qp["echo_id"] != 999999
+        assert qp["posted_item_id"] is not None
+        assert qp["attempt_count"] == 1
+
+        echo = db.execute("SELECT * FROM echoes WHERE id = ?", (qp["echo_id"],)).fetchone()
+        assert echo is not None
+        assert echo["one_shot"] == 1
+        assert echo["enabled"] == 0
+
+        echo_count = db.execute("SELECT COUNT(*) AS c FROM echoes WHERE user_id = 101").fetchone()["c"]
+        assert echo_count == 1
+
+
+def test_post_now_marks_dispatch_exception_and_failed_post_immediately(queue_env, monkeypatch):
+    """queue_post_now marks dispatch exceptions and failed posted_items as failed
+    immediately without scheduling retries."""
+    client = TestClient(app)
+    _as_u1(client)
+
+    with database.get_db() as db:
+        qp_exc_id = db.execute(
+            """
+            INSERT INTO queued_posts (
+                user_id, feed_item_id, item_id, feed_id, destination_type, destination_id,
+                content, visibility, scheduled_at, status
+            ) VALUES (101, 1, 'item-exc', 1, 'mastodon', 1, 'Boom content', 'public',
+                      '2026-09-01 10:00:00', 'queued')
+            RETURNING id
+            """
+        ).fetchone()["id"]
+        qp_fail_id = db.execute(
+            """
+            INSERT INTO queued_posts (
+                user_id, feed_item_id, item_id, feed_id, destination_type, destination_id,
+                content, visibility, scheduled_at, status
+            ) VALUES (101, 1, 'item-fail', 1, 'mastodon', 1, 'Fail content', 'public',
+                      '2026-09-01 10:00:00', 'queued')
+            RETURNING id
+            """
+        ).fetchone()["id"]
+
+    # 1. Dispatch exception path
+    def exploding_process_echo(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as m:
+        m.setattr(scheduler, "process_echo", exploding_process_echo)
+        r_exc = client.post(f"/api/queue/{qp_exc_id}/post-now")
+    assert r_exc.status_code == 200
+    assert r_exc.json() == {"success": False, "status": "failed", "error": "boom"}
+
+    with database.get_db() as db:
+        row_exc = db.execute(
+            "SELECT status, error_message, attempt_count FROM queued_posts WHERE id = ?",
+            (qp_exc_id,),
+        ).fetchone()
+        assert row_exc["status"] == "failed"
+        assert "Dispatch exception: boom" in row_exc["error_message"]
+        assert row_exc["attempt_count"] == 1
+
+    # 2. Failed posted_items path (no retry scheduled)
+    def failing_post_status(*args, **kwargs):
+        raise Exception("503 Service Unavailable")
+
+    monkeypatch.setattr(scheduler, "post_status", failing_post_status)
+    r_fail = client.post(f"/api/queue/{qp_fail_id}/post-now")
+    assert r_fail.status_code == 200
+    assert r_fail.json() == {"success": False, "status": "failed", "post_url": None}
+
+    with database.get_db() as db:
+        row_fail = db.execute(
+            "SELECT status, error_message, attempt_count, scheduled_at FROM queued_posts WHERE id = ?",
+            (qp_fail_id,),
+        ).fetchone()
+        assert row_fail["status"] == "failed"
+        assert row_fail["error_message"] is not None
+        assert row_fail["attempt_count"] == 1
+        assert row_fail["scheduled_at"] == "2026-09-01 10:00:00"
+
+
+def test_build_queued_post_item_hydrates_feed_item_and_handles_missing(queue_env):
+    """build_queued_post_item hydrates 12-key dict with feed_items metadata and categories."""
+    with database.get_db() as db:
+        db.execute(
+            "UPDATE feed_items SET content = 'Plain', content_html = '<p>HTML</p>',"
+            " categories = '{\"topic\": \"news\"}', image_url = 'https://example.com/img.png'"
+            " WHERE id = 1"
+        )
+        qp_id = db.execute(
+            """
+            INSERT INTO queued_posts (
+                user_id, feed_item_id, item_id, feed_id, destination_type, destination_id,
+                content, image_alt, scheduled_at, status
+            ) VALUES (101, 1, 'item-1', 1, 'mastodon', 1, 'Body', 'Alt text',
+                      '2026-09-01 10:00:00', 'queued')
+            RETURNING id
+            """
+        ).fetchone()["id"]
+        row = db.execute("SELECT * FROM queued_posts WHERE id = ?", (qp_id,)).fetchone()
+
+    item = scheduler.build_queued_post_item(row)
+    assert item["id"] == "item-1"
+    assert item["title"] == "Article One"
+    assert item["link"] == "https://example.com/1"
+    assert item["summary"] == "Summary 1"
+    assert item["content"] == "Plain"
+    assert item["content_html"] == "<p>HTML</p>"
+    assert item["categories"] == {"topic": "news"}
+    assert item["image_url"] == "https://example.com/img.png"
+    assert item["image_alt"] == "Alt text"
+    for key in ("content_text", "content_link", "author", "date"):
+        assert item[key] == ""
+

@@ -110,7 +110,11 @@ from scheduler import (
     check_feed,
     process_echo,
     next_free_slot,
+    resolve_queued_post_echo,
+    build_queued_post_item,
+    dispatch_queued_post,
 )
+_SCHEDULER_PROCESS_ECHO = process_echo
 from oauth import get_authorize_url, exchange_code, verify_state
 from email_sender import get_smtp_settings, test_smtp_connection
 from utils import is_valid_email
@@ -1373,6 +1377,29 @@ def _shout_destinations(user_id: int):
     return out
 
 
+_SHOUT_DESTINATION_TABLES = tuple(
+    t for dest_type, t in DESTINATION_TABLES_BY_TYPE.items() if dest_type != "github"
+)
+
+
+def _has_shout_destination(db, uid: int) -> bool:
+    """Return True if the user has at least one non-GitHub destination.
+
+    Runs a single short-circuiting query on the open ``db`` connection across
+    the 9 non-GitHub destination tables, avoiding ``_shout_destinations()``
+    (which opens a second connection and queries all 10 tables) when only a
+    boolean Compose-button check is needed.
+    """
+    unions = " UNION ALL ".join(
+        f"SELECT 1 FROM {t} WHERE user_id = ?" for t in _SHOUT_DESTINATION_TABLES
+    )
+    row = db.execute(
+        f"SELECT 1 FROM ({unions}) AS dests LIMIT 1",
+        (uid,) * len(_SHOUT_DESTINATION_TABLES),
+    ).fetchone()
+    return row is not None
+
+
 def _render_accounts_error(request: Request, message: str, status_code: int = 200) -> HTMLResponse:
     """Render the accounts page with an error banner."""
     uid = current_user_id(request)
@@ -2348,65 +2375,18 @@ def queue_post_now(request: Request, post_id: int):
         ).fetchone()
 
         # Reuse the echo_id stored at enqueue time if available (idempotency)
-        if row["echo_id"]:
-            echo = db.execute("SELECT * FROM echoes WHERE id = ?", (row["echo_id"],)).fetchone()
-            if echo:
-                echo_id = echo["id"]
-            else:
-                echo_id = db.execute(
-                    """INSERT INTO echoes (feed_id, destination_type, destination_id, template,
-                                           visibility, attach_image, enabled, one_shot, deleted_at, user_id)
-                    VALUES (?, ?, ?, '{{ title }}', ?, ?, 0, 1, ?, ?) RETURNING id""",
-                    (row["feed_id"], row["destination_type"], row["destination_id"],
-                     row["visibility"] or "public", row["attach_image"], now_utc, uid),
-                ).fetchone()["id"]
-                echo = db.execute("SELECT * FROM echoes WHERE id = ?", (echo_id,)).fetchone()
-        else:
-            echo_id = db.execute(
-                """INSERT INTO echoes (feed_id, destination_type, destination_id, template,
-                                       visibility, attach_image, enabled, one_shot, deleted_at, user_id)
-                VALUES (?, ?, ?, '{{ title }}', ?, ?, 0, 1, ?, ?) RETURNING id""",
-                (row["feed_id"], row["destination_type"], row["destination_id"],
-                 row["visibility"] or "public", row["attach_image"], now_utc, uid),
-            ).fetchone()["id"]
-            echo = db.execute("SELECT * FROM echoes WHERE id = ?", (echo_id,)).fetchone()
-            # Persist the echo_id so future operations reuse it
-            db.execute("UPDATE queued_posts SET echo_id = ? WHERE id = ?", (echo_id, post_id))
+        echo_id, echo = resolve_queued_post_echo(row, db=db, now_utc=now_utc)
 
-    item = {
-        "id": row["item_id"],
-        "title": "",
-        "link": "",
-        "summary": "",
-        "content": "",
-        "content_text": "",
-        "content_link": "",
-        "content_html": "",
-        "author": "",
-        "date": "",
-        "image_url": "",
-        "image_alt": row["image_alt"] or "",
-    }
-    if row["feed_item_id"]:
-        with get_db() as db:
-            fi = db.execute("SELECT * FROM feed_items WHERE id = ?", (row["feed_item_id"],)).fetchone()
-            if fi:
-                item.update({
-                    "title": fi["title"] or "",
-                    "link": fi["link"] or "",
-                    "summary": fi["summary"] or "",
-                    "content": fi["content"] or "",
-                    "content_html": (fi["content_html"] if "content_html" in fi.keys() else "") or "",
-                    "categories": categories_from_value(fi["categories"]) if "categories" in fi.keys() else {},
-                    "image_url": fi["image_url"] or "",
-                })
+    item = build_queued_post_item(row)
+    dispatch_fn = process_echo if process_echo is not _SCHEDULER_PROCESS_ECHO else None
 
     try:
-        ok = process_echo(
+        final_status, err_msg, pi_id, post_url = dispatch_queued_post(
             echo,
+            echo_id,
+            row,
             item,
-            feed_name=row["feed_name"] or "",
-            override_content=row["content"],
+            process_echo_fn=dispatch_fn,
         )
     except Exception as exc:
         with get_db() as db:
@@ -2421,13 +2401,6 @@ def queue_post_now(request: Request, post_id: int):
         return {"success": False, "status": "failed", "error": str(exc)}
 
     with get_db() as db:
-        pi = db.execute(
-            "SELECT id, status, post_url, error_message FROM posted_items WHERE echo_id = ? AND item_id = ?",
-            (echo_id, row["item_id"]),
-        ).fetchone()
-        final_status = "sent" if (pi and pi["status"] == "success") else "failed"
-        err_msg = pi["error_message"] if pi else "Unknown dispatch error"
-        pi_id = pi["id"] if pi else None
         db.execute(
             """
             UPDATE queued_posts
@@ -2439,7 +2412,7 @@ def queue_post_now(request: Request, post_id: int):
         )
 
     is_success = (final_status == "sent")
-    return {"success": is_success, "status": final_status, "post_url": pi["post_url"] if pi else None}
+    return {"success": is_success, "status": final_status, "post_url": post_url}
 
 
 @app.post("/api/queue/{post_id}/cancel")
@@ -3144,6 +3117,71 @@ def _escape_like(term: str) -> str:
     return term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _build_mute_clauses(db, uid: int) -> tuple[list[str], list]:
+    """Load per-feed keyword mutes once and return SQL WHERE clauses + params."""
+    mutes = db.execute(
+        "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
+        " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
+        (uid,),
+    ).fetchall()
+    clauses: list[str] = []
+    params: list = []
+    for mf in mutes:
+        for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
+            like = f"%{_escape_like(kw.lower())}%"
+            clauses.append(
+                "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
+                " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
+                " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
+            )
+            params.extend([mf["id"], like, like, like])
+    return clauses, params
+
+
+def _build_search_predicates(q: str) -> tuple[list[str], list]:
+    """Build SQL predicate clauses + params for a non-empty reader search query."""
+    filters, terms = _parse_reader_query(q)
+    clauses: list[str] = []
+    params: list = []
+    text_scope = None  # None = title+body, else "title" or "body"
+    for op, val in filters:
+        if op == "is":
+            if val == "starred":
+                clauses.append("i.starred = 1")
+            elif val == "unread":
+                clauses.append("i.is_read = 0")
+            elif val == "read":
+                clauses.append("i.is_read = 1")
+        elif op == "feed":
+            clauses.append("LOWER(f.name) LIKE ? ESCAPE '!'")
+            params.append(f"%{_escape_like(val)}%")
+        elif op == "folder":
+            clauses.append("LOWER(fo.name) LIKE ? ESCAPE '!'")
+            params.append(f"%{_escape_like(val)}%")
+        elif op == "in":
+            if val in ("title", "body"):
+                text_scope = val
+    if terms:
+        like = f"%{_escape_like(' '.join(terms))}%"
+        if text_scope == "title":
+            clauses.append("LOWER(i.title) LIKE ? ESCAPE '!'")
+            params.append(like)
+        elif text_scope == "body":
+            clauses.append(
+                "(LOWER(i.content) LIKE ? ESCAPE '!'"
+                " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
+            )
+            params.extend([like, like])
+        else:
+            clauses.append(
+                "(LOWER(i.title) LIKE ? ESCAPE '!'"
+                " OR LOWER(i.content) LIKE ? ESCAPE '!'"
+                " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
+            )
+            params.extend([like, like, like])
+    return clauses, params
+
+
 @app.get("/reader", response_class=HTMLResponse)
 async def reader_page(
     request: Request,
@@ -3173,42 +3211,61 @@ async def reader_page(
     view = view if view in ("all", "unread", "starred", "today") else "unread"
     q = (q or "").strip()
     after = (after or "").strip()
+    is_fragment = request.headers.get("X-Requested-With") == "fetch"
+    is_fulltext = bool(fulltext)
+
+    saved_searches = []
+    active_saved_search = None
+    folders = []
+    feeds = []
+    max_item_id = 0
+    saved_search_counts: dict[int, int] = {}
+    has_shout_destinations = False
+
     with get_db() as db:
         _require_reader(db, uid)
-        saved_searches = db.execute(
-            "SELECT * FROM saved_searches WHERE user_id = ? ORDER BY position, name",
-            (uid,),
-        ).fetchall()
+        if is_fragment:
+            if saved_id is not None and not q:
+                s_row = db.execute(
+                    "SELECT query FROM saved_searches WHERE id = ? AND user_id = ?",
+                    (saved_id, uid),
+                ).fetchone()
+                if s_row:
+                    q = s_row["query"]
+        else:
+            saved_searches = db.execute(
+                "SELECT * FROM saved_searches WHERE user_id = ? ORDER BY position, name",
+                (uid,),
+            ).fetchall()
 
-        # If saved search ID provided and no query override, load query from stored search
-        active_saved_search = None
-        if saved_id is not None:
-            for s in saved_searches:
-                if s["id"] == saved_id:
-                    active_saved_search = s
-                    if not q:
-                        q = s["query"]
-                    break
+            # If saved search ID provided and no query override, load query from stored search
+            if saved_id is not None:
+                for s in saved_searches:
+                    if s["id"] == saved_id:
+                        active_saved_search = s
+                        if not q:
+                            q = s["query"]
+                        break
 
-        folders = db.execute(
-            "SELECT * FROM folders WHERE user_id = ? ORDER BY position, name",
-            (uid,),
-        ).fetchall()
+            folders = db.execute(
+                "SELECT * FROM folders WHERE user_id = ? ORDER BY position, name",
+                (uid,),
+            ).fetchall()
 
-        feeds = db.execute(
-            """
-            SELECT f.*,
-                   (SELECT COUNT(*) FROM feed_items i
-                     WHERE i.feed_id = f.id AND i.is_read = 0) AS unread,
-                   (SELECT COUNT(*) FROM echoes e
-                     WHERE e.feed_id = f.id AND e.deleted_at IS NULL
-                       AND e.enabled = 1) AS echo_count
-              FROM feeds f
-             WHERE f.deleted_at IS NULL AND f.user_id = ? AND f.read_enabled = 1
-             ORDER BY f.name
-            """,
-            (uid,),
-        ).fetchall()
+            feeds = db.execute(
+                """
+                SELECT f.*,
+                       (SELECT COUNT(*) FROM feed_items i
+                         WHERE i.feed_id = f.id AND i.is_read = 0) AS unread,
+                       (SELECT COUNT(*) FROM echoes e
+                         WHERE e.feed_id = f.id AND e.deleted_at IS NULL
+                           AND e.enabled = 1) AS echo_count
+                  FROM feeds f
+                 WHERE f.deleted_at IS NULL AND f.user_id = ? AND f.read_enabled = 1
+                 ORDER BY f.name
+                """,
+                (uid,),
+            ).fetchall()
 
         where = ["f.user_id = ?", "f.read_enabled = 1", "f.deleted_at IS NULL"]
         params: list = [uid]
@@ -3222,43 +3279,9 @@ async def reader_page(
             # Full-text search with operators (issue #11, Tier 1). The
             # unread/starred view filter is skipped so a search surfaces
             # everything cached, read or not. (% and _ act as LIKE wildcards.)
-            filters, terms = _parse_reader_query(q)
-            text_scope = None  # None = title+body, else "title" or "body"
-            for op, val in filters:
-                if op == "is":
-                    if val == "starred":
-                        where.append("i.starred = 1")
-                    elif val == "unread":
-                        where.append("i.is_read = 0")
-                    elif val == "read":
-                        where.append("i.is_read = 1")
-                elif op == "feed":
-                    where.append("LOWER(f.name) LIKE ? ESCAPE '!'")
-                    params.append(f"%{_escape_like(val)}%")
-                elif op == "folder":
-                    where.append("LOWER(fo.name) LIKE ? ESCAPE '!'")
-                    params.append(f"%{_escape_like(val)}%")
-                elif op == "in":
-                    if val in ("title", "body"):
-                        text_scope = val
-            if terms:
-                like = f"%{_escape_like(' '.join(terms))}%"
-                if text_scope == "title":
-                    where.append("LOWER(i.title) LIKE ? ESCAPE '!'")
-                    params.append(like)
-                elif text_scope == "body":
-                    where.append(
-                        "(LOWER(i.content) LIKE ? ESCAPE '!'"
-                        " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
-                    )
-                    params.extend([like, like])
-                else:
-                    where.append(
-                        "(LOWER(i.title) LIKE ? ESCAPE '!'"
-                        " OR LOWER(i.content) LIKE ? ESCAPE '!'"
-                        " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
-                    )
-                    params.extend([like, like, like])
+            q_clauses, q_params = _build_search_predicates(q)
+            where.extend(q_clauses)
+            params.extend(q_params)
         elif view == "unread":
             where.append("i.is_read = 0")
         elif view == "starred":
@@ -3277,24 +3300,29 @@ async def reader_page(
 
         # Per-feed keyword mutes (NewsBlur "training-lite"): hide items whose
         # title/body match any muted keyword on their feed, at query time.
-        mutes = db.execute(
-            "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
-            " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
-            (uid,),
-        ).fetchall()
-        for mf in mutes:
-            for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
-                like = f"%{_escape_like(kw.lower())}%"
-                where.append(
-                    "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
-                    " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
-                    " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
-                )
-                params.extend([mf["id"], like, like, like])
+        mute_clauses, mute_params = _build_mute_clauses(db, uid)
+        where.extend(mute_clauses)
+        params.extend(mute_params)
+
+        if is_fulltext:
+            item_columns = (
+                "i.id, i.feed_id, i.item_id, i.title, i.link, i.summary,"
+                " i.content, i.content_text,"
+                " i.author, i.image_url, i.image_alt, i.enclosure_url,"
+                " i.published_at, i.is_read, i.starred"
+            )
+        else:
+            item_columns = (
+                "i.id, i.feed_id, i.item_id, i.title, i.link, i.summary,"
+                " CASE WHEN i.summary IS NOT NULL AND i.summary != '' THEN ''"
+                " ELSE SUBSTR(i.content, 1, 320) END AS content,"
+                " i.author, i.image_url, i.image_alt, i.enclosure_url,"
+                " i.published_at, i.is_read, i.starred"
+            )
 
         raw_items = db.execute(
             f"""
-            SELECT i.*, f.name AS feed_name,
+            SELECT {item_columns}, f.name AS feed_name,
                    (SELECT COUNT(*) FROM posted_items p
                      JOIN echoes e ON p.echo_id = e.id
                     WHERE e.one_shot = 1 AND e.feed_id = i.feed_id
@@ -3363,112 +3391,74 @@ async def reader_page(
             last_pub = timestamp_str(last_item["published_at"]) if last_item["published_at"] else ""
             next_cursor = f"{last_pub}|{last_item['id']}"
 
-        # Baseline for the "N new" poll: the newest item id across ALL the
-        # user's read-enabled feeds (independent of the current view/filter),
-        # so the client counts only items that arrive after this page load —
-        # not already-read items the current view happens to hide.
-        max_row = db.execute(
-            "SELECT COALESCE(MAX(i.id), 0) AS m FROM feed_items i"
-            " JOIN feeds f ON i.feed_id = f.id"
-            " WHERE f.user_id = ? AND f.read_enabled = 1 AND f.deleted_at IS NULL",
-            (uid,),
-        ).fetchone()
-        max_item_id = max_row["m"] if max_row else 0
+        if is_fragment:
+            has_shout_destinations = _has_shout_destination(db, uid)
+        else:
+            # Baseline for the "N new" poll: the newest item id across ALL the
+            # user's read-enabled feeds (independent of the current view/filter),
+            # so the client counts only items that arrive after this page load —
+            # not already-read items the current view happens to hide.
+            max_row = db.execute(
+                "SELECT COALESCE(MAX(i.id), 0) AS m FROM feed_items i"
+                " JOIN feeds f ON i.feed_id = f.id"
+                " WHERE f.user_id = ? AND f.read_enabled = 1 AND f.deleted_at IS NULL",
+                (uid,),
+            ).fetchone()
+            max_item_id = max_row["m"] if max_row else 0
 
-        # Compute counts for saved searches (with in-process 60s cache keyed by (uid, max_item_id))
-        saved_search_counts: dict[int, int] = {}
-        if saved_searches:
-            now_time = time.time()
-            cached = _saved_search_counts_cache.get(uid, max_item_id, now_time)
-            if cached is not None:
-                saved_search_counts = cached
-            else:
-                # Pre-load mute keywords once for all saved-search count queries
-                mutes = db.execute(
-                    "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
-                    " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
-                    (uid,),
-                ).fetchall()
+            # Compute counts for saved searches (with in-process 60s cache keyed by (uid, max_item_id))
+            if saved_searches:
+                now_time = time.time()
+                cached = _saved_search_counts_cache.get(uid, max_item_id, now_time)
+                if cached is not None:
+                    saved_search_counts = cached
+                else:
+                    # Single conditional-aggregation scan across all saved searches
+                    # sharing the user's base filters and feed mute predicates.
+                    select_exprs: list[str] = []
+                    select_params: list = []
+                    for idx, s in enumerate(saved_searches):
+                        s_clauses, s_params = _build_search_predicates(s["query"])
+                        cond = " AND ".join(s_clauses) if s_clauses else "1=1"
+                        select_exprs.append(
+                            f"COALESCE(SUM(CASE WHEN {cond} THEN 1 ELSE 0 END), 0) AS c_{idx}"
+                        )
+                        select_params.extend(s_params)
 
-                for s in saved_searches:
-                    s_filters, s_terms = _parse_reader_query(s["query"])
-                    # Mirror the /reader route's own read-state handling for a
-                    # non-empty query (see the "unread/starred view filter is
-                    # skipped" comment above): no implicit unread-only default,
-                    # only an explicit is:read/is:unread/is:starred filters the
-                    # count. Saved-search queries are never empty (enforced at
-                    # creation), so this always matches what opening the saved
-                    # search actually shows.
-                    s_where = ["f.user_id = ?", "f.read_enabled = 1", "f.deleted_at IS NULL"]
-                    s_params: list = [uid]
-                    s_text_scope = None
-                    for op, val in s_filters:
-                        if op == "is":
-                            if val == "starred":
-                                s_where.append("i.starred = 1")
-                            elif val == "unread":
-                                s_where.append("i.is_read = 0")
-                            elif val == "read":
-                                s_where.append("i.is_read = 1")
-                        elif op == "feed":
-                            s_where.append("LOWER(f.name) LIKE ? ESCAPE '!'")
-                            s_params.append(f"%{_escape_like(val)}%")
-                        elif op == "folder":
-                            s_where.append("LOWER(fo.name) LIKE ? ESCAPE '!'")
-                            s_params.append(f"%{_escape_like(val)}%")
-                        elif op == "in":
-                            if val in ("title", "body"):
-                                s_text_scope = val
-                    if s_terms:
-                        s_like = f"%{_escape_like(' '.join(s_terms))}%"
-                        if s_text_scope == "title":
-                            s_where.append("LOWER(i.title) LIKE ? ESCAPE '!'")
-                            s_params.append(s_like)
-                        elif s_text_scope == "body":
-                            s_where.append("(LOWER(i.content) LIKE ? ESCAPE '!' OR LOWER(i.summary) LIKE ? ESCAPE '!')")
-                            s_params.extend([s_like, s_like])
-                        else:
-                            s_where.append(
-                                "(LOWER(i.title) LIKE ? ESCAPE '!' OR LOWER(i.content) LIKE ? ESCAPE '!'"
-                                " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
-                            )
-                            s_params.extend([s_like, s_like, s_like])
-
-                    # Apply feed mute keywords so saved-search counts match reader visibility
-                    for mf in mutes:
-                        for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
-                            like = f"%{_escape_like(kw.lower())}%"
-                            s_where.append(
-                                "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
-                                " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
-                                " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
-                            )
-                            s_params.extend([mf["id"], like, like, like])
+                    base_where = [
+                        "f.user_id = ?",
+                        "f.read_enabled = 1",
+                        "f.deleted_at IS NULL",
+                    ] + mute_clauses
+                    batch_params = select_params + [uid] + mute_params
 
                     cnt_row = db.execute(
                         f"""
-                        SELECT COUNT(*) AS c
+                        SELECT {", ".join(select_exprs)}
                           FROM feed_items i
                           JOIN feeds f ON i.feed_id = f.id
                           LEFT JOIN folders fo ON fo.id = f.folder_id
-                         WHERE {" AND ".join(s_where)}
+                         WHERE {" AND ".join(base_where)}
                         """,
-                        tuple(s_params),
+                        tuple(batch_params),
                     ).fetchone()
-                    saved_search_counts[s["id"]] = cnt_row["c"] if cnt_row else 0
-                _saved_search_counts_cache.set(uid, max_item_id, now_time, saved_search_counts)
+                    for idx, s in enumerate(saved_searches):
+                        saved_search_counts[s["id"]] = (
+                            int(cnt_row[f"c_{idx}"] or 0) if cnt_row else 0
+                        )
+                    _saved_search_counts_cache.set(uid, max_item_id, now_time, saved_search_counts)
 
     # Progressive enhancement: fetch request with X-Requested-With returns the
     # items fragment alone (for infinite scroll / load more).
-    if request.headers.get("X-Requested-With") == "fetch":
+    if is_fragment:
         resp = render(
             "reader_items.html",
             request,
             items=items,
             view=view,
-            fulltext=bool(fulltext),
+            fulltext=is_fulltext,
             next_cursor=next_cursor,
-            shout_destinations=_shout_destinations(uid),
+            has_shout_destinations=has_shout_destinations,
             default_template="{{ title }} {{ link }}",
             template_vars=available_variables(),
         )
@@ -3483,7 +3473,7 @@ async def reader_page(
         folders=folders,
         items=items,
         next_cursor=next_cursor,
-        max_item_id=max_row["m"] if max_row else 0,
+        max_item_id=max_item_id,
         current_feed=str(feed_id) if feed_id is not None else "",
         current_folder=str(folder_id) if folder_id is not None else "",
         saved_searches=saved_searches,
@@ -3492,7 +3482,7 @@ async def reader_page(
         active_saved_search=active_saved_search,
         view=view,
         q=q,
-        fulltext=bool(fulltext),
+        fulltext=is_fulltext,
         shout_destinations=_shout_destinations(uid),
         default_template="{{ title }} {{ link }}",
         template_vars=available_variables(),
@@ -7017,6 +7007,158 @@ def _tumblr_echo_fields(
     return state, tags
 
 
+def _validate_echo_form(
+    *,
+    uid: int,
+    destination_type: str,
+    account_id: int | None,
+    email_account_id: int | None,
+    bluesky_account_id: int | None,
+    microblog_account_id: int | None,
+    matrix_account_id: int | None,
+    discord_account_id: int | None,
+    telegram_account_id: int | None,
+    webhook_account_id: int | None,
+    github_account_id: int | None,
+    tumblr_account_id: int | None,
+    github_path: str,
+    github_commit: str,
+    tumblr_state: str,
+    tumblr_tags: str,
+    template: str,
+    visibility: str,
+    filter_keywords: str,
+    filter_mode: str,
+    content_warning: str,
+    attach_image: str,
+    render_html: str,
+    use_markdown: str,
+    delivery_mode: str,
+    drip_limit: int,
+    enabled: str,
+) -> dict:
+    """Validate and normalize echo form fields shared by add_echo and edit_echo."""
+    if destination_type not in VALID_DEST_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid destination type")
+    if visibility not in VALID_VISIBILITY:
+        raise HTTPException(status_code=400, detail="Invalid visibility")
+    if filter_mode not in VALID_FILTER_MODES:
+        raise HTTPException(status_code=400, detail="Invalid filter mode")
+    if delivery_mode not in VALID_DELIVERY_MODES:
+        raise HTTPException(status_code=400, detail="Invalid delivery mode")
+    # GitHub echoes clamp silently instead of erroring: digest is email-only
+    # (github delivery is per-item file writes, so digest collapses to
+    # instant) and file bodies never carry feed images.
+    if destination_type == "github":
+        if delivery_mode == "digest":
+            delivery_mode = "instant"
+        attach_image = ""
+    # Digest mode is email-only
+    if delivery_mode == "digest" and destination_type != "email":
+        raise HTTPException(status_code=400, detail="Digest mode is only available for email destinations")
+    if drip_limit < 0 or drip_limit > 1000:
+        raise HTTPException(status_code=400, detail="Drip limit must be between 0 and 1000")
+    if settings.MULTI:
+        with get_db() as db:
+            drip_limit = plans.clamp_drip_limit(drip_limit, _user_plan(db, uid))
+
+    # render_html applies only to instant email/Matrix echoes: the rendered
+    # template (which may embed ingest-sanitized {{ content_html }}) becomes
+    # the email HTML part or the Matrix formatted_body. Digests stay
+    # text-only and other destinations speak plain text, so the flag clamps
+    # off there rather than erroring.
+    is_render_html = (
+        1 if render_html in ("1", "true", "on")
+        and destination_type in ("email", "matrix")
+        and delivery_mode == "instant"
+        else 0
+    )
+    # use_markdown applies only to Mastodon destinations (GoToSocial parses
+    # content_type=text/markdown; stock Mastodon ignores the field).
+    is_use_markdown = (
+        1 if use_markdown in ("1", "true", "on")
+        and destination_type == "mastodon"
+        else 0
+    )
+
+    _validate_echo_template(template)
+
+    # Resolve destination_id based on type
+    destination_fields = {
+        "mastodon": ("account_id", account_id),
+        "email": ("email_account_id", email_account_id),
+        "bluesky": ("bluesky_account_id", bluesky_account_id),
+        "microblog": ("microblog_account_id", microblog_account_id),
+        "matrix": ("matrix_account_id", matrix_account_id),
+        "discord": ("discord_account_id", discord_account_id),
+        "telegram": ("telegram_account_id", telegram_account_id),
+        "webhook": ("webhook_account_id", webhook_account_id),
+        "github": ("github_account_id", github_account_id),
+        "tumblr": ("tumblr_account_id", tumblr_account_id),
+    }
+    dest_entry = destination_fields.get(destination_type)
+    if dest_entry is None:
+        # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
+        # future destination type cannot silently fall through.
+        raise HTTPException(status_code=400, detail="Invalid destination type")
+    field_name, destination_id = dest_entry
+    if not destination_id:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} required for {destination_type} destination",
+        )
+
+    github_path_value, github_commit_value = _github_echo_fields(
+        destination_type, github_path, github_commit
+    )
+    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
+        destination_type, tumblr_state, tumblr_tags
+    )
+
+    return {
+        "destination_id": destination_id,
+        "delivery_mode": delivery_mode,
+        "drip_limit": drip_limit,
+        "filter_keywords": filter_keywords.strip(),
+        "content_warning": content_warning.strip(),
+        "is_attach_image": 1 if attach_image else 0,
+        "is_render_html": is_render_html,
+        "is_use_markdown": is_use_markdown,
+        "is_enabled": 1 if enabled else 0,
+        "github_path": github_path_value,
+        "github_commit": github_commit_value,
+        "tumblr_state": tumblr_state_value,
+        "tumblr_tags": tumblr_tags_value,
+    }
+
+
+def _verify_echo_ownership(
+    db,
+    uid: int,
+    feed_id: int,
+    destination_type: str,
+    destination_id: int,
+) -> None:
+    """Verify that the active feed and destination both belong to uid."""
+    # Ownership: the feed and the destination must belong to this user.
+    feed = db.execute(
+        "SELECT id FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+        (feed_id, uid),
+    ).fetchone()
+    if not feed:
+        raise HTTPException(status_code=404, detail="Feed not found")
+    # No destination cap here: connecting accounts is capped at connect time
+    # (_check_destination_cap); creating or editing an echo only ever
+    # references destinations that already exist.
+    dest_table = DESTINATION_TABLES_BY_TYPE[destination_type]
+    dest = db.execute(
+        f"SELECT id FROM {dest_table} WHERE id = ? AND user_id = ?",
+        (destination_id, uid),
+    ).fetchone()
+    if not dest:
+        raise HTTPException(status_code=404, detail="Destination not found")
+
+
 @app.post("/api/echoes")
 async def add_echo(
     request: Request,
@@ -7050,124 +7192,37 @@ async def add_echo(
     return_to: str = Form("/echoes"),
 ):
     uid = current_user_id(request)
-    if destination_type not in VALID_DEST_TYPES:
-        raise HTTPException(status_code=400, detail=f"Invalid destination type")
-    if visibility not in VALID_VISIBILITY:
-        raise HTTPException(status_code=400, detail=f"Invalid visibility")
-    if filter_mode not in VALID_FILTER_MODES:
-        raise HTTPException(status_code=400, detail=f"Invalid filter mode")
-    if delivery_mode not in VALID_DELIVERY_MODES:
-        raise HTTPException(status_code=400, detail="Invalid delivery mode")
-    # GitHub echoes clamp silently instead of erroring: digest is email-only
-    # (github delivery is per-item file writes, so digest collapses to
-    # instant) and file bodies never carry feed images.
-    if destination_type == "github":
-        if delivery_mode == "digest":
-            delivery_mode = "instant"
-        attach_image = ""
-    # Digest mode is email-only
-    if delivery_mode == "digest" and destination_type != "email":
-        raise HTTPException(status_code=400, detail="Digest mode is only available for email destinations")
-    if drip_limit < 0 or drip_limit > 1000:
-        raise HTTPException(status_code=400, detail="Drip limit must be between 0 and 1000")
-    if settings.MULTI:
-        with get_db() as db:
-            drip_limit = plans.clamp_drip_limit(drip_limit, _user_plan(db, current_user_id(request)))
-
-    # render_html applies only to instant email/Matrix echoes: the rendered
-    # template (which may embed ingest-sanitized {{ content_html }}) becomes
-    # the email HTML part or the Matrix formatted_body. Digests stay
-    # text-only and other destinations speak plain text, so the flag clamps
-    # off there rather than erroring.
-    is_render_html = (
-        1 if render_html in ("1", "true", "on")
-        and destination_type in ("email", "matrix")
-        and delivery_mode == "instant"
-        else 0
+    validated = _validate_echo_form(
+        uid=uid,
+        destination_type=destination_type,
+        account_id=account_id,
+        email_account_id=email_account_id,
+        bluesky_account_id=bluesky_account_id,
+        microblog_account_id=microblog_account_id,
+        matrix_account_id=matrix_account_id,
+        discord_account_id=discord_account_id,
+        telegram_account_id=telegram_account_id,
+        webhook_account_id=webhook_account_id,
+        github_account_id=github_account_id,
+        tumblr_account_id=tumblr_account_id,
+        github_path=github_path,
+        github_commit=github_commit,
+        tumblr_state=tumblr_state,
+        tumblr_tags=tumblr_tags,
+        template=template,
+        visibility=visibility,
+        filter_keywords=filter_keywords,
+        filter_mode=filter_mode,
+        content_warning=content_warning,
+        attach_image=attach_image,
+        render_html=render_html,
+        use_markdown=use_markdown,
+        delivery_mode=delivery_mode,
+        drip_limit=drip_limit,
+        enabled=enabled,
     )
-    # use_markdown applies only to Mastodon destinations (GoToSocial parses
-    # content_type=text/markdown; stock Mastodon ignores the field).
-    is_use_markdown = (
-        1 if use_markdown in ("1", "true", "on")
-        and destination_type == "mastodon"
-        else 0
-    )
-
-    _validate_echo_template(template)
-
-    # Resolve destination_id based on type
-    if destination_type == "mastodon":
-        destination_id = account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="account_id required for mastodon destination")
-    elif destination_type == "email":
-        destination_id = email_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="email_account_id required for email destination")
-    elif destination_type == "bluesky":
-        destination_id = bluesky_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="bluesky_account_id required for bluesky destination")
-    elif destination_type == "microblog":
-        destination_id = microblog_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="microblog_account_id required for microblog destination")
-    elif destination_type == "matrix":
-        destination_id = matrix_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="matrix_account_id required for matrix destination")
-    elif destination_type == "discord":
-        destination_id = discord_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="discord_account_id required for discord destination")
-    elif destination_type == "telegram":
-        destination_id = telegram_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="telegram_account_id required for telegram destination")
-    elif destination_type == "webhook":
-        destination_id = webhook_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="webhook_account_id required for webhook destination")
-    elif destination_type == "github":
-        destination_id = github_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="github_account_id required for github destination")
-    elif destination_type == "tumblr":
-        destination_id = tumblr_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="tumblr_account_id required for tumblr destination")
-    else:
-        # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
-        # future destination type cannot silently fall through.
-        raise HTTPException(status_code=400, detail="Invalid destination type")
-
-    github_path_value, github_commit_value = _github_echo_fields(
-        destination_type, github_path, github_commit
-    )
-    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
-        destination_type, tumblr_state, tumblr_tags
-    )
-
-    is_enabled = 1 if enabled else 0
-    is_attach_image = 1 if attach_image else 0
     with get_db() as db:
-        # Ownership: the feed and the destination must belong to this user.
-        feed = db.execute(
-            "SELECT id FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-            (feed_id, uid),
-        ).fetchone()
-        if not feed:
-            raise HTTPException(status_code=404, detail="Feed not found")
-        # No destination cap here: connecting accounts is capped at
-        # connect time (_check_destination_cap); editing an existing echo
-        # only ever references destinations that already exist.
-        dest_table = DESTINATION_TABLES_BY_TYPE[destination_type]
-        dest = db.execute(
-            f"SELECT id FROM {dest_table} WHERE id = ? AND user_id = ?",
-            (destination_id, uid),
-        ).fetchone()
-        if not dest:
-            raise HTTPException(status_code=404, detail="Destination not found")
+        _verify_echo_ownership(db, uid, feed_id, destination_type, validated["destination_id"])
 
         db.execute(
             """INSERT INTO echoes (feed_id, destination_type, destination_id, template, visibility,
@@ -7175,10 +7230,13 @@ async def add_echo(
                                    render_html, use_markdown, delivery_mode, drip_limit, enabled,
                                    github_path, github_commit, tumblr_state, tumblr_tags, user_id)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (feed_id, destination_type, destination_id, template, visibility,
-             filter_keywords.strip(), filter_mode, content_warning.strip(), is_attach_image,
-             is_render_html, is_use_markdown, delivery_mode, drip_limit, is_enabled,
-             github_path_value, github_commit_value, tumblr_state_value, tumblr_tags_value, uid),
+            (feed_id, destination_type, validated["destination_id"], template, visibility,
+             validated["filter_keywords"], filter_mode, validated["content_warning"],
+             validated["is_attach_image"], validated["is_render_html"],
+             validated["is_use_markdown"], validated["delivery_mode"],
+             validated["drip_limit"], validated["is_enabled"],
+             validated["github_path"], validated["github_commit"],
+             validated["tumblr_state"], validated["tumblr_tags"], uid),
         )
     # Return to the originating surface. Allowlist rather than prefix checks:
     # the WHATWG URL parser treats backslashes as slashes, so a prefix check
@@ -7311,105 +7369,36 @@ async def edit_echo(
     drip_limit: int = Form(0),
     enabled: str = Form(""),
 ):
-    if destination_type not in VALID_DEST_TYPES:
-        raise HTTPException(status_code=400, detail=f"Invalid destination type")
-    if visibility not in VALID_VISIBILITY:
-        raise HTTPException(status_code=400, detail=f"Invalid visibility")
-    if filter_mode not in VALID_FILTER_MODES:
-        raise HTTPException(status_code=400, detail=f"Invalid filter mode")
-    if delivery_mode not in VALID_DELIVERY_MODES:
-        raise HTTPException(status_code=400, detail="Invalid delivery mode")
-    # GitHub echoes clamp silently instead of erroring: digest is email-only
-    # (github delivery is per-item file writes, so digest collapses to
-    # instant) and file bodies never carry feed images.
-    if destination_type == "github":
-        if delivery_mode == "digest":
-            delivery_mode = "instant"
-        attach_image = ""
-    if delivery_mode == "digest" and destination_type != "email":
-        raise HTTPException(status_code=400, detail="Digest mode is only available for email destinations")
-    if drip_limit < 0 or drip_limit > 1000:
-        raise HTTPException(status_code=400, detail="Drip limit must be between 0 and 1000")
-    if settings.MULTI:
-        with get_db() as db:
-            drip_limit = plans.clamp_drip_limit(drip_limit, _user_plan(db, current_user_id(request)))
-
-    # render_html applies only to instant email/Matrix echoes: the rendered
-    # template (which may embed ingest-sanitized {{ content_html }}) becomes
-    # the email HTML part or the Matrix formatted_body. Digests stay
-    # text-only and other destinations speak plain text, so the flag clamps
-    # off there rather than erroring.
-    is_render_html = (
-        1 if render_html in ("1", "true", "on")
-        and destination_type in ("email", "matrix")
-        and delivery_mode == "instant"
-        else 0
-    )
-    # use_markdown applies only to Mastodon destinations (GoToSocial parses
-    # content_type=text/markdown; stock Mastodon ignores the field).
-    is_use_markdown = (
-        1 if use_markdown in ("1", "true", "on")
-        and destination_type == "mastodon"
-        else 0
-    )
-
-    _validate_echo_template(template)
-
-    if destination_type == "mastodon":
-        destination_id = account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="account_id required for mastodon destination")
-    elif destination_type == "email":
-        destination_id = email_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="email_account_id required for email destination")
-    elif destination_type == "bluesky":
-        destination_id = bluesky_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="bluesky_account_id required for bluesky destination")
-    elif destination_type == "microblog":
-        destination_id = microblog_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="microblog_account_id required for microblog destination")
-    elif destination_type == "matrix":
-        destination_id = matrix_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="matrix_account_id required for matrix destination")
-    elif destination_type == "discord":
-        destination_id = discord_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="discord_account_id required for discord destination")
-    elif destination_type == "telegram":
-        destination_id = telegram_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="telegram_account_id required for telegram destination")
-    elif destination_type == "webhook":
-        destination_id = webhook_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="webhook_account_id required for webhook destination")
-    elif destination_type == "github":
-        destination_id = github_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="github_account_id required for github destination")
-    elif destination_type == "tumblr":
-        destination_id = tumblr_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="tumblr_account_id required for tumblr destination")
-    else:
-        # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
-        # future destination type cannot silently fall through.
-        raise HTTPException(status_code=400, detail="Invalid destination type")
-
-    github_path_value, github_commit_value = _github_echo_fields(
-        destination_type, github_path, github_commit
-    )
-    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
-        destination_type, tumblr_state, tumblr_tags
-    )
-
-    is_enabled = 1 if enabled else 0
-    is_attach_image = 1 if attach_image else 0
     uid = current_user_id(request)
+    validated = _validate_echo_form(
+        uid=uid,
+        destination_type=destination_type,
+        account_id=account_id,
+        email_account_id=email_account_id,
+        bluesky_account_id=bluesky_account_id,
+        microblog_account_id=microblog_account_id,
+        matrix_account_id=matrix_account_id,
+        discord_account_id=discord_account_id,
+        telegram_account_id=telegram_account_id,
+        webhook_account_id=webhook_account_id,
+        github_account_id=github_account_id,
+        tumblr_account_id=tumblr_account_id,
+        github_path=github_path,
+        github_commit=github_commit,
+        tumblr_state=tumblr_state,
+        tumblr_tags=tumblr_tags,
+        template=template,
+        visibility=visibility,
+        filter_keywords=filter_keywords,
+        filter_mode=filter_mode,
+        content_warning=content_warning,
+        attach_image=attach_image,
+        render_html=render_html,
+        use_markdown=use_markdown,
+        delivery_mode=delivery_mode,
+        drip_limit=drip_limit,
+        enabled=enabled,
+    )
     with get_db() as db:
         echo = db.execute(
             "SELECT * FROM echoes WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
@@ -7417,23 +7406,7 @@ async def edit_echo(
         ).fetchone()
         if not echo:
             raise HTTPException(status_code=404, detail="Echo not found")
-        # Ownership: the new feed and destination must belong to this user.
-        feed = db.execute(
-            "SELECT id FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-            (feed_id, uid),
-        ).fetchone()
-        if not feed:
-            raise HTTPException(status_code=404, detail="Feed not found")
-        # No destination cap here: connecting accounts is capped at
-        # connect time (_check_destination_cap); editing an existing echo
-        # only ever references destinations that already exist.
-        dest_table = DESTINATION_TABLES_BY_TYPE[destination_type]
-        dest = db.execute(
-            f"SELECT id FROM {dest_table} WHERE id = ? AND user_id = ?",
-            (destination_id, uid),
-        ).fetchone()
-        if not dest:
-            raise HTTPException(status_code=404, detail="Destination not found")
+        _verify_echo_ownership(db, uid, feed_id, destination_type, validated["destination_id"])
         db.execute(
             """UPDATE echoes SET feed_id = ?, destination_type = ?, destination_id = ?,
                template = ?, visibility = ?, filter_keywords = ?, filter_mode = ?,
@@ -7443,16 +7416,19 @@ async def edit_echo(
                tumblr_state = ?, tumblr_tags = ?,
                enabled = ?
                WHERE id = ? AND user_id = ?""",
-            (feed_id, destination_type, destination_id, template, visibility,
-             filter_keywords.strip(), filter_mode, content_warning.strip(), is_attach_image,
-             is_render_html, is_use_markdown, delivery_mode, drip_limit,
-             github_path_value, github_commit_value,
-             tumblr_state_value, tumblr_tags_value,
-             is_enabled, echo_id, uid),
+            (feed_id, destination_type, validated["destination_id"], template, visibility,
+             validated["filter_keywords"], filter_mode, validated["content_warning"],
+             validated["is_attach_image"], validated["is_render_html"],
+             validated["is_use_markdown"], validated["delivery_mode"],
+             validated["drip_limit"],
+             validated["github_path"], validated["github_commit"],
+             validated["tumblr_state"], validated["tumblr_tags"],
+             validated["is_enabled"], echo_id, uid),
         )
         if (
             echo["booster_enabled"]
-            and (echo["destination_type"], echo["destination_id"]) != (destination_type, destination_id)
+            and (echo["destination_type"], echo["destination_id"])
+            != (destination_type, validated["destination_id"])
         ):
             # Per-echo boost does not survive a destination change: a stale
             # flag must not silently attach to a different destination (and

@@ -115,6 +115,146 @@ class TestSanitizeHtmlEmailGrade:
         out = feed_parser.prepare_content_html('<a href="/p">x</a>', "")
         assert 'href="/p"' in out
 
+    def test_base_url_with_quotes_cannot_inject_attributes(self):
+        """A feed entry link containing quotes must never break out of href/src."""
+        from html.parser import HTMLParser
+
+        class _TagCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append((tag, dict(attrs)))
+
+        crafted_base = 'https://example.com/a" data-marker="canary/'
+        input_html = '<p><a href="post">Read</a><img src="pic.png" alt="pic"></p>'
+        out = feed_parser.prepare_content_html(input_html, crafted_base)
+
+        parser = _TagCollector()
+        parser.feed(out)
+        for tag, attrs in parser.tags:
+            assert "data-marker" not in attrs, f"Injected attribute on <{tag}>: {out}"
+
+    def test_base_url_with_angle_brackets_cannot_inject_elements(self):
+        """Quotes and angle brackets in base must not inject tags or event handlers."""
+        from html.parser import HTMLParser
+
+        class _TagCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append((tag, dict(attrs)))
+
+        crafted_base = 'https://example.com/a"><script>alert(1)</script><img src="x" onerror="alert(1)/'
+        input_html = '<p><a href="post">Read</a><img src="pic.png" alt="pic"></p>'
+        out = feed_parser.prepare_content_html(input_html, crafted_base)
+
+        parser = _TagCollector()
+        parser.feed(out)
+        tag_names = [tag for tag, _ in parser.tags]
+        assert "script" not in tag_names
+        for tag, attrs in parser.tags:
+            assert "onerror" not in attrs
+
+    def test_parse_json_feed_escapes_crafted_entry_url(self):
+        """parse_json_feed must not allow entry.url to break out of content_html attributes."""
+        from html.parser import HTMLParser
+
+        class _TagCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append((tag, dict(attrs)))
+
+        feed = {
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "Crafted",
+            "home_page_url": "https://example.com/",
+            "items": [
+                {
+                    "id": "1",
+                    "url": 'https://example.com/a" data-marker="canary/"><script>alert(1)</script>',
+                    "title": "Post",
+                    "content_html": '<p><a href="post">Read</a><img src="pic.png" alt="pic"></p>',
+                }
+            ],
+        }
+        items = feed_parser.parse_json_feed(feed)["items"]
+        out = items[0]["content_html"]
+
+        parser = _TagCollector()
+        parser.feed(out)
+        tag_names = [tag for tag, _ in parser.tags]
+        assert "script" not in tag_names
+        for tag, attrs in parser.tags:
+            assert "data-marker" not in attrs
+
+    def test_parse_rss_feed_escapes_crafted_entry_link(self):
+        """parse_rss_feed must not allow entry.link to break out of content_html attributes."""
+        from html.parser import HTMLParser
+
+        class _TagCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append((tag, dict(attrs)))
+
+        xml = """<?xml version="1.0"?>
+        <rss version="2.0"><channel><title>t</title><link>https://example.com</link>
+        <description>d</description><item><title>One</title>
+        <link>https://example.com/a&quot; data-marker=&quot;canary/&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;</link>
+        <description>&lt;p&gt;&lt;a href=&quot;post&quot;&gt;Read&lt;/a&gt;&lt;img src=&quot;pic.png&quot; alt=&quot;pic&quot;&gt;&lt;/p&gt;</description>
+        </item></channel></rss>"""
+        items = feed_parser.parse_rss_feed(feedparser.parse(xml), "https://example.com/feed")["items"]
+        out = items[0]["content_html"]
+
+        parser = _TagCollector()
+        parser.feed(out)
+        tag_names = [tag for tag, _ in parser.tags]
+        assert "script" not in tag_names
+        for tag, attrs in parser.tags:
+            assert "data-marker" not in attrs
+
+    def test_relative_query_string_ampersands_not_double_escaped(self):
+        """Query strings with &amp; must remain single-escaped after absolutization."""
+        from html.parser import HTMLParser
+
+        class _HrefCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.hrefs = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "a":
+                    self.hrefs.append(dict(attrs).get("href"))
+
+        out = feed_parser.prepare_content_html(
+            '<p><a href="post?a=1&amp;b=2">Read</a></p>',
+            "https://blog.example/posts/",
+        )
+        assert "&amp;amp;" not in out
+        assert 'href="https://blog.example/posts/post?a=1&amp;b=2"' in out
+
+        parser = _HrefCollector()
+        parser.feed(out)
+        assert parser.hrefs == ["https://blog.example/posts/post?a=1&b=2"]
+
+    def test_protocol_relative_and_whitespace_padded_urls(self):
+        """Protocol-relative and whitespace-padded URLs resolve cleanly within http(s)."""
+        out = feed_parser.prepare_content_html(
+            '<p><a href="  /post/1  ">p</a><img src="//cdn.example/pic.png" alt="pic"></p>',
+            "https://blog.example/posts/",
+        )
+        assert 'href="https://blog.example/post/1"' in out
+        assert 'src="https://cdn.example/pic.png"' in out
+
 
 # ── Template context unchanged (content_html already exposed in Phase 1) ────
 

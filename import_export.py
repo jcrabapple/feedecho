@@ -30,6 +30,7 @@ import plans
 import settings
 from _version import __version__ as APP_VERSION
 from security import decrypt_secret, encrypt_secret, hash_secret
+from template_engine import validate_template
 from webhook import dump_headers, normalize_body_template as webhook_normalize_body_template
 from github import (
     SAMPLE_ITEM,
@@ -718,6 +719,12 @@ def import_data(db, uid: int, payload: dict) -> dict:
                 else "published"
             )
             tumblr_tags = str(echo.get("tumblr_tags") or "").strip()[:1000]
+        template = str(echo.get("template") or "{{ title }} {{ link }}")
+        try:
+            validate_template(template)
+        except Exception:
+            skipped_echoes += 1
+            continue
         db.execute(
             "INSERT INTO echoes (feed_id, destination_type, destination_id, template,"
             " visibility, enabled, filter_keywords, filter_mode, content_warning,"
@@ -728,7 +735,7 @@ def import_data(db, uid: int, payload: dict) -> dict:
                 new_feed,
                 dest_type,
                 new_dest,
-                str(echo.get("template") or "{{ title }} {{ link }}"),
+                template,
                 visibility,
                 1 if echo.get("enabled", 1) else 0,
                 str(echo.get("filter_keywords") or ""),

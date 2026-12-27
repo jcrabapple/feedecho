@@ -2236,16 +2236,50 @@ document.addEventListener('toggle', (e) => {
     }
 }, true);
 
+const READER_FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function readerDrawerIsMobile() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
+}
+
+function readerSetDrawerChromeInert(isInert) {
+    document.querySelectorAll('.reader-main, .skip-link, .navbar, .site-footer, #reader-new-pill, .flash').forEach((el) => {
+        el.inert = isInert;
+    });
+}
+
+function readerVisibleFocusables(container) {
+    return Array.from(container.querySelectorAll(READER_FOCUSABLE_SELECTOR)).filter((el) => {
+        if (el.disabled || el.hidden || el.closest('[hidden], [inert]')) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        return el.getClientRects().length > 0;
+    });
+}
+
 function readerSyncDrawerViewport() {
-    const readerMain = document.querySelector('.reader-main');
-    if (!readerMain) return;
-    const isMobile = window.matchMedia('(max-width: 720px)').matches;
-    if (!isMobile) {
-        readerMain.inert = false;
-        return;
-    }
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
-    readerMain.inert = Boolean(aside && aside.classList.contains('open'));
+    if (!aside) return;
+    const isMobile = readerDrawerIsMobile();
+    const isOpen = aside.classList.contains('open');
+    const modalOpen = isMobile && isOpen;
+
+    aside.inert = isMobile ? !isOpen : false;
+    if (modalOpen) {
+        aside.setAttribute('role', 'dialog');
+        aside.setAttribute('aria-modal', 'true');
+    } else {
+        aside.removeAttribute('role');
+        aside.removeAttribute('aria-modal');
+    }
+    readerSetDrawerChromeInert(modalOpen);
 }
 
 function readerToggleFeeds(forceState) {
@@ -2261,11 +2295,7 @@ function readerToggleFeeds(forceState) {
     const toggleBtn = document.querySelector('.reader-feeds-toggle');
     if (toggleBtn) toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-    const readerMain = document.querySelector('.reader-main');
-    const isMobile = window.matchMedia('(max-width: 720px)').matches;
-    if (readerMain) {
-        readerMain.inert = Boolean(isOpen && isMobile);
-    }
+    readerSyncDrawerViewport();
 
     if (isOpen) {
         aside.querySelector('.reader-feeds-close')?.focus();
@@ -2275,12 +2305,33 @@ function readerToggleFeeds(forceState) {
 }
 
 document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' && e.key !== 'Tab') return;
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
     if (!aside || !aside.classList.contains('open')) return;
     if (document.querySelector('dialog[open]')) return;
-    e.preventDefault();
-    readerToggleFeeds(false);
+
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        readerToggleFeeds(false);
+        return;
+    }
+
+    if (!readerDrawerIsMobile()) return;
+    const focusables = readerVisibleFocusables(aside);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+
+    if (e.shiftKey) {
+        if (active === first || !aside.contains(active)) {
+            e.preventDefault();
+            last.focus();
+        }
+    } else if (active === last || !aside.contains(active)) {
+        e.preventDefault();
+        first.focus();
+    }
 });
 
 window.addEventListener('resize', readerSyncDrawerViewport, { passive: true });
@@ -2322,6 +2373,7 @@ function readerShowNewPill(n) {
         document.body.appendChild(pill);
     }
     pill.textContent = `${n} new — Load`;
+    readerSyncDrawerViewport();
 }
 
 // ── Reader keyset load-more ──────────────────────────────────────────────────
@@ -2384,6 +2436,7 @@ async function readerLoadMore(btn) {
     readerApplyDensity();
     readerApplyAutoRead();
     readerApplyFolderCollapses();
+    readerSyncDrawerViewport();
     readerStartPolling();
     const raw = sessionStorage.getItem('feedecho-reader-undo');
     if (raw) {

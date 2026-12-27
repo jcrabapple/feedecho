@@ -989,7 +989,6 @@ function readerApplyStar(btn, starred) {
     const svg = btn.querySelector('.action-btn__star svg');
     if (svg) svg.setAttribute('fill', starred ? 'currentColor' : 'none');
     btn.setAttribute('aria-pressed', starred ? 'true' : 'false');
-    btn.setAttribute('aria-label', starred ? 'Unstar' : 'Star');
 }
 
 function readerAdjustUnread(feedId, delta) {

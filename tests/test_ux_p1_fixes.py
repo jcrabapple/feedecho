@@ -16,7 +16,10 @@ browser, outside the TestClient's reach); the template and CSS fixes are
 pinned against the rendered pages and the stylesheet text.
 """
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -143,6 +146,28 @@ class TestInlineStatus:
             assert m, f"{fn} not found"
             assert "showStatus(" in m.group(0), f"{fn} must report through showStatus"
 
+    def test_action_handlers_use_safe_response_parsing(self):
+        """All ten action handlers must use parseActionResponse instead of bare resp.json()."""
+        assert "async function parseActionResponse(" in APP_JS
+        handlers = (
+            "testDestinationAccount",
+            "testFeed",
+            "fetchNow",
+            "generatePokeUrl",
+            "pauseFeed",
+            "retryPost",
+            "testAltText",
+            "giveUpPost",
+            "toggleEcho",
+            "queuePostNow",
+        )
+        for fn in handlers:
+            m = re.search(rf"async function {fn}\(.*?\n}}", APP_JS, re.S)
+            assert m, f"{fn} not found"
+            body = m.group(0)
+            assert "parseActionResponse(resp)" in body, f"{fn} must parse via parseActionResponse(resp)"
+            assert "resp.json()" not in body, f"{fn} must not call bare resp.json()"
+
 
 # ---------------------------------------------------------------------------
 # 4. Busy state on async action buttons
@@ -156,6 +181,13 @@ class TestBusyState:
         body = m.group(0)
         assert "btn.disabled = true" in body and "btn.disabled = false" in body
         assert "finally" in body, "button must be restored even when the action throws"
+
+    def test_withbusy_passes_button_to_callback(self):
+        m = re.search(r"async function withBusy\(.*?\n}", APP_JS, re.S)
+        assert m, "withBusy wrapper missing"
+        assert "await fn(btn);" in m.group(0), (
+            "withBusy must forward btn to fn so (btn) => ... callbacks can call showStatus(btn, ...)"
+        )
 
     def test_all_firing_sites_wrap_their_buttons(self):
         """Every template onclick that fires an async action goes through withBusy."""
@@ -181,3 +213,434 @@ class TestBusyState:
         assert 'onclick="testAltText(this)"' in page, (
             "testAltText needs the button element to toggle its busy state"
         )
+
+
+# ---------------------------------------------------------------------------
+# 5. Behavioral JS tests for withBusy and safe action response parsing
+# ---------------------------------------------------------------------------
+
+
+_JS_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const appJsPath = process.argv[1];
+const scenario = process.argv[2];
+
+function makeElement(tag) {
+    const el = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        attrs: {},
+        children: [],
+        parentElement: null,
+        removed: false,
+        selected: false,
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        appendChild(child) {
+            child.parentElement = this;
+            this.children.push(child);
+            return child;
+        },
+        querySelector(sel) {
+            if (sel === '.action-status') {
+                return this.children.find(c => c.className.split(/\s+/).includes('action-status')) || null;
+            }
+            return null;
+        },
+        remove() { this.removed = true; },
+        select() { this.selected = true; },
+        addEventListener() {},
+        focus() {},
+    };
+    return el;
+}
+
+function makeButton(label) {
+    const host = makeElement('div');
+    const btn = makeElement('button');
+    btn.textContent = label;
+    host.appendChild(btn);
+    return { host, btn };
+}
+
+function makeResponse({ ok, status, statusText = '', contentType = 'application/json', body = null, jsonError = null }) {
+    return {
+        ok,
+        status,
+        statusText,
+        headers: {
+            get(name) {
+                return name.toLowerCase() === 'content-type' ? contentType : null;
+            },
+        },
+        async json() {
+            if (jsonError) throw new SyntaxError(jsonError);
+            return body;
+        },
+    };
+}
+
+const elementsById = new Map();
+let reloadCount = 0;
+let toastMessages = [];
+let fetchImpl = async () => { throw new Error('fetch not mocked'); };
+
+const context = {
+    console,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    Map,
+    Set,
+    Number,
+    String,
+    Array,
+    Object,
+    RegExp,
+    Error,
+    TypeError,
+    SyntaxError,
+    confirm: () => true,
+    navigator: { languages: ['en-US'] },
+    Intl,
+    localStorage: {
+        _m: new Map(),
+        getItem(k) { return this._m.get(k) ?? null; },
+        setItem(k, v) { this._m.set(k, String(v)); },
+        removeItem(k) { this._m.delete(k); },
+    },
+    sessionStorage: {
+        _m: new Map(),
+        getItem(k) { return this._m.get(k) ?? null; },
+        setItem(k, v) { this._m.set(k, String(v)); },
+        removeItem(k) { this._m.delete(k); },
+    },
+    location: {
+        pathname: '/',
+        search: '',
+        href: 'http://localhost/',
+        reload() { reloadCount += 1; },
+    },
+    window: {
+        scrollY: 0,
+        scrollTo() {},
+        addEventListener() {},
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+    },
+    document: {
+        createElement: makeElement,
+        getElementById: (id) => elementsById.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        documentElement: makeElement('html'),
+        body: makeElement('body'),
+    },
+    fetch: (...args) => fetchImpl(...args),
+};
+context.window.document = context.document;
+context.window.location = context.location;
+context.globalThis = context;
+
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context, { filename: 'app.js' });
+context.readerToast = (msg) => { toastMessages.push(msg); };
+
+async function run() {
+    if (scenario === 'withbusy_forwards_btn') {
+        const { host, btn } = makeButton('Test');
+        let inFlightDisabled = null;
+        let inFlightText = null;
+        fetchImpl = async () => {
+            inFlightDisabled = btn.disabled;
+            inFlightText = btn.textContent;
+            return makeResponse({
+                ok: true,
+                status: 200,
+                body: { success: true, message: 'Connected as @alice' },
+            });
+        };
+        await context.withBusy(btn, (b) => context.testDestinationAccount('mastodon', 3, b));
+        const box = host.querySelector('.action-status');
+        return {
+            inFlightDisabled,
+            inFlightText,
+            afterDisabled: btn.disabled,
+            afterText: btn.textContent,
+            statusClass: box?.className,
+            statusText: box?.textContent,
+            role: box?.getAttribute('role'),
+            ariaLive: box?.getAttribute('aria-live'),
+        };
+    }
+
+    if (scenario === 'withbusy_zero_arg_queue') {
+        const { host, btn } = makeButton('Post now');
+        const row = makeElement('tr');
+        elementsById.set('queue-row-42', row);
+        fetchImpl = async () => makeResponse({
+            ok: true,
+            status: 200,
+            body: { success: true, post_url: 'https://example.com/post/42' },
+        });
+        await context.withBusy(btn, () => context.queuePostNow(42, btn));
+        return {
+            afterDisabled: btn.disabled,
+            afterText: btn.textContent,
+            rowRemoved: row.removed,
+            toastMessages,
+            statusBox: host.querySelector('.action-status'),
+        };
+    }
+
+    if (scenario === 'json_error_payloads') {
+        const cases = [
+            ['testDestinationAccount', () => context.withBusy(btn, (b) => context.testDestinationAccount('mastodon', 1, b)), 403, 'Forbidden', { detail: 'Token revoked' }],
+            ['testFeed', () => context.withBusy(btn, (b) => context.testFeed(1, b)), 400, 'Bad Request', { error: 'Invalid RSS XML' }],
+            ['fetchNow', () => context.withBusy(btn, (b) => context.fetchNow(1, b)), 422, 'Unprocessable Entity', { message: 'Feed is paused' }],
+            ['pauseFeed', () => context.withBusy(btn, (b) => context.pauseFeed(1, b)), 403, 'Forbidden', { detail: 'Not allowed' }],
+            ['retryPost', () => context.withBusy(btn, (b) => context.retryPost(1, b)), 409, 'Conflict', { detail: 'Already delivered' }],
+            ['giveUpPost', () => context.withBusy(btn, (b) => context.giveUpPost(1, b)), 404, 'Not Found', { detail: 'Post not found' }],
+            ['toggleEcho', () => context.withBusy(btn, (b) => context.toggleEcho(1, b)), 400, 'Bad Request', { error: 'Echo disabled by admin' }],
+            ['queuePostNow', () => context.withBusy(btn, () => context.queuePostNow(1, btn)), 502, 'Bad Gateway', { detail: 'Upstream rejected post' }],
+            ['testAltText', () => context.testAltText(btn), 400, 'Bad Request', { message: 'Vision API key missing' }],
+        ];
+        const results = {};
+        let btn;
+        for (const [name, invoke, status, statusText, body] of cases) {
+            const pair = makeButton('Action');
+            btn = pair.btn;
+            fetchImpl = async () => makeResponse({ ok: false, status, statusText, body });
+            await invoke();
+            const box = pair.host.querySelector('.action-status');
+            results[name] = {
+                cls: box?.className,
+                text: box?.textContent,
+                disabled: btn.disabled,
+            };
+        }
+        // Also check generatePokeUrl
+        const pokePair = makeButton('Generate');
+        const pokeInput = makeElement('input');
+        elementsById.set('poke-url-5', pokeInput);
+        fetchImpl = async () => makeResponse({ ok: false, status: 403, statusText: 'Forbidden', body: { detail: 'Poke disabled' } });
+        await context.generatePokeUrl(5, pokePair.btn);
+        const pokeBox = pokePair.host.querySelector('.action-status');
+        results.generatePokeUrl = {
+            cls: pokeBox?.className,
+            text: pokeBox?.textContent,
+            disabled: pokePair.btn.disabled,
+        };
+        return { results, reloadCount };
+    }
+
+    if (scenario === 'html_error_pages') {
+        const htmlCases = [
+            ['testDestinationAccount', (b) => context.withBusy(b, (x) => context.testDestinationAccount('bluesky', 2, x)), 502, 'Bad Gateway'],
+            ['testFeed', (b) => context.withBusy(b, (x) => context.testFeed(2, x)), 500, 'Internal Server Error'],
+            ['fetchNow', (b) => context.withBusy(b, (x) => context.fetchNow(2, x)), 403, 'Forbidden'],
+            ['generatePokeUrl', (b) => context.generatePokeUrl(9, b), 502, 'Bad Gateway'],
+            ['pauseFeed', (b) => context.withBusy(b, (x) => context.pauseFeed(2, x)), 500, 'Internal Server Error'],
+            ['retryPost', (b) => context.withBusy(b, (x) => context.retryPost(2, x)), 502, 'Bad Gateway'],
+            ['testAltText', (b) => context.testAltText(b), 500, 'Internal Server Error'],
+            ['giveUpPost', (b) => context.withBusy(b, (x) => context.giveUpPost(2, x)), 403, 'Forbidden'],
+            ['toggleEcho', (b) => context.withBusy(b, (x) => context.toggleEcho(2, x)), 502, 'Bad Gateway'],
+            ['queuePostNow', (b) => context.withBusy(b, () => context.queuePostNow(2, b)), 500, 'Internal Server Error'],
+        ];
+        elementsById.set('poke-url-9', makeElement('input'));
+        const results = {};
+        for (const [name, invoke, status, statusText] of htmlCases) {
+            const { host, btn } = makeButton('Go');
+            fetchImpl = async () => makeResponse({
+                ok: false,
+                status,
+                statusText,
+                contentType: 'text/html; charset=utf-8',
+                jsonError: "Unexpected token '<', \"<html>...\" is not valid JSON",
+            });
+            await invoke(btn);
+            const box = host.querySelector('.action-status');
+            results[name] = {
+                cls: box?.className,
+                text: box?.textContent,
+                disabled: btn.disabled,
+                btnText: btn.textContent,
+            };
+        }
+        return { results, reloadCount };
+    }
+
+    if (scenario === 'ok_invalid_or_empty_body') {
+        const results = {};
+
+        // 200 with invalid/empty JSON body on testFeed
+        {
+            const { host, btn } = makeButton('Test');
+            fetchImpl = async () => makeResponse({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                contentType: 'application/json',
+                jsonError: 'Unexpected end of JSON input',
+            });
+            await context.withBusy(btn, (b) => context.testFeed(1, b));
+            const box = host.querySelector('.action-status');
+            results.emptyJsonTestFeed = { cls: box?.className, text: box?.textContent, disabled: btn.disabled };
+        }
+
+        // 200 with text/html (e.g. login redirect) on fetchNow
+        {
+            const { host, btn } = makeButton('Fetch');
+            fetchImpl = async () => makeResponse({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                contentType: 'text/html',
+                jsonError: "Unexpected token '<'",
+            });
+            await context.withBusy(btn, (b) => context.fetchNow(1, b));
+            const box = host.querySelector('.action-status');
+            results.html200FetchNow = { cls: box?.className, text: box?.textContent, disabled: btn.disabled };
+        }
+
+        // 200 with {success: true} but missing preview on testFeed
+        {
+            const { host, btn } = makeButton('Test');
+            fetchImpl = async () => makeResponse({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                contentType: 'application/json',
+                body: { success: true },
+            });
+            await context.withBusy(btn, (b) => context.testFeed(1, b));
+            const box = host.querySelector('.action-status');
+            results.missingPreviewTestFeed = { cls: box?.className, text: box?.textContent, disabled: btn.disabled };
+        }
+
+        return results;
+    }
+
+    if (scenario === 'network_failure') {
+        const { host, btn } = makeButton('Fetch');
+        fetchImpl = async () => { throw new TypeError('Failed to fetch'); };
+        await context.withBusy(btn, (b) => context.fetchNow(7, b));
+        const box = host.querySelector('.action-status');
+        return {
+            cls: box?.className,
+            text: box?.textContent,
+            disabled: btn.disabled,
+            btnText: btn.textContent,
+        };
+    }
+
+    throw new Error('Unknown scenario: ' + scenario);
+}
+
+run().then((out) => {
+    process.stdout.write(JSON.stringify(out));
+}).catch((err) => {
+    process.stderr.write(String(err && err.stack ? err.stack : err));
+    process.exit(1);
+});
+"""
+
+
+def _run_js_scenario(scenario: str) -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not available in PATH")
+    proc = subprocess.run(
+        [node, "-e", _JS_HARNESS, str(REPO_ROOT / "static" / "js" / "app.js"), scenario],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"JS scenario {scenario!r} failed:\n{proc.stderr}"
+    return json.loads(proc.stdout)
+
+
+class TestActionBehaviorJS:
+    def test_withbusy_forwards_btn_to_showstatus_and_restores_state(self):
+        out = _run_js_scenario("withbusy_forwards_btn")
+        assert out["inFlightDisabled"] is True
+        assert out["inFlightText"] == "Working..."
+        assert out["afterDisabled"] is False
+        assert out["afterText"] == "Test"
+        assert out["statusClass"] == "action-status action-status-success"
+        assert out["statusText"] == "Connected as @alice"
+        assert out["role"] == "status"
+        assert out["ariaLive"] == "polite"
+
+    def test_withbusy_zero_arg_callback_still_works(self):
+        out = _run_js_scenario("withbusy_zero_arg_queue")
+        assert out["afterDisabled"] is False
+        assert out["afterText"] == "Post now"
+        assert out["rowRemoved"] is True
+        assert any("Post dispatched successfully" in m for m in out["toastMessages"])
+
+    def test_json_error_payloads_surface_detail_error_message(self):
+        out = _run_js_scenario("json_error_payloads")
+        assert out["reloadCount"] == 0
+        expected = {
+            "testDestinationAccount": "Token revoked",
+            "testFeed": "Invalid RSS XML",
+            "fetchNow": "Feed is paused",
+            "pauseFeed": "Not allowed",
+            "retryPost": "Already delivered",
+            "giveUpPost": "Post not found",
+            "toggleEcho": "Echo disabled by admin",
+            "queuePostNow": "Upstream rejected post",
+            "testAltText": "Vision API key missing",
+            "generatePokeUrl": "Poke disabled",
+        }
+        for name, snippet in expected.items():
+            res = out["results"][name]
+            assert res["cls"] == "action-status action-status-error", f"{name}: {res}"
+            assert snippet in res["text"], f"{name}: expected {snippet!r} in {res['text']!r}"
+            assert res["disabled"] is False, f"{name}: button stayed disabled"
+
+    def test_html_error_pages_show_http_status_without_syntax_error(self):
+        out = _run_js_scenario("html_error_pages")
+        assert out["reloadCount"] == 0
+        expected_status = {
+            "testDestinationAccount": "HTTP 502 Bad Gateway",
+            "testFeed": "HTTP 500 Internal Server Error",
+            "fetchNow": "HTTP 403 Forbidden",
+            "generatePokeUrl": "HTTP 502 Bad Gateway",
+            "pauseFeed": "HTTP 500 Internal Server Error",
+            "retryPost": "HTTP 502 Bad Gateway",
+            "testAltText": "HTTP 500 Internal Server Error",
+            "giveUpPost": "HTTP 403 Forbidden",
+            "toggleEcho": "HTTP 502 Bad Gateway",
+            "queuePostNow": "HTTP 500 Internal Server Error",
+        }
+        for name, status_str in expected_status.items():
+            res = out["results"][name]
+            assert res["cls"] == "action-status action-status-error", f"{name}: {res}"
+            assert status_str in res["text"], f"{name}: expected {status_str!r} in {res['text']!r}"
+            assert "Unexpected token" not in res["text"]
+            assert "SyntaxError" not in res["text"]
+            assert res["disabled"] is False
+            assert res["btnText"] == "Go"
+
+    def test_ok_with_empty_or_invalid_body_shows_inline_error(self):
+        out = _run_js_scenario("ok_invalid_or_empty_body")
+        for key in ("emptyJsonTestFeed", "html200FetchNow", "missingPreviewTestFeed"):
+            res = out[key]
+            assert res["cls"] == "action-status action-status-error", f"{key}: {res}"
+            assert res["text"], f"{key}: expected non-empty error message"
+            assert res["disabled"] is False
+
+    def test_network_failure_shows_request_failed_and_restores_button(self):
+        out = _run_js_scenario("network_failure")
+        assert out["cls"] == "action-status action-status-error"
+        assert out["text"] == "Request failed: Failed to fetch"
+        assert out["disabled"] is False
+        assert out["btnText"] == "Fetch"

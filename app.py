@@ -1373,6 +1373,29 @@ def _shout_destinations(user_id: int):
     return out
 
 
+_SHOUT_DESTINATION_TABLES = tuple(
+    t for dest_type, t in DESTINATION_TABLES_BY_TYPE.items() if dest_type != "github"
+)
+
+
+def _has_shout_destination(db, uid: int) -> bool:
+    """Return True if the user has at least one non-GitHub destination.
+
+    Runs a single short-circuiting query on the open ``db`` connection across
+    the 9 non-GitHub destination tables, avoiding ``_shout_destinations()``
+    (which opens a second connection and queries all 10 tables) when only a
+    boolean Compose-button check is needed.
+    """
+    unions = " UNION ALL ".join(
+        f"SELECT 1 FROM {t} WHERE user_id = ?" for t in _SHOUT_DESTINATION_TABLES
+    )
+    row = db.execute(
+        f"SELECT 1 FROM ({unions}) AS dests LIMIT 1",
+        (uid,) * len(_SHOUT_DESTINATION_TABLES),
+    ).fetchone()
+    return row is not None
+
+
 def _render_accounts_error(request: Request, message: str, status_code: int = 200) -> HTMLResponse:
     """Render the accounts page with an error banner."""
     uid = current_user_id(request)
@@ -3144,6 +3167,71 @@ def _escape_like(term: str) -> str:
     return term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _build_mute_clauses(db, uid: int) -> tuple[list[str], list]:
+    """Load per-feed keyword mutes once and return SQL WHERE clauses + params."""
+    mutes = db.execute(
+        "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
+        " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
+        (uid,),
+    ).fetchall()
+    clauses: list[str] = []
+    params: list = []
+    for mf in mutes:
+        for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
+            like = f"%{_escape_like(kw.lower())}%"
+            clauses.append(
+                "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
+                " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
+                " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
+            )
+            params.extend([mf["id"], like, like, like])
+    return clauses, params
+
+
+def _build_search_predicates(q: str) -> tuple[list[str], list]:
+    """Build SQL predicate clauses + params for a non-empty reader search query."""
+    filters, terms = _parse_reader_query(q)
+    clauses: list[str] = []
+    params: list = []
+    text_scope = None  # None = title+body, else "title" or "body"
+    for op, val in filters:
+        if op == "is":
+            if val == "starred":
+                clauses.append("i.starred = 1")
+            elif val == "unread":
+                clauses.append("i.is_read = 0")
+            elif val == "read":
+                clauses.append("i.is_read = 1")
+        elif op == "feed":
+            clauses.append("LOWER(f.name) LIKE ? ESCAPE '!'")
+            params.append(f"%{_escape_like(val)}%")
+        elif op == "folder":
+            clauses.append("LOWER(fo.name) LIKE ? ESCAPE '!'")
+            params.append(f"%{_escape_like(val)}%")
+        elif op == "in":
+            if val in ("title", "body"):
+                text_scope = val
+    if terms:
+        like = f"%{_escape_like(' '.join(terms))}%"
+        if text_scope == "title":
+            clauses.append("LOWER(i.title) LIKE ? ESCAPE '!'")
+            params.append(like)
+        elif text_scope == "body":
+            clauses.append(
+                "(LOWER(i.content) LIKE ? ESCAPE '!'"
+                " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
+            )
+            params.extend([like, like])
+        else:
+            clauses.append(
+                "(LOWER(i.title) LIKE ? ESCAPE '!'"
+                " OR LOWER(i.content) LIKE ? ESCAPE '!'"
+                " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
+            )
+            params.extend([like, like, like])
+    return clauses, params
+
+
 @app.get("/reader", response_class=HTMLResponse)
 async def reader_page(
     request: Request,
@@ -3173,42 +3261,61 @@ async def reader_page(
     view = view if view in ("all", "unread", "starred", "today") else "unread"
     q = (q or "").strip()
     after = (after or "").strip()
+    is_fragment = request.headers.get("X-Requested-With") == "fetch"
+    is_fulltext = bool(fulltext)
+
+    saved_searches = []
+    active_saved_search = None
+    folders = []
+    feeds = []
+    max_item_id = 0
+    saved_search_counts: dict[int, int] = {}
+    has_shout_destinations = False
+
     with get_db() as db:
         _require_reader(db, uid)
-        saved_searches = db.execute(
-            "SELECT * FROM saved_searches WHERE user_id = ? ORDER BY position, name",
-            (uid,),
-        ).fetchall()
+        if is_fragment:
+            if saved_id is not None and not q:
+                s_row = db.execute(
+                    "SELECT query FROM saved_searches WHERE id = ? AND user_id = ?",
+                    (saved_id, uid),
+                ).fetchone()
+                if s_row:
+                    q = s_row["query"]
+        else:
+            saved_searches = db.execute(
+                "SELECT * FROM saved_searches WHERE user_id = ? ORDER BY position, name",
+                (uid,),
+            ).fetchall()
 
-        # If saved search ID provided and no query override, load query from stored search
-        active_saved_search = None
-        if saved_id is not None:
-            for s in saved_searches:
-                if s["id"] == saved_id:
-                    active_saved_search = s
-                    if not q:
-                        q = s["query"]
-                    break
+            # If saved search ID provided and no query override, load query from stored search
+            if saved_id is not None:
+                for s in saved_searches:
+                    if s["id"] == saved_id:
+                        active_saved_search = s
+                        if not q:
+                            q = s["query"]
+                        break
 
-        folders = db.execute(
-            "SELECT * FROM folders WHERE user_id = ? ORDER BY position, name",
-            (uid,),
-        ).fetchall()
+            folders = db.execute(
+                "SELECT * FROM folders WHERE user_id = ? ORDER BY position, name",
+                (uid,),
+            ).fetchall()
 
-        feeds = db.execute(
-            """
-            SELECT f.*,
-                   (SELECT COUNT(*) FROM feed_items i
-                     WHERE i.feed_id = f.id AND i.is_read = 0) AS unread,
-                   (SELECT COUNT(*) FROM echoes e
-                     WHERE e.feed_id = f.id AND e.deleted_at IS NULL
-                       AND e.enabled = 1) AS echo_count
-              FROM feeds f
-             WHERE f.deleted_at IS NULL AND f.user_id = ? AND f.read_enabled = 1
-             ORDER BY f.name
-            """,
-            (uid,),
-        ).fetchall()
+            feeds = db.execute(
+                """
+                SELECT f.*,
+                       (SELECT COUNT(*) FROM feed_items i
+                         WHERE i.feed_id = f.id AND i.is_read = 0) AS unread,
+                       (SELECT COUNT(*) FROM echoes e
+                         WHERE e.feed_id = f.id AND e.deleted_at IS NULL
+                           AND e.enabled = 1) AS echo_count
+                  FROM feeds f
+                 WHERE f.deleted_at IS NULL AND f.user_id = ? AND f.read_enabled = 1
+                 ORDER BY f.name
+                """,
+                (uid,),
+            ).fetchall()
 
         where = ["f.user_id = ?", "f.read_enabled = 1", "f.deleted_at IS NULL"]
         params: list = [uid]
@@ -3222,43 +3329,9 @@ async def reader_page(
             # Full-text search with operators (issue #11, Tier 1). The
             # unread/starred view filter is skipped so a search surfaces
             # everything cached, read or not. (% and _ act as LIKE wildcards.)
-            filters, terms = _parse_reader_query(q)
-            text_scope = None  # None = title+body, else "title" or "body"
-            for op, val in filters:
-                if op == "is":
-                    if val == "starred":
-                        where.append("i.starred = 1")
-                    elif val == "unread":
-                        where.append("i.is_read = 0")
-                    elif val == "read":
-                        where.append("i.is_read = 1")
-                elif op == "feed":
-                    where.append("LOWER(f.name) LIKE ? ESCAPE '!'")
-                    params.append(f"%{_escape_like(val)}%")
-                elif op == "folder":
-                    where.append("LOWER(fo.name) LIKE ? ESCAPE '!'")
-                    params.append(f"%{_escape_like(val)}%")
-                elif op == "in":
-                    if val in ("title", "body"):
-                        text_scope = val
-            if terms:
-                like = f"%{_escape_like(' '.join(terms))}%"
-                if text_scope == "title":
-                    where.append("LOWER(i.title) LIKE ? ESCAPE '!'")
-                    params.append(like)
-                elif text_scope == "body":
-                    where.append(
-                        "(LOWER(i.content) LIKE ? ESCAPE '!'"
-                        " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
-                    )
-                    params.extend([like, like])
-                else:
-                    where.append(
-                        "(LOWER(i.title) LIKE ? ESCAPE '!'"
-                        " OR LOWER(i.content) LIKE ? ESCAPE '!'"
-                        " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
-                    )
-                    params.extend([like, like, like])
+            q_clauses, q_params = _build_search_predicates(q)
+            where.extend(q_clauses)
+            params.extend(q_params)
         elif view == "unread":
             where.append("i.is_read = 0")
         elif view == "starred":
@@ -3277,24 +3350,29 @@ async def reader_page(
 
         # Per-feed keyword mutes (NewsBlur "training-lite"): hide items whose
         # title/body match any muted keyword on their feed, at query time.
-        mutes = db.execute(
-            "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
-            " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
-            (uid,),
-        ).fetchall()
-        for mf in mutes:
-            for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
-                like = f"%{_escape_like(kw.lower())}%"
-                where.append(
-                    "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
-                    " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
-                    " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
-                )
-                params.extend([mf["id"], like, like, like])
+        mute_clauses, mute_params = _build_mute_clauses(db, uid)
+        where.extend(mute_clauses)
+        params.extend(mute_params)
+
+        if is_fulltext:
+            item_columns = (
+                "i.id, i.feed_id, i.item_id, i.title, i.link, i.summary,"
+                " i.content, i.content_text,"
+                " i.author, i.image_url, i.image_alt, i.enclosure_url,"
+                " i.published_at, i.is_read, i.starred"
+            )
+        else:
+            item_columns = (
+                "i.id, i.feed_id, i.item_id, i.title, i.link, i.summary,"
+                " CASE WHEN i.summary IS NOT NULL AND i.summary != '' THEN ''"
+                " ELSE SUBSTR(i.content, 1, 320) END AS content,"
+                " i.author, i.image_url, i.image_alt, i.enclosure_url,"
+                " i.published_at, i.is_read, i.starred"
+            )
 
         raw_items = db.execute(
             f"""
-            SELECT i.*, f.name AS feed_name,
+            SELECT {item_columns}, f.name AS feed_name,
                    (SELECT COUNT(*) FROM posted_items p
                      JOIN echoes e ON p.echo_id = e.id
                     WHERE e.one_shot = 1 AND e.feed_id = i.feed_id
@@ -3363,112 +3441,74 @@ async def reader_page(
             last_pub = timestamp_str(last_item["published_at"]) if last_item["published_at"] else ""
             next_cursor = f"{last_pub}|{last_item['id']}"
 
-        # Baseline for the "N new" poll: the newest item id across ALL the
-        # user's read-enabled feeds (independent of the current view/filter),
-        # so the client counts only items that arrive after this page load —
-        # not already-read items the current view happens to hide.
-        max_row = db.execute(
-            "SELECT COALESCE(MAX(i.id), 0) AS m FROM feed_items i"
-            " JOIN feeds f ON i.feed_id = f.id"
-            " WHERE f.user_id = ? AND f.read_enabled = 1 AND f.deleted_at IS NULL",
-            (uid,),
-        ).fetchone()
-        max_item_id = max_row["m"] if max_row else 0
+        if is_fragment:
+            has_shout_destinations = _has_shout_destination(db, uid)
+        else:
+            # Baseline for the "N new" poll: the newest item id across ALL the
+            # user's read-enabled feeds (independent of the current view/filter),
+            # so the client counts only items that arrive after this page load —
+            # not already-read items the current view happens to hide.
+            max_row = db.execute(
+                "SELECT COALESCE(MAX(i.id), 0) AS m FROM feed_items i"
+                " JOIN feeds f ON i.feed_id = f.id"
+                " WHERE f.user_id = ? AND f.read_enabled = 1 AND f.deleted_at IS NULL",
+                (uid,),
+            ).fetchone()
+            max_item_id = max_row["m"] if max_row else 0
 
-        # Compute counts for saved searches (with in-process 60s cache keyed by (uid, max_item_id))
-        saved_search_counts: dict[int, int] = {}
-        if saved_searches:
-            now_time = time.time()
-            cached = _saved_search_counts_cache.get(uid, max_item_id, now_time)
-            if cached is not None:
-                saved_search_counts = cached
-            else:
-                # Pre-load mute keywords once for all saved-search count queries
-                mutes = db.execute(
-                    "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
-                    " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
-                    (uid,),
-                ).fetchall()
+            # Compute counts for saved searches (with in-process 60s cache keyed by (uid, max_item_id))
+            if saved_searches:
+                now_time = time.time()
+                cached = _saved_search_counts_cache.get(uid, max_item_id, now_time)
+                if cached is not None:
+                    saved_search_counts = cached
+                else:
+                    # Single conditional-aggregation scan across all saved searches
+                    # sharing the user's base filters and feed mute predicates.
+                    select_exprs: list[str] = []
+                    select_params: list = []
+                    for idx, s in enumerate(saved_searches):
+                        s_clauses, s_params = _build_search_predicates(s["query"])
+                        cond = " AND ".join(s_clauses) if s_clauses else "1=1"
+                        select_exprs.append(
+                            f"COALESCE(SUM(CASE WHEN {cond} THEN 1 ELSE 0 END), 0) AS c_{idx}"
+                        )
+                        select_params.extend(s_params)
 
-                for s in saved_searches:
-                    s_filters, s_terms = _parse_reader_query(s["query"])
-                    # Mirror the /reader route's own read-state handling for a
-                    # non-empty query (see the "unread/starred view filter is
-                    # skipped" comment above): no implicit unread-only default,
-                    # only an explicit is:read/is:unread/is:starred filters the
-                    # count. Saved-search queries are never empty (enforced at
-                    # creation), so this always matches what opening the saved
-                    # search actually shows.
-                    s_where = ["f.user_id = ?", "f.read_enabled = 1", "f.deleted_at IS NULL"]
-                    s_params: list = [uid]
-                    s_text_scope = None
-                    for op, val in s_filters:
-                        if op == "is":
-                            if val == "starred":
-                                s_where.append("i.starred = 1")
-                            elif val == "unread":
-                                s_where.append("i.is_read = 0")
-                            elif val == "read":
-                                s_where.append("i.is_read = 1")
-                        elif op == "feed":
-                            s_where.append("LOWER(f.name) LIKE ? ESCAPE '!'")
-                            s_params.append(f"%{_escape_like(val)}%")
-                        elif op == "folder":
-                            s_where.append("LOWER(fo.name) LIKE ? ESCAPE '!'")
-                            s_params.append(f"%{_escape_like(val)}%")
-                        elif op == "in":
-                            if val in ("title", "body"):
-                                s_text_scope = val
-                    if s_terms:
-                        s_like = f"%{_escape_like(' '.join(s_terms))}%"
-                        if s_text_scope == "title":
-                            s_where.append("LOWER(i.title) LIKE ? ESCAPE '!'")
-                            s_params.append(s_like)
-                        elif s_text_scope == "body":
-                            s_where.append("(LOWER(i.content) LIKE ? ESCAPE '!' OR LOWER(i.summary) LIKE ? ESCAPE '!')")
-                            s_params.extend([s_like, s_like])
-                        else:
-                            s_where.append(
-                                "(LOWER(i.title) LIKE ? ESCAPE '!' OR LOWER(i.content) LIKE ? ESCAPE '!'"
-                                " OR LOWER(i.summary) LIKE ? ESCAPE '!')"
-                            )
-                            s_params.extend([s_like, s_like, s_like])
-
-                    # Apply feed mute keywords so saved-search counts match reader visibility
-                    for mf in mutes:
-                        for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
-                            like = f"%{_escape_like(kw.lower())}%"
-                            s_where.append(
-                                "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
-                                " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
-                                " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
-                            )
-                            s_params.extend([mf["id"], like, like, like])
+                    base_where = [
+                        "f.user_id = ?",
+                        "f.read_enabled = 1",
+                        "f.deleted_at IS NULL",
+                    ] + mute_clauses
+                    batch_params = select_params + [uid] + mute_params
 
                     cnt_row = db.execute(
                         f"""
-                        SELECT COUNT(*) AS c
+                        SELECT {", ".join(select_exprs)}
                           FROM feed_items i
                           JOIN feeds f ON i.feed_id = f.id
                           LEFT JOIN folders fo ON fo.id = f.folder_id
-                         WHERE {" AND ".join(s_where)}
+                         WHERE {" AND ".join(base_where)}
                         """,
-                        tuple(s_params),
+                        tuple(batch_params),
                     ).fetchone()
-                    saved_search_counts[s["id"]] = cnt_row["c"] if cnt_row else 0
-                _saved_search_counts_cache.set(uid, max_item_id, now_time, saved_search_counts)
+                    for idx, s in enumerate(saved_searches):
+                        saved_search_counts[s["id"]] = (
+                            int(cnt_row[f"c_{idx}"] or 0) if cnt_row else 0
+                        )
+                    _saved_search_counts_cache.set(uid, max_item_id, now_time, saved_search_counts)
 
     # Progressive enhancement: fetch request with X-Requested-With returns the
     # items fragment alone (for infinite scroll / load more).
-    if request.headers.get("X-Requested-With") == "fetch":
+    if is_fragment:
         resp = render(
             "reader_items.html",
             request,
             items=items,
             view=view,
-            fulltext=bool(fulltext),
+            fulltext=is_fulltext,
             next_cursor=next_cursor,
-            shout_destinations=_shout_destinations(uid),
+            has_shout_destinations=has_shout_destinations,
             default_template="{{ title }} {{ link }}",
             template_vars=available_variables(),
         )
@@ -3483,7 +3523,7 @@ async def reader_page(
         folders=folders,
         items=items,
         next_cursor=next_cursor,
-        max_item_id=max_row["m"] if max_row else 0,
+        max_item_id=max_item_id,
         current_feed=str(feed_id) if feed_id is not None else "",
         current_folder=str(folder_id) if folder_id is not None else "",
         saved_searches=saved_searches,
@@ -3492,7 +3532,7 @@ async def reader_page(
         active_saved_search=active_saved_search,
         view=view,
         q=q,
-        fulltext=bool(fulltext),
+        fulltext=is_fulltext,
         shout_destinations=_shout_destinations(uid),
         default_template="{{ title }} {{ link }}",
         template_vars=available_variables(),

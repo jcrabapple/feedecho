@@ -46,7 +46,7 @@
         <span class="action-group action-group--echo">
           <button class="action-btn reader-mute-btn" type="button" data-item-id="{{ item.id }}" data-item-title="{{ (item.title or '') | e }}" onclick="readerOpenMute({{ item.id }}, this.dataset.itemTitle)">Mute…</button>
           <a class="action-btn" href="/echoes?feed={{ item.feed_id }}&from_=reader">New echo rule</a>
-          {% if shout_destinations %}
+          {% if has_shout_destinations or shout_destinations %}
           <button class="action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose</button>
           {% endif %}
         </span>

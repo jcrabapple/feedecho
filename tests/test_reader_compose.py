@@ -257,3 +257,60 @@ def test_compose_preview_renders_categories_from_db(compose_env):
     )
     assert resp.status_code == 200
     assert resp.json()["rendered"]["mastodon:1"] == "[MUNICIPIO 7] Article One"
+
+
+def test_reader_compose_button_visibility_by_destination_type(compose_env):
+    """Compose button renders iff the user has a non-GitHub destination,
+    both on full-page /reader and on X-Requested-With: fetch fragments."""
+    client = TestClient(app)
+    _as_u1(client)
+
+    # User 101 has non-GitHub accounts -> Compose button shown on both paths
+    full_with = client.get("/reader?view=all")
+    frag_with = client.get("/reader?view=all", headers={"X-Requested-With": "fetch"})
+    assert full_with.status_code == 200
+    assert frag_with.status_code == 200
+    assert "reader-compose-open" in full_with.text
+    assert "reader-compose-open" in frag_with.text
+
+    # Remove all accounts for user 101 -> Compose button omitted on both paths
+    with database.get_db() as db:
+        db.execute("DELETE FROM accounts WHERE user_id = 101")
+        db.execute("DELETE FROM bluesky_accounts WHERE user_id = 101")
+        db.execute("DELETE FROM discord_accounts WHERE user_id = 101")
+
+    full_none = client.get("/reader?view=all")
+    frag_none = client.get("/reader?view=all", headers={"X-Requested-With": "fetch"})
+    assert full_none.status_code == 200
+    assert frag_none.status_code == 200
+    assert "reader-compose-open" not in full_none.text
+    assert "reader-compose-open" not in frag_none.text
+
+    # Add only a GitHub account -> Compose button still omitted
+    with database.get_db() as db:
+        db.execute(
+            "INSERT INTO github_accounts (name, repo, branch, token, user_id)"
+            " VALUES ('GH Only', 'owner/repo', 'main', 'tok', 101)"
+        )
+
+    full_gh = client.get("/reader?view=all")
+    frag_gh = client.get("/reader?view=all", headers={"X-Requested-With": "fetch"})
+    assert full_gh.status_code == 200
+    assert frag_gh.status_code == 200
+    assert "reader-compose-open" not in full_gh.text
+    assert "reader-compose-open" not in frag_gh.text
+
+    # Add a webhook account (non-GitHub) -> Compose button reappears
+    with database.get_db() as db:
+        db.execute(
+            "INSERT INTO webhook_accounts (name, url, user_id)"
+            " VALUES ('My Hook', 'https://example.com/hook', 101)"
+        )
+
+    full_wh = client.get("/reader?view=all")
+    frag_wh = client.get("/reader?view=all", headers={"X-Requested-With": "fetch"})
+    assert full_wh.status_code == 200
+    assert frag_wh.status_code == 200
+    assert "reader-compose-open" in full_wh.text
+    assert "reader-compose-open" in frag_wh.text
+

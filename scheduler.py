@@ -4909,5 +4909,5 @@ def start_scheduler() -> None:
 def stop_scheduler() -> None:
     global scheduler
     if scheduler is not None:
-        scheduler.shutdown(wait=False)
+        scheduler.shutdown(wait=True)
         scheduler = None

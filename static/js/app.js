@@ -863,6 +863,33 @@ function cancelFeedEdit(feedId) {
     }
 }
 
+const TEMPLATE_PRESETS = {
+    'title-link': '{{ title }} {{ link }}',
+    'title-summary': '{% if summary %}{{ title }}\n\n{{ summary | truncate(200) }}\n\n{{ link }}{% else %}{{ title }} {{ link }}{% endif %}',
+    'micro-post': '{% if content %}{{ content | truncate(280) }}{% else %}{{ title }}{% endif %}{% if link %}\n\n{{ link }}{% endif %}{% if hashtags %}\n\n{{ hashtags }}{% endif %}',
+    'newsletter-html': '<h2><a href="{{ link }}">{{ title }}</a></h2>\n{{ content_html or summary }}',
+};
+
+function applyTemplatePreset(btn) {
+    const key = btn.dataset.preset;
+    const preset = TEMPLATE_PRESETS[key];
+    if (typeof preset !== 'string') return;
+
+    const field = btn.closest('.form-field');
+    const textarea = (field && field.querySelector('textarea[name="template"]')) || document.getElementById('echo-template');
+    if (!textarea) return;
+
+    textarea.value = preset;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const group = btn.closest('.template-presets');
+    if (group) {
+        group.querySelectorAll('.template-preset-btn').forEach((other) => {
+            other.classList.toggle('is-active', other === btn);
+        });
+    }
+}
+
 const PREVIEW_DEST_LABELS = {
     bluesky: 'Bluesky',
     mastodon: 'Mastodon',

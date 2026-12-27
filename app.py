@@ -24,7 +24,7 @@ import secrets as _secrets
 from http import HTTPStatus
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit, urlparse, urlencode
+from urllib.parse import quote, urlsplit, urlparse, urlencode
 
 import httpx
 
@@ -517,7 +517,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if path == "/login" and request.method == "GET":
                 # Nothing to log into: either no token is configured or this
                 # viewer already presented it. A login form here is a dead end.
-                return RedirectResponse(url="/", status_code=302)
+                dest = auth.safe_next_url(request.query_params.get("next", ""))
+                return RedirectResponse(url=dest, status_code=302)
             return await call_next(request)
 
         # Health check, static files, the OAuth callback and the login form
@@ -536,6 +537,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Redirect browser requests to login, 401 for API/JSON
         accept = request.headers.get("accept", "")
         if "text/html" in accept and request.method == "GET":
+            if path == "/echoes/new":
+                target = path + (f"?{request.url.query}" if request.url.query else "")
+                return RedirectResponse(url=f"/login?next={quote(target, safe='')}", status_code=302)
             return RedirectResponse(url="/login", status_code=302)
         return JSONResponse(
             {"detail": "Authentication required"}, status_code=401
@@ -604,7 +608,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         # before seeing the app.
                         return RedirectResponse(url="/settings#billing", status_code=302)
                     if path in ("/login", "/register") and request.method == "GET":
-                        return RedirectResponse(url="/", status_code=302)
+                        dest = (
+                            auth.safe_next_url(request.query_params.get("next", ""))
+                            if path == "/login"
+                            else "/"
+                        )
+                        return RedirectResponse(url=dest, status_code=302)
             return await call_next(request)
 
         uid = self._session_user(request)
@@ -621,6 +630,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         accept = request.headers.get("accept", "")
         if "text/html" in accept and request.method == "GET":
+            if path == "/echoes/new":
+                target = path + (f"?{request.url.query}" if request.url.query else "")
+                return RedirectResponse(url=f"/login?next={quote(target, safe='')}", status_code=302)
             return RedirectResponse(url="/login", status_code=302)
         return JSONResponse(
             {"detail": "Authentication required"}, status_code=401
@@ -638,8 +650,9 @@ def login_submit(
     email: str = Form(""),
     password: str = Form(""),
     token: str = Form(""),
+    next: str = Form(""),
 ):
-    return auth.login_submit(request, email=email, password=password, token=token)
+    return auth.login_submit(request, email=email, password=password, token=token, next_url=next)
 
 
 @app.get("/register", response_class=HTMLResponse)
@@ -2363,6 +2376,16 @@ async def admin_revoke_invite(request: Request):
     return RedirectResponse(url="/admin", status_code=302)
 
 
+def _count_destinations(db, uid: int) -> int:
+    """Count total connected destinations across all 10 account tables."""
+    total = 0
+    for table in DESTINATION_TABLES:
+        total += db.execute(
+            f"SELECT COUNT(*) AS c FROM {table} WHERE user_id = ?", (uid,)
+        ).fetchone()["c"]
+    return total
+
+
 @app.get("/feeds", response_class=HTMLResponse)
 async def feeds_page(
     request: Request,
@@ -2370,6 +2393,7 @@ async def feeds_page(
     name: str = "",
 ):
     uid = current_user_id(request)
+    added_feed_id = _filter_int(request.query_params.get("feed_id", ""))
     with get_db() as db:
         folders = db.execute(
              "SELECT * FROM folders WHERE user_id = ? ORDER BY position, name",
@@ -2385,6 +2409,8 @@ async def feeds_page(
                 "SELECT COUNT(*) as c FROM echoes WHERE feed_id = ? AND deleted_at IS NULL AND user_id = ?",
                 (f["id"], uid),
             ).fetchone()["c"]
+        has_destination = _count_destinations(db, uid) > 0
+    added_feed = next((f for f in feeds if f["id"] == added_feed_id), None) if added_feed_id else None
     return render(
         "feeds.html",
         request,
@@ -2393,6 +2419,8 @@ async def feeds_page(
         feed_echoes=feed_echoes,
         add_url=add or "",
         add_name=name or "",
+        has_destination=has_destination,
+        added_feed=added_feed,
     )
 
 
@@ -2805,6 +2833,11 @@ async def accounts_page(request: Request):
     ) = _get_all_accounts(uid)
     smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
     smtp_configured = bool(smtp_settings.get("smtp_host"))
+    with get_db() as db:
+        feed_count = db.execute(
+            "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
+            (uid,),
+        ).fetchone()["c"]
     return render("accounts.html", request,
                   mastodon_accounts=mastodon_accounts,
                   email_accounts=email_accounts,
@@ -2820,6 +2853,7 @@ async def accounts_page(request: Request):
                   tumblr_callback_url=_tumblr_callback_url(request),
                   smtp_configured=smtp_configured,
                   smtp_settings=smtp_settings,
+                  has_feeds=feed_count > 0,
                   booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN))
 
 
@@ -2956,6 +2990,97 @@ async def echoes_page(request: Request, feed: str = "", from_: str = "echoes"):
                   preselect_feed_id=preselect_feed_id,
                   return_to=return_to,
                   **ctx)
+
+
+def _default_feed_name(url: str) -> str:
+    """Derive a clean editable display name from a feed URL's hostname."""
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host or "New Feed"
+
+
+@app.get("/echoes/new", response_class=HTMLResponse)
+def echoes_new_page(request: Request, feed: str = ""):
+    """EchoFeed-compatible deep-link into echo creation.
+
+    Accepts either an existing integer feed ID or a feed URL. Never mutates
+    the database on GET: existing feeds are preselected, and new URLs are
+    validated/resolved and presented for one-click POST confirmation.
+    """
+    uid = current_user_id(request)
+    raw_feed = (feed or "").strip()
+    if not raw_feed:
+        return RedirectResponse(url="/echoes", status_code=302)
+
+    feed_id = _filter_int(raw_feed)
+    if feed_id is not None:
+        with get_db() as db:
+            ctx = _echoes_page_context(db, uid)
+        existing = next((f for f in ctx["feeds"] if f["id"] == feed_id), None)
+        return render(
+            "echoes.html",
+            request,
+            booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
+            template_vars=available_variables(),
+            preselect_feed_id=existing["id"] if existing else None,
+            deeplink_existing_feed=existing,
+            return_to="/echoes",
+            **ctx,
+        )
+
+    error = None
+    deeplink_feed = None
+    deeplink_existing_feed = None
+    preselect_feed_id = None
+
+    try:
+        validated_url = validate_url(raw_feed)
+    except HTTPException as exc:
+        error = exc.detail
+        validated_url = None
+
+    resolved_url = _resolve_feed_url(validated_url) if validated_url else None
+
+    with get_db() as db:
+        ctx = _echoes_page_context(db, uid)
+        if resolved_url:
+            existing = db.execute(
+                "SELECT * FROM feeds WHERE user_id = ? AND url IN (?, ?) AND deleted_at IS NULL LIMIT 1",
+                (uid, resolved_url, validated_url),
+            ).fetchone()
+            if existing is not None:
+                preselect_feed_id = existing["id"]
+                deeplink_existing_feed = existing
+            else:
+                if settings.MULTI:
+                    plan = _user_plan(db, uid)
+                    count = db.execute(
+                        "SELECT COUNT(*) AS c FROM feeds WHERE user_id = ? AND deleted_at IS NULL",
+                        (uid,),
+                    ).fetchone()["c"]
+                    try:
+                        plans.check_feed_allowance(count, plan)
+                    except PlanError as exc:
+                        error = str(exc)
+                if not error:
+                    deeplink_feed = {
+                        "url": resolved_url,
+                        "name": _default_feed_name(resolved_url),
+                    }
+
+    return render(
+        "echoes.html",
+        request,
+        booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
+        template_vars=available_variables(),
+        preselect_feed_id=preselect_feed_id,
+        deeplink_feed=deeplink_feed,
+        deeplink_existing_feed=deeplink_existing_feed,
+        error=error,
+        return_to="/echoes",
+        **ctx,
+    )
 
 
 # Post history: one label per destination type, the instance/handle detail
@@ -3374,6 +3499,11 @@ async def reader_page(
                 (uid,),
             ).fetchall()
 
+            total_feeds = db.execute(
+                "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
+                (uid,),
+            ).fetchone()["c"]
+
             feeds = db.execute(
                 """
                 SELECT f.*,
@@ -3592,6 +3722,7 @@ async def reader_page(
         "reader.html",
         request,
         feeds=feeds,
+        total_feeds=total_feeds,
         folders=folders,
         items=items,
         next_cursor=next_cursor,
@@ -5695,6 +5826,7 @@ def add_feed(
     url: str = Form(...),
     poll_interval: int = Form(15),
     folder_id: str = Form(""),
+    next: str = Form(""),
 ):
     uid = current_user_id(request)
     url = validate_url(url)
@@ -5709,6 +5841,7 @@ def add_feed(
     # re-add via a home-page paste upserts instead of 402ing at the cap);
     # any discovery failure keeps the raw input.
     url = _resolve_feed_url(url)
+    feed_id = None
     with get_db() as db:
         if target_folder_id is not None:
             folder = db.execute(
@@ -5753,7 +5886,16 @@ def add_feed(
             """,
             (name, url, poll_interval, uid, target_folder_id),
         )
-    return RedirectResponse(url="/feeds", status_code=303)
+        row = db.execute(
+            "SELECT id FROM feeds WHERE user_id = ? AND url = ? AND deleted_at IS NULL",
+            (uid, url),
+        ).fetchone()
+        feed_id = row["id"] if row else None
+    if next == "echoes" and feed_id is not None:
+        return RedirectResponse(url=f"/echoes?feed={feed_id}", status_code=303)
+    if feed_id is not None:
+        return RedirectResponse(url=f"/feeds?status=added&feed_id={feed_id}", status_code=303)
+    return RedirectResponse(url="/feeds?status=added", status_code=303)
 
 
 @app.get("/api/feeds/opml")

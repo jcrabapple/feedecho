@@ -10,7 +10,13 @@
     </div>
     <div class="page-header-actions">
         <a href="/reader" class="btn-sm">Open Reader</a>
+        {% if stats.feeds == 0 %}
+        <a href="/feeds" class="btn-sm btn-primary">Add a Feed</a>
+        {% elif stats.accounts == 0 %}
+        <a href="/accounts" class="btn-sm btn-primary">Connect a Destination</a>
+        {% else %}
         <a href="/echoes" class="btn-sm btn-primary">+ New Echo</a>
+        {% endif %}
     </div>
 </div>
 
@@ -82,12 +88,82 @@
     {% endif %}
 </div>
 
+{% if stats.echoes == 0 %}
+{% set step1_done = stats.feeds > 0 %}
+{% set step2_done = stats.accounts > 0 %}
+{% set step3_done = stats.active_echoes > 0 %}
+{% set completed_steps = (1 if step1_done else 0) + (1 if step2_done else 0) + (1 if step3_done else 0) %}
+<section class="setup-checklist" aria-labelledby="get-started-heading">
+    <div class="checklist-header">
+        <h2 id="get-started-heading">Get started</h2>
+        <span class="checklist-progress">{{ completed_steps }} of 3 steps complete</span>
+    </div>
+    <ol class="checklist-steps">
+        <li class="checklist-step{% if step1_done %} is-complete{% else %} is-active{% endif %}">
+            <div class="checklist-step-info">
+                <span class="checklist-badge" aria-hidden="true">
+                    {% if step1_done %}
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    {% else %}1{% endif %}
+                </span>
+                <div>
+                    <h3 class="checklist-step-title">Add a feed</h3>
+                    <p class="checklist-step-desc">Paste an RSS or Atom URL, or arrive from an Add to FeedEcho deep-link.</p>
+                </div>
+            </div>
+            <div class="checklist-step-action">
+                {% if not step1_done %}
+                <form method="get" action="/feeds" class="checklist-feed-form">
+                    <input type="url" name="add" aria-label="Feed URL" placeholder="https://yourblog.com/feed.xml" required>
+                    <button type="submit" class="btn-sm btn-primary">Add feed</button>
+                </form>
+                {% else %}
+                <a href="/feeds" class="checklist-done-link">Done &middot; Manage feeds</a>
+                {% endif %}
+            </div>
+        </li>
+        <li class="checklist-step{% if step2_done %} is-complete{% elif step1_done %} is-active{% endif %}">
+            <div class="checklist-step-info">
+                <span class="checklist-badge" aria-hidden="true">
+                    {% if step2_done %}
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    {% else %}2{% endif %}
+                </span>
+                <div>
+                    <h3 class="checklist-step-title">Connect a destination</h3>
+                    <p class="checklist-step-desc">Link Mastodon, Bluesky, Micro.blog, Email, or another account.</p>
+                </div>
+            </div>
+            <div class="checklist-step-action">
+                {% if step2_done %}
+                <a href="/accounts" class="checklist-done-link">Done &middot; Manage accounts</a>
+                {% else %}
+                <a href="/accounts" class="btn-sm{% if step1_done %} btn-primary{% endif %}">Connect account</a>
+                {% endif %}
+            </div>
+        </li>
+        <li class="checklist-step{% if step1_done and step2_done %} is-active{% endif %}">
+            <div class="checklist-step-info">
+                <span class="checklist-badge" aria-hidden="true">3</span>
+                <div>
+                    <h3 class="checklist-step-title">Create your first echo</h3>
+                    <p class="checklist-step-desc">Pick a starter template preset and preview your post before going live.</p>
+                </div>
+            </div>
+            <div class="checklist-step-action">
+                <a href="/echoes" class="btn-sm{% if step1_done and step2_done %} btn-primary{% else %} checklist-btn-muted{% endif %}">Create echo</a>
+            </div>
+        </li>
+    </ol>
+</section>
+{% endif %}
+
+{% if echoes %}
 <section>
     <div class="section-header">
         <h2>Active Echoes</h2>
-        {% if echoes %}<a href="/echoes" class="section-header-link">Manage echoes &rarr;</a>{% endif %}
+        <a href="/echoes" class="section-header-link">Manage echoes &rarr;</a>
     </div>
-    {% if echoes %}
     <div class="data-table-wrapper">
     <table class="data-table">
         <thead>
@@ -114,10 +190,8 @@
         </tbody>
     </table>
     </div>
-    {% else %}
-    <p class="empty-state">No echoes yet. <a href="/echoes">Create one</a> to start cross-posting.</p>
-    {% endif %}
 </section>
+{% endif %}
 
 <section>
     <div class="section-header">

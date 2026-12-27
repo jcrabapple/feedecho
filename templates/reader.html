@@ -178,6 +178,19 @@
     </div>
     {% endif %}
     {% else %}
+    {% if not q and not feeds %}
+    <div class="empty-state reader-empty-state">
+      <p class="reader-empty-title">No feeds enabled for reading yet</p>
+      <p class="reader-empty-body">
+        {% if total_feeds %}
+        You have {{ total_feeds }} feed{{ 's' if total_feeds != 1 else '' }}, but reading is turned off. Click Read on a feed to browse its articles here.
+        {% else %}
+        Add an RSS, Atom, or JSON feed and turn on Reading to start browsing articles here.
+        {% endif %}
+      </p>
+      <a href="/feeds" class="btn-sm btn-primary">{% if total_feeds %}Enable reading on Feeds{% else %}Add a feed{% endif %}</a>
+    </div>
+    {% else %}
     <p class="empty-state">
       {% if q %}No results for "{{ q }}".
       {% elif view == 'starred' %}No starred items. Star an item to keep it here.
@@ -185,6 +198,7 @@
       {% else %}No unread items. <a href="/reader?view=all{% if current_feed %}&feed={{ current_feed }}{% endif %}{% if current_folder %}&folder={{ current_folder }}{% endif %}{% if fulltext %}&fulltext=1{% endif %}">View all</a>.
       {% endif %}
     </p>
+    {% endif %}
     {% endif %}
   </section>
 </div>

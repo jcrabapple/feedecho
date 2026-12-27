@@ -18,16 +18,24 @@
 <div class="alert alert-error" role="alert">{{ error }}</div>
 {% endif %}
 
+{% macro next_step_link() %}
+{% if has_feeds %}
+<a href="/echoes" class="alert-action-link">Create an echo &rarr;</a>
+{% else %}
+<a href="/feeds" class="alert-action-link">Add a feed &rarr;</a>
+{% endif %}
+{% endmacro %}
+
 {% if request.query_params.get('status') == 'connected' %}
-<div class="alert alert-success" role="status">Mastodon account connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Mastodon account connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'email_added' %}
-<div class="alert alert-success" role="status">Email address added.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Email address added.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'bluesky_connected' %}
-<div class="alert alert-success" role="status">Bluesky account connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Bluesky account connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'bluesky_deleted' %}
@@ -35,7 +43,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'microblog_connected' %}
-<div class="alert alert-success" role="status">Micro.blog blog(s) connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Micro.blog blog(s) connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'microblog_deleted' %}
@@ -43,7 +51,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'matrix_connected' %}
-<div class="alert alert-success" role="status">Matrix room connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Matrix room connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'matrix_deleted' %}
@@ -51,7 +59,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'discord_connected' %}
-<div class="alert alert-success" role="status">Discord webhook connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Discord webhook connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'discord_deleted' %}
@@ -59,7 +67,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'telegram_connected' %}
-<div class="alert alert-success" role="status">Telegram bot connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Telegram bot connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'telegram_deleted' %}
@@ -67,7 +75,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'webhook_connected' %}
-<div class="alert alert-success" role="status">Webhook connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Webhook connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'webhook_deleted' %}
@@ -75,7 +83,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'github_connected' %}
-<div class="alert alert-success" role="status">GitHub repository connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>GitHub repository connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'github_deleted' %}
@@ -83,7 +91,7 @@
 {% endif %}
 
 {% if request.query_params.get('status') == 'tumblr_connected' %}
-<div class="alert alert-success" role="status">Tumblr blog(s) connected successfully.</div>
+<div class="alert alert-success alert-next-step" role="status"><span>Tumblr blog(s) connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'tumblr_deleted' %}

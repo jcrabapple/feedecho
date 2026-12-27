@@ -51,6 +51,7 @@ def db_tmp(monkeypatch):
 
     yield database
 
+    database.close_db_pool()
     for suffix in ("", "-wal", "-shm"):
         try:
             os.unlink(path + suffix)

@@ -7,7 +7,11 @@ the dialect is postgres, and ``get_db`` yields a connection whose
 backends (sqlite3.Row / psycopg dict_row).
 """
 
+import logging
+import os
 import sqlite3
+import threading
+import weakref
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +19,8 @@ from pathlib import Path
 import settings
 from settings import DB_PATH
 from security import decrypt_secret, hash_secret
+
+_logger = logging.getLogger("feedecho.database")
 
 
 def dialect() -> str:
@@ -149,35 +155,252 @@ def _pg_connect():
     return conn
 
 
+_pg_pool = None
+_pg_pool_key: tuple[str, int, int, int] | None = None
+_pg_pool_lock = threading.Lock()
+
+
+def _pg_pool_config() -> tuple[str, int, int, int]:
+    min_size = max(1, int(settings.DB_POOL_MIN))
+    max_size = max(min_size, int(settings.DB_POOL_MAX))
+    timeout = max(1, int(settings.DB_POOL_TIMEOUT))
+    return (settings.DATABASE_URL, min_size, max_size, timeout)
+
+
+def _create_pg_pool(url: str, min_size: int, max_size: int, timeout: int):
+    try:
+        import psycopg
+        import psycopg_pool
+    except ImportError as exc:
+        raise RuntimeError(
+            "PostgreSQL mode requires the psycopg and psycopg_pool packages: "
+            "pip install 'feedecho[postgres]'"
+        ) from exc
+    return psycopg_pool.ConnectionPool(
+        conninfo=url,
+        min_size=min_size,
+        max_size=max_size,
+        timeout=timeout,
+        open=True,
+        check=psycopg_pool.ConnectionPool.check_connection,
+        kwargs={
+            "row_factory": psycopg.rows.dict_row,
+            # Pin the session timezone to UTC at the handshake itself (not via a
+            # post-connect SET, which runs inside psycopg3's implicit transaction
+            # and reverts to the server default on any ROLLBACK).
+            "options": "-c timezone=UTC",
+        },
+    )
+
+
+def _get_pg_pool():
+    global _pg_pool, _pg_pool_key
+    desired = _pg_pool_config()
+    pool = _pg_pool
+    if pool is not None and _pg_pool_key == desired and not pool.closed:
+        return pool
+
+    old_pool = None
+    try:
+        with _pg_pool_lock:
+            if (
+                _pg_pool is not None
+                and _pg_pool_key == desired
+                and not _pg_pool.closed
+            ):
+                return _pg_pool
+            old_pool = _pg_pool
+            _pg_pool = None
+            _pg_pool_key = None
+            new_pool = _create_pg_pool(*desired)
+            _pg_pool = new_pool
+            _pg_pool_key = desired
+            return new_pool
+    finally:
+        if old_pool is not None:
+            try:
+                old_pool.close()
+            except Exception as exc:
+                _logger.debug("Ignoring error closing replaced PG pool: %s", exc)
+
+
+def _resolve_sqlite_path(raw_path) -> str:
+    path_str = os.fspath(raw_path)
+    if path_str == ":memory:" or path_str.startswith("file:"):
+        return path_str
+    return os.path.abspath(path_str)
+
+
+def _open_sqlite_connection(path_str: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path_str, timeout=30, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
+class _SqliteThreadState:
+    __slots__ = (
+        "lock",
+        "conn",
+        "raw_path",
+        "resolved_path",
+        "depth",
+        "close_on_release",
+        "__weakref__",
+    )
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.conn: sqlite3.Connection | None = None
+        self.raw_path: object = None
+        self.resolved_path: str | None = None
+        self.depth: int = 0
+        self.close_on_release: bool = False
+
+    def close_cached_locked(self) -> None:
+        conn = self.conn
+        self.conn = None
+        self.raw_path = None
+        self.resolved_path = None
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error as exc:
+                _logger.debug("Ignoring error closing SQLite connection: %s", exc)
+
+    def request_close(self) -> None:
+        with self.lock:
+            if self.depth == 0:
+                self.close_on_release = False
+                self.close_cached_locked()
+            else:
+                self.close_on_release = True
+
+    def __del__(self) -> None:
+        self.close_cached_locked()
+
+
+_sqlite_local = threading.local()
+_sqlite_states_lock = threading.Lock()
+_sqlite_states: weakref.WeakSet[_SqliteThreadState] = weakref.WeakSet()
+
+
+def _get_sqlite_state() -> _SqliteThreadState:
+    state = getattr(_sqlite_local, "state", None)
+    if state is None:
+        state = _SqliteThreadState()
+        _sqlite_local.state = state
+        with _sqlite_states_lock:
+            _sqlite_states.add(state)
+    return state
+
+
+def init_db_pool() -> None:
+    """Eagerly initialize the PostgreSQL connection pool when in postgres mode.
+
+    In SQLite mode, thread-local connections are opened lazily on first use.
+    """
+    if dialect() == "postgres":
+        _get_pg_pool()
+
+
+def close_db_pool() -> None:
+    """Close the PostgreSQL pool (if open) and all cached SQLite connections."""
+    global _pg_pool, _pg_pool_key
+    pool = None
+    with _pg_pool_lock:
+        pool = _pg_pool
+        _pg_pool = None
+        _pg_pool_key = None
+    if pool is not None:
+        try:
+            pool.close()
+        except Exception as exc:
+            _logger.debug("Ignoring error closing PG pool: %s", exc)
+
+    with _sqlite_states_lock:
+        states = list(_sqlite_states)
+    for state in states:
+        state.request_close()
+
+
 @contextmanager
 def get_db():
     """Yield a connection, committing on clean exit, rolling back on error.
 
-    Postgres connections commit/rollback via psycopg's transaction
-    context manager; SQLite connections use WAL mode (set once during
-    init_db) with busy_timeout=30s for write contention.
+    Postgres connections are borrowed from a thread-safe ConnectionPool and
+    returned on exit without closing the socket. SQLite connections are
+    reused per thread (keyed by resolved DB_PATH) with WAL mode (set once
+    during init_db) and busy_timeout=30s; nested get_db() calls on the same
+    thread use a short-lived overflow connection to isolate transactions.
     """
     if dialect() == "postgres":
-        conn = _pg_connect()
-        try:
-            with conn:  # commits on success, rolls back on exception
+        pool = _get_pg_pool()
+        with pool.connection() as conn:
+            try:
                 yield _PgConnection(conn)
-        finally:
-            conn.close()
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
         return
 
-    conn = sqlite3.connect(str(DB_PATH), timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=30000")
+    state = _get_sqlite_state()
+    raw_path = DB_PATH
+
+    with state.lock:
+        if state.conn is not None and state.raw_path == raw_path:
+            resolved_path = state.resolved_path
+        else:
+            resolved_path = _resolve_sqlite_path(raw_path)
+
+        # Nested get_db() on the same thread: open a short-lived overflow
+        # connection so inner commits/rollbacks never affect the outer work.
+        nested = state.depth > 0
+        if not nested:
+            if state.conn is not None and state.resolved_path != resolved_path:
+                state.close_cached_locked()
+
+            if state.conn is None:
+                state.conn = _open_sqlite_connection(resolved_path)
+                state.raw_path = raw_path
+                state.resolved_path = resolved_path
+            else:
+                state.raw_path = raw_path
+
+            conn = state.conn
+            state.depth = 1
+            state.close_on_release = False
+
+    if nested:
+        overflow = _open_sqlite_connection(resolved_path)
+        try:
+            yield overflow
+            overflow.commit()
+        except Exception:
+            overflow.rollback()
+            raise
+        finally:
+            overflow.close()
+        return
+
+    drop_conn = False
     try:
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            drop_conn = True
         raise
     finally:
-        conn.close()
+        with state.lock:
+            state.depth = 0
+            if drop_conn or state.close_on_release:
+                state.close_on_release = False
+                state.close_cached_locked()
 
 
 def _column_names(db, table_name: str) -> set[str]:

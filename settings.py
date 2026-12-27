@@ -148,6 +148,12 @@ def _env_int(name: str, default: int) -> int:
 # Default 4 (≈512 MiB). Tune down on small hosts, up on large ones.
 SCRYPT_CONCURRENCY = max(1, _env_int("SCRYPT_CONCURRENCY", 4))
 
+# PostgreSQL connection pool sizing (multi mode with DATABASE_URL).
+# Ignored in SQLite mode, which reuses one connection per thread.
+DB_POOL_MIN = max(1, _env_int("DB_POOL_MIN", 2))
+DB_POOL_MAX = max(DB_POOL_MIN, _env_int("DB_POOL_MAX", 10))
+DB_POOL_TIMEOUT = max(1, _env_int("DB_POOL_TIMEOUT", 30))
+
 # ── Plan limits (hosted mode) ────────────────────────────────────────────────
 #
 # Per-plan resource caps. JSON via FEEDECHO_PLAN_LIMITS overrides defaults;

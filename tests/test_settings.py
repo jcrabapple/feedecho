@@ -89,6 +89,33 @@ class TestEnvPassthrough:
         assert s.FALLBACK_PROXY_URL == "https://proxy.example.com"
         assert s.FALLBACK_PROXY_SECRET == "sekret"
 
+    def test_db_pool_defaults(self, monkeypatch):
+        _clean_env(monkeypatch)
+        s = _reload_settings()
+        assert s.DB_POOL_MIN == 2
+        assert s.DB_POOL_MAX == 10
+        assert s.DB_POOL_TIMEOUT == 30
+
+    def test_db_pool_custom_overrides(self, monkeypatch):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("FEEDECHO_DB_POOL_MIN", "4")
+        monkeypatch.setenv("FEEDECHO_DB_POOL_MAX", "20")
+        monkeypatch.setenv("FEEDECHO_DB_POOL_TIMEOUT", "45")
+        s = _reload_settings()
+        assert s.DB_POOL_MIN == 4
+        assert s.DB_POOL_MAX == 20
+        assert s.DB_POOL_TIMEOUT == 45
+
+    def test_db_pool_clamps_invalid_bounds(self, monkeypatch):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("FEEDECHO_DB_POOL_MIN", "8")
+        monkeypatch.setenv("FEEDECHO_DB_POOL_MAX", "3")
+        monkeypatch.setenv("FEEDECHO_DB_POOL_TIMEOUT", "0")
+        s = _reload_settings()
+        assert s.DB_POOL_MIN == 8
+        assert s.DB_POOL_MAX == 8
+        assert s.DB_POOL_TIMEOUT == 1
+
 
 class TestValidateConfig:
     def _set_multi(self, monkeypatch, **kwargs):

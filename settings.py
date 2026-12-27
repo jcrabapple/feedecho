@@ -148,6 +148,11 @@ def _env_int(name: str, default: int) -> int:
 # Default 4 (≈512 MiB). Tune down on small hosts, up on large ones.
 SCRYPT_CONCURRENCY = max(1, _env_int("SCRYPT_CONCURRENCY", 4))
 
+# Cap on concurrent feed polling workers in check_all_feeds. Default 8
+# balances sweep latency against SQLite write contention and unpooled
+# PostgreSQL connections. Tune via FEEDECHO_POLL_CONCURRENCY (min 1).
+POLL_CONCURRENCY = max(1, _env_int("POLL_CONCURRENCY", 8))
+
 # ── Plan limits (hosted mode) ────────────────────────────────────────────────
 #
 # Per-plan resource caps. JSON via FEEDECHO_PLAN_LIMITS overrides defaults;

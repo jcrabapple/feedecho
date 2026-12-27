@@ -89,6 +89,33 @@ class TestEnvPassthrough:
         assert s.FALLBACK_PROXY_URL == "https://proxy.example.com"
         assert s.FALLBACK_PROXY_SECRET == "sekret"
 
+    def test_poll_concurrency_default(self, monkeypatch):
+        _clean_env(monkeypatch)
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 8
+
+    def test_poll_concurrency_custom_and_min_clamp(self, monkeypatch):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "12")
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 12
+
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "0")
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 1
+
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "-4")
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 1
+
+    def test_poll_concurrency_invalid_falls_back_to_default(self, monkeypatch, caplog):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "not-an-int")
+        with caplog.at_level("WARNING", logger="feedecho"):
+            s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 8
+        assert any("FEEDECHO_POLL_CONCURRENCY" in r.message for r in caplog.records)
+
 
 class TestValidateConfig:
     def _set_multi(self, monkeypatch, **kwargs):

@@ -9,6 +9,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -193,6 +194,96 @@ def _drip_lock(echo_id: int) -> threading.Lock:
             lock = threading.Lock()
             _drip_locks[echo_id] = lock
         return lock
+
+
+# Per-(user_id, tumblr_user) locks serializing Tumblr rotating OAuth 2.0 token
+# refreshes across parallel poll workers so two feeds sharing an account do not
+# consume the same single-use refresh token concurrently.
+_tumblr_refresh_locks: dict[tuple[int, str], threading.Lock] = {}
+_tumblr_refresh_locks_guard = threading.Lock()
+
+
+def _tumblr_refresh_lock(user_id: int, tumblr_user: str, account_id: int) -> threading.Lock:
+    key = (user_id, tumblr_user or f"id:{account_id}")
+    with _tumblr_refresh_locks_guard:
+        lock = _tumblr_refresh_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _tumblr_refresh_locks[key] = lock
+        return lock
+
+
+def _refresh_tumblr_token_locked(
+    account_id: int,
+    user_id: int,
+    tumblr_user: str,
+    current_access: str,
+    current_refresh: str,
+    *,
+    force: bool,
+) -> tuple[str, str]:
+    """Serialize Tumblr OAuth 2.0 token refresh and reuse a sibling worker's result."""
+    lock = _tumblr_refresh_lock(user_id, tumblr_user, account_id)
+    with lock:
+        with get_db() as db:
+            latest = db.execute(
+                "SELECT access_token, refresh_token, token_expires_at"
+                " FROM tumblr_accounts WHERE id = ? AND user_id = ?",
+                (account_id, user_id),
+            ).fetchone()
+        latest_access = current_access
+        latest_refresh = current_refresh
+        latest_expires = None
+        if latest is not None:
+            latest_access = decrypt_secret(latest["access_token"])
+            latest_refresh = (
+                decrypt_secret(latest["refresh_token"])
+                if latest["refresh_token"]
+                else ""
+            )
+            latest_expires = latest["token_expires_at"]
+            token_changed = (
+                latest_refresh != current_refresh or latest_access != current_access
+            )
+            if token_changed and (force or not tumblr_token_needs_refresh(latest_expires)):
+                return latest_access, latest_refresh
+            if not force and not tumblr_token_needs_refresh(latest_expires):
+                return latest_access, latest_refresh
+        new_tokens = tumblr_refresh_access_token(latest_refresh or current_refresh)
+        _persist_tumblr_tokens(account_id, user_id, tumblr_user, new_tokens)
+        return new_tokens["access_token"], new_tokens["refresh_token"]
+
+
+# Per-hostname semaphores limiting concurrent outbound feed fetches to the
+# same origin host so parallel polling workers do not overload one host.
+PER_HOST_FETCH_CONCURRENCY = 2
+_host_semaphores: dict[str, threading.BoundedSemaphore] = {}
+_host_semaphores_guard = threading.Lock()
+
+
+def _host_semaphore(url: str) -> threading.BoundedSemaphore | None:
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    with _host_semaphores_guard:
+        sem = _host_semaphores.get(host)
+        if sem is None:
+            sem = threading.BoundedSemaphore(PER_HOST_FETCH_CONCURRENCY)
+            _host_semaphores[host] = sem
+        return sem
+
+
+@contextmanager
+def _host_fetch_slot(url: str):
+    sem = _host_semaphore(url)
+    if sem is None:
+        yield
+        return
+    with sem:
+        yield
 
 
 def _timestamp_after(seconds: int) -> str:
@@ -455,6 +546,7 @@ def check_feed(feed_id: int) -> None:
 
 
 def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
+    paused_name = None
     with get_db() as db:
         feed = db.execute(
             "SELECT * FROM feeds WHERE id = ? AND deleted_at IS NULL", (feed_id,)
@@ -464,17 +556,8 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
             return
 
         if feed["paused"]:
-            logger.info("Feed %s (%s): paused; skipping", feed_id, feed["name"])
-            _update_last_fetched(feed_id, lease_token)
-            return
-
-        # Hosted mode gate: unverified owners' echoes are skipped until the
-        # account email is verified, and EXPIRED-TRIAL owners' feeds are
-        # paused entirely (posting_paused: plan='trial' past trial_ends_at).
-        # Both gates live in the SQL so no user table is materialized per
-        # feed check. Single mode keeps the original query (user 1 has no
-        # trial semantics there).
-        if settings.MULTI:
+            paused_name = feed["name"]
+        elif settings.MULTI:
             echoes = db.execute(
                 "SELECT e.*, u.plan FROM echoes e JOIN users u ON u.id = e.user_id"
                 " WHERE e.feed_id = ? AND e.enabled = 1 AND u.email_verified = 1"
@@ -488,6 +571,11 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
                 "SELECT * FROM echoes WHERE feed_id = ? AND enabled = 1",
                 (feed_id,),
             ).fetchall()
+
+    if paused_name is not None:
+        logger.info("Feed %s (%s): paused; skipping", feed_id, paused_name)
+        _update_last_fetched(feed_id, lease_token)
+        return
 
     feed_url = feed["url"]
     feed_name = feed["name"]
@@ -513,7 +601,8 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
         fetch_kwargs["last_modified"] = feed["last_modified"]
 
     try:
-        feed_data = fetch_feed(feed_url, **fetch_kwargs)
+        with _host_fetch_slot(feed_url):
+            feed_data = fetch_feed(feed_url, **fetch_kwargs)
         _clear_feed_error(feed_id, lease_token)
         _save_feed_validators(
             feed_id,
@@ -636,10 +725,15 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
     else:
         _update_last_fetched(feed_id, lease_token)
 
-    _retry_due_failures(feed_id, echoes, feed_name=feed_name)
+    _retry_due_failures(feed_id, echoes, feed_name=feed_name, fetched_items=items)
 
 
-def _retry_due_failures(feed_id: int, echoes, feed_name: str = "") -> None:
+def _retry_due_failures(
+    feed_id: int,
+    echoes,
+    feed_name: str = "",
+    fetched_items: list[FeedItem] | None = None,
+) -> None:
     """Reprocess failed rows whose backoff has elapsed, regardless of cursor.
 
     Normal cursor replay only covers items at-or-after the cursor. Failed rows
@@ -669,18 +763,24 @@ def _retry_due_failures(feed_id: int, echoes, feed_name: str = "") -> None:
     if not due:
         return
 
-    # We only have item_id stored, not the full item payload. Fetch the feed
-    # once and match; items that have aged out of the feed are marked gave_up.
-    # This fetch is deliberately UNCONDITIONAL (no etag/last_modified): the
-    # sweep needs the full current body to match item_ids, and a 304 here
-    # would leave every pending item unmatched and marked "gave_up".
-    try:
-        feed_data = fetch_feed(db_feed_url(feed_id))
-    except Exception:
-        logger.exception("Feed %s: fetch failed during retry sweep", feed_id)
-        return
+    if fetched_items is None:
+        # We only have item_id stored, not the full item payload. Fetch the feed
+        # once and match; items that have aged out of the feed are marked gave_up.
+        # This fetch is deliberately UNCONDITIONAL (no etag/last_modified): the
+        # sweep needs the full current body to match item_ids, and a 304 here
+        # would leave every pending item unmatched and marked "gave_up".
+        try:
+            feed_url = db_feed_url(feed_id)
+            with _host_fetch_slot(feed_url):
+                feed_data = fetch_feed(feed_url)
+        except Exception:
+            logger.exception("Feed %s: fetch failed during retry sweep", feed_id)
+            return
+        items = feed_data.get("items") or []
+    else:
+        items = fetched_items
 
-    items_by_id = {it["id"]: it for it in (feed_data.get("items") or [])}
+    items_by_id = {it["id"]: it for it in items}
     echoes_by_id = {e["id"]: e for e in echoes}
 
     for row in due:
@@ -3463,10 +3563,14 @@ def _send_tumblr(
 
     if refresh_token and tumblr_token_needs_refresh(account["token_expires_at"]):
         try:
-            new_tokens = tumblr_refresh_access_token(refresh_token)
-            _persist_tumblr_tokens(account["id"], user_id, tumblr_user, new_tokens)
-            access_token = new_tokens["access_token"]
-            refresh_token = new_tokens["refresh_token"]
+            access_token, refresh_token = _refresh_tumblr_token_locked(
+                account["id"],
+                user_id,
+                tumblr_user,
+                access_token,
+                refresh_token,
+                force=False,
+            )
             refreshed_once = True
         except TumblrRateLimitError as e:
             return _fail_post(
@@ -3508,12 +3612,14 @@ def _send_tumblr(
             if not refreshed_once and refresh_token:
                 refreshed_once = True
                 try:
-                    new_tokens = tumblr_refresh_access_token(refresh_token)
-                    _persist_tumblr_tokens(
-                        account["id"], user_id, tumblr_user, new_tokens
+                    access_token, refresh_token = _refresh_tumblr_token_locked(
+                        account["id"],
+                        user_id,
+                        tumblr_user,
+                        access_token,
+                        refresh_token,
+                        force=True,
                     )
-                    access_token = new_tokens["access_token"]
-                    refresh_token = new_tokens["refresh_token"]
                 except TumblrRateLimitError as re_err:
                     return _fail_post(
                         posted_id, claim_token, echo["id"],
@@ -4614,11 +4720,22 @@ def check_all_feeds() -> None:
         if last <= now - timedelta(minutes=interval):
             due.append(feed)
 
-    for feed in due:
+    def _run_feed(feed) -> None:
         try:
             check_feed(feed["id"])
         except Exception:
             logger.exception("Error checking feed %s (%s)", feed["id"], feed["name"])
+
+    max_workers = max(1, settings.POLL_CONCURRENCY)
+    if len(due) <= 1 or max_workers == 1:
+        for feed in due:
+            _run_feed(feed)
+        return
+
+    with ThreadPoolExecutor(max_workers=min(len(due), max_workers)) as pool:
+        futures = [pool.submit(_run_feed, feed) for feed in due]
+        for future in futures:
+            future.result()
 
 
 def cleanup_pending_accounts() -> int:

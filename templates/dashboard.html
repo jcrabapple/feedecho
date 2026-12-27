@@ -9,8 +9,18 @@
         <p class="page-header-subtitle">Overview of your feeds, active echoes, and recent deliveries.</p>
     </div>
     <div class="page-header-actions">
+        {% if stats.feeds > 0 %}
         <a href="/reader" class="btn-sm">Open Reader</a>
+        {% else %}
+        <a href="/howto" class="btn-sm">How To</a>
+        {% endif %}
+        {% if stats.feeds == 0 %}
+        <a href="/feeds" class="btn-sm btn-primary">+ Add Feed</a>
+        {% elif stats.accounts == 0 %}
+        <a href="/accounts" class="btn-sm btn-primary">+ Connect Account</a>
+        {% else %}
         <a href="/echoes" class="btn-sm btn-primary">+ New Echo</a>
+        {% endif %}
     </div>
 </div>
 
@@ -57,7 +67,84 @@
 </div>
 {% endif %}
 
-<div class="stats-grid">
+{% set show_onboarding = (stats.echoes == 0 and stats.total_posts == 0 and stats.failed_posts == 0) %}
+{% if show_onboarding %}
+<section class="onboarding-card" id="onboarding-checklist" aria-labelledby="onboarding-title">
+    <div class="onboarding-header">
+        <div>
+            <h2 id="onboarding-title">Get started with FeedEcho</h2>
+            <p class="onboarding-subtitle">Set up your first feed, destination, and echo in three quick steps.</p>
+        </div>
+        <button type="button" class="onboarding-dismiss" onclick="dismissOnboardingChecklist()" aria-label="Dismiss setup checklist">Dismiss</button>
+    </div>
+    <ol class="onboarding-steps">
+        <li class="onboarding-step{% if stats.feeds > 0 %} is-done{% else %} is-active{% endif %}">
+            <div class="onboarding-step-main">
+                <span class="onboarding-badge" aria-hidden="true">
+                    {% if stats.feeds > 0 %}
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    {% else %}1{% endif %}
+                </span>
+                <div class="onboarding-step-copy">
+                    <h3>Add a feed</h3>
+                    <p>Subscribe to any RSS, Atom, or JSON feed URL. Enable reading to view items in Reader.</p>
+                </div>
+            </div>
+            <div class="onboarding-step-action">
+                {% if stats.feeds > 0 %}
+                <span class="onboarding-step-done">Done ({{ stats.feeds }})</span>
+                {% else %}
+                <a href="/feeds" class="btn-sm btn-primary">Add feed</a>
+                {% endif %}
+            </div>
+        </li>
+        <li class="onboarding-step{% if stats.accounts > 0 %} is-done{% elif stats.feeds > 0 %} is-active{% endif %}">
+            <div class="onboarding-step-main">
+                <span class="onboarding-badge" aria-hidden="true">
+                    {% if stats.accounts > 0 %}
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    {% else %}2{% endif %}
+                </span>
+                <div class="onboarding-step-copy">
+                    <h3>Connect a destination</h3>
+                    <p>Link Mastodon, Bluesky, Discord, Matrix, Email, or a webhook to cross-post.</p>
+                </div>
+            </div>
+            <div class="onboarding-step-action">
+                {% if stats.accounts > 0 %}
+                <span class="onboarding-step-done">Done ({{ stats.accounts }})</span>
+                {% elif stats.feeds > 0 %}
+                <a href="/accounts" class="btn-sm btn-primary">Connect account</a>
+                {% else %}
+                <a href="/accounts" class="btn-sm">Connect account</a>
+                {% endif %}
+            </div>
+        </li>
+        <li class="onboarding-step{% if stats.feeds > 0 and stats.accounts > 0 %} is-active{% else %} is-locked{% endif %}">
+            <div class="onboarding-step-main">
+                <span class="onboarding-badge" aria-hidden="true">3</span>
+                <div class="onboarding-step-copy">
+                    <h3>Create your first echo</h3>
+                    <p>Route new items from a feed to a connected destination automatically.</p>
+                </div>
+            </div>
+            <div class="onboarding-step-action">
+                {% if stats.feeds > 0 and stats.accounts > 0 %}
+                <a href="/echoes" class="btn-sm btn-primary">Create echo</a>
+                {% elif stats.feeds == 0 and stats.accounts == 0 %}
+                <span class="onboarding-step-req">Needs feed &amp; destination</span>
+                {% elif stats.feeds == 0 %}
+                <span class="onboarding-step-req">Needs a feed</span>
+                {% else %}
+                <span class="onboarding-step-req">Needs a destination</span>
+                {% endif %}
+            </div>
+        </li>
+    </ol>
+</section>
+{% endif %}
+
+<div class="stats-grid" id="dashboard-stats-grid"{% if show_onboarding %} hidden{% endif %}>
     <a href="/accounts" class="stat-card">
         <span class="stat-value">{{ stats.accounts }}</span>
         <span class="stat-label">Destinations</span>
@@ -115,7 +202,17 @@
     </table>
     </div>
     {% else %}
-    <p class="empty-state">No echoes yet. <a href="/echoes">Create one</a> to start cross-posting.</p>
+    <p class="empty-state">
+        {% if stats.feeds == 0 and stats.accounts == 0 %}
+        <a href="/feeds">Add a feed</a> and <a href="/accounts">connect a destination</a> to create your first echo.
+        {% elif stats.feeds == 0 %}
+        <a href="/feeds">Add a feed</a> to create your first echo.
+        {% elif stats.accounts == 0 %}
+        <a href="/accounts">Connect a destination</a> to create your first echo.
+        {% else %}
+        No echoes yet. <a href="/echoes">Create one</a> to start cross-posting.
+        {% endif %}
+    </p>
     {% endif %}
 </section>
 

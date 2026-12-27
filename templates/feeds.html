@@ -14,6 +14,32 @@
     </div>
 </div>
 
+{% if added and feeds %}
+<div class="flash flash-ok next-step-banner" id="feed-next-step-banner" role="status">
+    <div class="next-step-banner-body">
+        <p class="next-step-banner-text">
+            <strong>Feed added!</strong>
+            {% if destination_count == 0 %}
+            Next step: connect a destination to start cross-posting{% if has_read_enabled_feeds %}, or open Reader to browse items{% endif %}.
+            {% else %}
+            Next step: create an echo to route items from this feed to a destination{% if has_read_enabled_feeds %}, or open Reader to browse items{% endif %}.
+            {% endif %}
+        </p>
+        <div class="next-step-banner-actions">
+            {% if destination_count == 0 %}
+            <a href="/accounts" class="btn-sm btn-primary">Connect a destination</a>
+            {% else %}
+            <a href="/echoes" class="btn-sm btn-primary">Create an echo</a>
+            {% endif %}
+            {% if has_read_enabled_feeds %}
+            <a href="/reader" class="btn-sm">Open Reader</a>
+            {% endif %}
+        </div>
+    </div>
+    <button type="button" class="banner-dismiss" onclick="this.closest('.next-step-banner').remove()" aria-label="Dismiss next-step banner">&times;</button>
+</div>
+{% endif %}
+
 <details class="page-drawer" id="add-feed-drawer"{% if not feeds or add_url %} open{% endif %}>
     <summary class="page-drawer-summary">Add a new feed</summary>
     <div class="page-drawer-body">
@@ -44,6 +70,10 @@
                         {% endfor %}
                     </select>
                 </span>
+                <label class="add-feed-checkbox" for="feed-read-enabled">
+                    <input type="checkbox" name="read_enabled" id="feed-read-enabled" value="1" checked>
+                    <span>Show in Reader</span>
+                </label>
                 <button type="submit">Add Feed</button>
             </div>
             <p class="hint" style="margin-bottom: 0;">A new feed starts tracking automatically: the first check records the feed's latest item as the starting point, so nothing already published is back-posted. After that, each check cross-posts only items newer than the last one seen.</p>

@@ -1414,6 +1414,26 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
 
 # ── Pages ───────────────────────────────────────────────────────────────────
 
+def _count_user_destinations(db, uid: int) -> int:
+    """Return total connected destination count across all account tables for a user."""
+    tables = (
+        "accounts",
+        "email_accounts",
+        "bluesky_accounts",
+        "microblog_accounts",
+        "matrix_accounts",
+        "discord_accounts",
+        "telegram_accounts",
+        "webhook_accounts",
+        "github_accounts",
+        "tumblr_accounts",
+    )
+    return sum(
+        db.execute(f"SELECT COUNT(*) as c FROM {table} WHERE user_id = ?", (uid,)).fetchone()["c"]
+        for table in tables
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     # Hosted: / is the public landing page for visitors; signed-in users get
@@ -1422,36 +1442,7 @@ async def dashboard(request: Request):
         return render("landing.html", request)
     uid = current_user_id(request)
     with get_db() as db:
-        mastodon_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        email_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM email_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        bluesky_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM bluesky_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        microblog_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM microblog_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        matrix_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM matrix_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        discord_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM discord_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        telegram_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM telegram_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        webhook_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM webhook_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        github_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM github_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        tumblr_accounts = db.execute(
-            "SELECT COUNT(*) as c FROM tumblr_accounts WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
+        destination_count = _count_user_destinations(db, uid)
         feeds = db.execute(
             "SELECT * FROM feeds WHERE deleted_at IS NULL AND user_id = ? ORDER BY name",
             (uid,),
@@ -1531,18 +1522,7 @@ async def dashboard(request: Request):
         # Webhook URLs can carry a secret query token: mask before render.
         recent_posts = _mask_webhook_urls(recent_posts)
         stats = {
-            "accounts": (
-                mastodon_accounts
-                + email_accounts
-                + bluesky_accounts
-                + microblog_accounts
-                + matrix_accounts
-                + discord_accounts
-                + telegram_accounts
-                + webhook_accounts
-                + github_accounts
-                + tumblr_accounts
-            ),
+            "accounts": destination_count,
             "feeds": len(feeds),
             "echoes": len(echoes),
             "active_echoes": sum(1 for e in echoes if e["enabled"]),
@@ -2219,6 +2199,7 @@ async def feeds_page(
     request: Request,
     add: str = "",
     name: str = "",
+    added: str = "",
 ):
     uid = current_user_id(request)
     with get_db() as db:
@@ -2230,6 +2211,7 @@ async def feeds_page(
             "SELECT * FROM feeds WHERE deleted_at IS NULL AND user_id = ? ORDER BY name",
             (uid,),
         ).fetchall()
+        destination_count = _count_user_destinations(db, uid)
         feed_echoes = {}
         for f in feeds:
             feed_echoes[f["id"]] = db.execute(
@@ -2244,6 +2226,9 @@ async def feeds_page(
         feed_echoes=feed_echoes,
         add_url=add or "",
         add_name=name or "",
+        added=(added == "1"),
+        destination_count=destination_count,
+        has_read_enabled_feeds=any(f["read_enabled"] for f in feeds),
     )
 
 
@@ -3195,6 +3180,11 @@ async def reader_page(
             (uid,),
         ).fetchall()
 
+        total_feeds = db.execute(
+            "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
+            (uid,),
+        ).fetchone()["c"]
+
         feeds = db.execute(
             """
             SELECT f.*,
@@ -3480,6 +3470,7 @@ async def reader_page(
         "reader.html",
         request,
         feeds=feeds,
+        total_feeds=total_feeds,
         folders=folders,
         items=items,
         next_cursor=next_cursor,
@@ -5583,11 +5574,13 @@ def add_feed(
     url: str = Form(...),
     poll_interval: int = Form(15),
     folder_id: str = Form(""),
+    read_enabled: str = Form(""),
 ):
     uid = current_user_id(request)
     url = validate_url(url)
     poll_interval = max(1, min(poll_interval, 1440))
     target_folder_id = _filter_int(folder_id)
+    read_enabled_val = 1 if str(read_enabled).strip().lower() in ("1", "true", "on", "yes") else 0
 
     # HTML link autodiscovery (F4) runs BEFORE any DB work: it does blocking
     # network I/O (httpx + DNS), and sync `def` routes run in the threadpool
@@ -5605,6 +5598,10 @@ def add_feed(
             ).fetchone()
             if not folder:
                 target_folder_id = None
+        existing_feed_count = db.execute(
+            "SELECT COUNT(*) AS c FROM feeds WHERE user_id = ? AND deleted_at IS NULL",
+            (uid,),
+        ).fetchone()["c"]
         if settings.MULTI:
             # Cap NEW rows only: re-adding an existing URL is an upsert that
             # changes nothing the cap measures. The re-add check runs on the
@@ -5617,12 +5614,8 @@ def add_feed(
             ).fetchone()
             if existing_feed is None:
                 plan = _user_plan(db, uid)
-                count = db.execute(
-                    "SELECT COUNT(*) AS c FROM feeds WHERE user_id = ? AND deleted_at IS NULL",
-                    (uid,),
-                ).fetchone()["c"]
                 try:
-                    plans.check_feed_allowance(count, plan)
+                    plans.check_feed_allowance(existing_feed_count, plan)
                 except PlanError as e:
                     raise HTTPException(status_code=402, detail=str(e))
                 poll_interval = plans.clamp_poll_interval(poll_interval, plan)
@@ -5632,16 +5625,18 @@ def add_feed(
                 )
         db.execute(
             """
-            INSERT INTO feeds (name, url, poll_interval, user_id, folder_id)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO feeds (name, url, poll_interval, user_id, folder_id, read_enabled)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id, url) WHERE deleted_at IS NULL DO UPDATE SET
                 name = excluded.name,
                 poll_interval = excluded.poll_interval,
-                folder_id = excluded.folder_id
+                folder_id = excluded.folder_id,
+                read_enabled = excluded.read_enabled
             """,
-            (name, url, poll_interval, uid, target_folder_id),
+            (name, url, poll_interval, uid, target_folder_id, read_enabled_val),
         )
-    return RedirectResponse(url="/feeds", status_code=303)
+    redirect_url = "/feeds?added=1" if existing_feed_count == 0 else "/feeds"
+    return RedirectResponse(url=redirect_url, status_code=303)
 
 
 @app.get("/api/feeds/opml")

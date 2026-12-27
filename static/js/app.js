@@ -2511,3 +2511,24 @@ document.addEventListener('DOMContentLoaded', function () {
     if (addName && nameInput && !nameInput.value.trim()) nameInput.value = addName;
     discoverFeed(null);
 });
+
+// Dashboard onboarding checklist dismiss persistence
+function dismissOnboardingChecklist() {
+    var card = document.getElementById('onboarding-checklist');
+    var grid = document.getElementById('dashboard-stats-grid');
+    if (card) card.hidden = true;
+    if (grid) grid.hidden = false;
+    try { localStorage.setItem('feedecho-onboarding-dismissed', '1'); } catch (e) {}
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    var card = document.getElementById('onboarding-checklist');
+    var grid = document.getElementById('dashboard-stats-grid');
+    if (!card || !grid) return;
+    try {
+        if (localStorage.getItem('feedecho-onboarding-dismissed') === '1') {
+            card.hidden = true;
+            grid.hidden = false;
+        }
+    } catch (e) {}
+});

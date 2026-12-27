@@ -3164,3 +3164,263 @@ details.account-section > summary:focus-visible {
     .history-account-cell small { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
     .data-table td.cell-empty { display: none; }
 }
+
+/* ---------- Dashboard Onboarding Checklist ---------- */
+.onboarding-card[hidden],
+.stats-grid[hidden] {
+    display: none;
+}
+.onboarding-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    padding: 1.35rem 1.5rem 1.15rem;
+    margin-bottom: 1.75rem;
+}
+.onboarding-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.1rem;
+}
+.onboarding-header h2 {
+    font-size: 1.02rem;
+    font-weight: 650;
+    color: var(--text);
+    margin: 0;
+}
+.onboarding-subtitle {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    margin: 0.25rem 0 0;
+}
+.onboarding-dismiss {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    font-weight: 500;
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.onboarding-dismiss:hover {
+    color: var(--text);
+    background: var(--surface-light);
+    border-color: var(--border);
+}
+.onboarding-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--border-subtle);
+}
+.onboarding-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem 0;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.onboarding-step:last-child {
+    border-bottom: none;
+    padding-bottom: 0.25rem;
+}
+.onboarding-step-main {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    min-width: 0;
+}
+.onboarding-badge {
+    width: 1.85rem;
+    height: 1.85rem;
+    border-radius: var(--radius-pill);
+    background: var(--surface-light);
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    font-weight: 650;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.onboarding-step.is-active .onboarding-badge {
+    background: var(--primary);
+    color: var(--primary-contrast);
+}
+.onboarding-step.is-done .onboarding-badge {
+    background: var(--success-wash);
+    color: var(--success);
+}
+.onboarding-step.is-done .onboarding-badge .icon {
+    width: 0.95rem;
+    height: 0.95rem;
+}
+.onboarding-step-copy {
+    min-width: 0;
+}
+.onboarding-step-copy h3 {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text);
+    margin: 0;
+}
+.onboarding-step.is-locked .onboarding-step-copy h3 {
+    color: var(--text-muted);
+}
+.onboarding-step-copy p {
+    font-size: 0.81rem;
+    color: var(--text-muted);
+    margin: 0.18rem 0 0;
+    line-height: 1.45;
+}
+.onboarding-step-action {
+    flex-shrink: 0;
+}
+.onboarding-step-action .btn-sm {
+    margin: 0;
+    min-height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.35rem 0.85rem;
+}
+.onboarding-step-done {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--success);
+}
+.onboarding-step-req {
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+/* ---------- Add Feed "Show in Reader" Checkbox ---------- */
+.add-feed-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: var(--text);
+    min-height: 44px;
+    padding: 0 0.25rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.add-feed-row input[type="checkbox"] {
+    width: 1.05rem;
+    height: 1.05rem;
+    min-height: 0;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    flex: 0 0 auto;
+    accent-color: var(--primary);
+}
+
+/* ---------- Feeds Next-Step Banner ---------- */
+.next-step-banner {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.85rem;
+}
+.next-step-banner-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem 1rem;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.next-step-banner-text {
+    margin: 0;
+    color: var(--text);
+    line-height: 1.45;
+}
+.next-step-banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+.next-step-banner-actions .btn-sm {
+    margin: 0;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.35rem 0.8rem;
+    font-weight: 600;
+}
+.next-step-banner-actions a.btn-primary {
+    color: var(--primary-contrast);
+}
+.banner-dismiss {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 1.25rem;
+    line-height: 1;
+    padding: 0.15rem 0.35rem;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    flex-shrink: 0;
+    min-width: 32px;
+    min-height: 32px;
+}
+.banner-dismiss:hover {
+    color: var(--text);
+    background: var(--surface-light);
+}
+
+/* ---------- Reader Actionable Empty State ---------- */
+.reader-empty-state {
+    padding: 2rem 1.35rem;
+}
+.reader-empty-title {
+    font-size: 1rem;
+    font-weight: 650;
+    color: var(--text);
+    margin: 0 0 0.4rem;
+}
+.reader-empty-body {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+    max-width: 34rem;
+    margin: 0 auto 1rem;
+    line-height: 1.5;
+}
+.reader-empty-state .btn-primary {
+    color: var(--primary-contrast);
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.45rem 1rem;
+}
+
+@media (max-width: 640px) {
+    .onboarding-card {
+        padding: 1.1rem 1rem 0.9rem;
+    }
+    .onboarding-step {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.65rem;
+    }
+    .onboarding-step-action {
+        padding-left: 2.75rem;
+    }
+    .onboarding-step-action .btn-sm {
+        min-height: 44px;
+    }
+}

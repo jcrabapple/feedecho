@@ -25,30 +25,58 @@ function showStatus(btn, text, kind) {
 
 // Busy-state wrapper: disables the clicked button and swaps its label for the
 // duration of the async action so double-clicks cannot fire duplicate POSTs.
-// fn receives no arguments; wrap it (e.g. `onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', 3, btn))"`).
+// Passes `btn` to `fn` (e.g. `onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', 3, btn))"`).
 async function withBusy(btn, fn) {
     if (btn.disabled) return;
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Working...';
     try {
-        await fn();
+        await fn(btn);
     } finally {
         btn.disabled = false;
         btn.textContent = originalText;
     }
 }
 
+// Safely parse a JSON response from an action endpoint without throwing on
+// non-JSON bodies (e.g. HTML 500/502/403 proxy error pages) or empty bodies.
+async function parseActionResponse(resp) {
+    const contentType = (resp.headers && typeof resp.headers.get === 'function'
+        ? resp.headers.get('content-type')
+        : '') || '';
+    if (!/\bjson\b/i.test(contentType)) {
+        return null;
+    }
+    try {
+        const data = await resp.json();
+        return data && typeof data === 'object' ? data : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function getActionErrorMessage(resp, data, fallback) {
+    if (data) {
+        const raw = data.detail || data.error || data.message;
+        if (typeof raw === 'string' && raw.trim()) return raw;
+    }
+    if (!resp.ok) {
+        return `HTTP ${resp.status}${resp.statusText ? ' ' + resp.statusText : ''}`;
+    }
+    return fallback || 'Unexpected server response';
+}
+
 async function testDestinationAccount(kind, accountId, btn) {
     const path = kind === 'mastodon' ? 'accounts' : `${kind}-accounts`;
     try {
         const resp = await fetch(`/api/${path}/${accountId}/test`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, 'Test failed: ' + (data.detail || resp.statusText), 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, 'Test failed: ' + getActionErrorMessage(resp, data, 'Unexpected server response'), 'error');
             return;
         }
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     }
@@ -57,12 +85,16 @@ async function testDestinationAccount(kind, accountId, btn) {
 async function testFeed(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/test`, { method: 'POST' });
-        const data = await resp.json();
-        if (data.success) {
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, 'Feed test failed: ' + getActionErrorMessage(resp, data, 'Unexpected server response'), 'error');
+            return;
+        }
+        if (data.success && data.preview) {
             const p = data.preview;
-            showStatus(btn, `Feed: ${p.title} · Type: ${p.type} · Items: ${p.item_count} · Latest: ${p.items[0]?.title || 'none'}`, 'success');
+            showStatus(btn, `Feed: ${p.title} · Type: ${p.type} · Items: ${p.item_count} · Latest: ${p.items?.[0]?.title || 'none'}`, 'success');
         } else {
-            showStatus(btn, 'Feed test failed: ' + data.error, 'error');
+            showStatus(btn, 'Feed test failed: ' + getActionErrorMessage(resp, data, 'Unexpected server response'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -72,8 +104,12 @@ async function testFeed(feedId, btn) {
 async function fetchNow(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/fetch`, { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     }
@@ -86,14 +122,18 @@ async function generatePokeUrl(feedId, btn) {
         const body = new URLSearchParams();
         if (isRegen) body.set('regenerate', '1');
         const resp = await fetch(`/api/feeds/${feedId}/poke-token`, { method: 'POST', body });
-        const data = await resp.json();
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
+            return;
+        }
         if (data.success) {
             input.value = data.poke_url;
             input.select();
             if (btn) btn.textContent = 'Regenerate';
             showStatus(btn, 'Poke URL generated', 'success');
         } else {
-            showStatus(btn, data.detail || 'Failed to generate poke URL', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -121,11 +161,15 @@ function reloadPreservingScroll() {
 async function pauseFeed(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/pause`, { method: 'POST' });
-        const data = await resp.json();
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle pause'), 'error');
+            return;
+        }
         if (data.success) {
             reloadPreservingScroll();
         } else {
-            showStatus(btn, data.detail || 'Failed to toggle pause', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle pause'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -248,8 +292,12 @@ function removeFeedMuteChip(feedId, kwToRemove, btnEl) {
 async function retryPost(postedId, btn) {
     try {
         const resp = await fetch(`/api/history/${postedId}/retry`, { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || data.detail || 'Done', data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Retry failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || data.detail || (data.success ? 'Done' : getActionErrorMessage(resp, data, 'Retry failed')), data.success ? 'success' : 'error');
         if (data.success) reloadPreservingScroll();
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -262,8 +310,42 @@ async function testAltText(btn) {
     btn.textContent = 'Testing...';
     try {
         const resp = await fetch('/api/settings/alt-text/test', { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
+    } catch (e) {
+        showStatus(btn, 'Request failed: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+    }
+}
+
+async function testSmtp(form, event) {
+    if (event) event.preventDefault();
+    const btn = form ? form.querySelector('button[type="submit"]') : null;
+    if (!btn || btn.disabled) return;
+    const emailInput = form.querySelector('input[name="test_email"]');
+    const body = new URLSearchParams();
+    body.set('test_email', emailInput ? emailInput.value.trim() : '');
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    try {
+        const resp = await fetch('/api/settings/smtp/test', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            body,
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {
@@ -276,8 +358,12 @@ async function giveUpPost(postedId, btn) {
     if (!confirm('Give up on this item? The feed will move past it and it will not be delivered.')) return;
     try {
         const resp = await fetch(`/api/history/${postedId}/give-up`, { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || data.detail || 'Done', data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to give up on item'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || data.detail || (data.success ? 'Done' : getActionErrorMessage(resp, data, 'Failed to give up on item')), data.success ? 'success' : 'error');
         if (data.success) reloadPreservingScroll();
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -295,11 +381,15 @@ async function enableEcho(echoId, btn) {
 async function toggleEcho(echoId, btn) {
     try {
         const resp = await fetch(`/api/echoes/${echoId}/toggle`, { method: 'POST' });
-        const data = await resp.json();
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle echo'), 'error');
+            return;
+        }
         if (data.success) {
             reloadPreservingScroll();
         } else {
-            showStatus(btn, data.detail || data.error || 'Failed to toggle echo', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle echo'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -380,6 +470,8 @@ function editEcho(echoId) {
     const varsInner = varsScript
         ? varsScript.innerHTML.trim()
         : (pageVars ? pageVars.innerHTML : '<summary>Available template variables</summary>');
+    const varChipsScript = document.getElementById('template-var-chips-html');
+    const varChipsHtml = varChipsScript ? varChipsScript.innerHTML.trim() : '';
 
     row.innerHTML = `<td colspan="5">
         <form method="post" action="/api/echoes/${echoId}/edit" class="echo-edit-form" aria-label="Edit echo">
@@ -531,6 +623,7 @@ function editEcho(echoId) {
                             <label for="edit-template-${echoId}">Template</label>
                             <button type="button" class="btn-sm template-preview-btn" onclick="previewTemplate(this)">Preview</button>
                         </div>
+                        ${varChipsHtml}
                         <textarea id="edit-template-${echoId}" name="template" rows="3" aria-describedby="edit-template-hint-${echoId}">${escapeHTML(template)}</textarea>
                         <span class="hint" id="edit-template-hint-${echoId}">Jinja2 template. Use Preview to render against latest items.</span>
                     </div>
@@ -797,12 +890,56 @@ function applyTemplatePreset(btn) {
     }
 }
 
+const PREVIEW_DEST_LABELS = {
+    bluesky: 'Bluesky',
+    mastodon: 'Mastodon',
+    discord: 'Discord',
+    telegram: 'Telegram',
+    matrix: 'Matrix',
+    email: 'Email',
+    microblog: 'Micro.blog',
+    webhook: 'Webhook',
+    github: 'GitHub',
+    tumblr: 'Tumblr',
+};
+
+function insertTemplateVar(btn) {
+    const host = btn.closest('.form-field') || btn.closest('form');
+    const textarea = host ? host.querySelector('textarea[name="template"]') : null;
+    if (!textarea) return;
+
+    const token = btn.dataset.var || btn.textContent || '';
+    const value = textarea.value || '';
+    const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
+    const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+
+    textarea.value = value.slice(0, start) + token + value.slice(end);
+    const caret = start + token.length;
+    textarea.focus();
+    textarea.setSelectionRange(caret, caret);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function toggleMoreTemplateVars(btn) {
+    const picker = btn.closest('.template-var-picker');
+    const more = picker ? picker.querySelector('.template-var-more') : null;
+    if (!more) return;
+
+    const willOpen = more.hidden;
+    more.hidden = !willOpen;
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    btn.textContent = willOpen ? 'Fewer variables' : 'More variables';
+}
+
 async function previewTemplate(btn) {
     const form = btn.closest('form');
     if (!form) return;
 
     const templateField = form.querySelector('textarea[name="template"]');
     const feedSelect = form.querySelector('select[name="feed_id"]');
+    const destSelect = form.querySelector('select[name="destination_type"]');
+    const filterKeywordsInput = form.querySelector('input[name="filter_keywords"]');
+    const filterModeSelect = form.querySelector('select[name="filter_mode"]');
     if (!templateField) return;
     if (!feedSelect) {
         showStatus(btn, 'Preview needs a feed selector on this form.', 'error');
@@ -829,6 +966,15 @@ async function previewTemplate(btn) {
     const body = new FormData();
     body.append('template', templateField.value);
     body.append('feed_id', feedSelect.value);
+    if (destSelect && destSelect.value) {
+        body.append('destination_type', destSelect.value);
+    }
+    if (filterKeywordsInput && filterKeywordsInput.value.trim()) {
+        body.append('filter_keywords', filterKeywordsInput.value);
+    }
+    if (filterModeSelect && filterModeSelect.value) {
+        body.append('filter_mode', filterModeSelect.value);
+    }
 
     try {
         const resp = await fetch('/api/preview', { method: 'POST', body });
@@ -841,9 +987,59 @@ async function previewTemplate(btn) {
             box.innerHTML = '<p class="hint">This feed has no items to preview.</p>';
             return;
         }
-        box.innerHTML = data.items.map((it) =>
-            `<div class="preview-item"><p class="preview-title">${escapeHTML(it.title)}</p><pre>${escapeHTML(it.rendered)}</pre></div>`
-        ).join('');
+
+        const destKey = data.destination_type || (destSelect ? destSelect.value : '') || '';
+        const destLabel = PREVIEW_DEST_LABELS[destKey] || (destKey ? destKey.charAt(0).toUpperCase() + destKey.slice(1) : 'Destination');
+        const limitLabel = data.limit != null
+            ? `<span class="preview-limit-meta">${escapeHTML(destLabel)} limit: ${escapeHTML(String(data.limit))} ${escapeHTML(data.unit || 'chars')}</span>`
+            : '';
+        const headerHtml = `<div class="preview-header"><span class="preview-header-title">Live Preview (Recent Feed Items)</span>${limitLabel}</div>`;
+
+        const warnIcon = '<svg aria-hidden="true" class="preview-warn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+
+        const cardsHtml = data.items.map((it) => {
+            const isFiltered = Boolean(it.filtered);
+            const isOver = Boolean(it.over_limit);
+            const unit = it.unit || 'chars';
+            const length = typeof it.length === 'number' ? it.length : (it.rendered || '').length;
+            const hasLimit = it.limit !== null && it.limit !== undefined;
+            const classes = ['preview-item'];
+            if (isFiltered) {
+                classes.push('preview-item--filtered');
+            } else if (isOver) {
+                classes.push('preview-item--over');
+            }
+
+            const filterBadge = isFiltered
+                ? `<span class="badge badge-muted preview-filter-badge">Skipped: ${escapeHTML(it.filter_reason || 'filtered')}</span>`
+                : '<span class="badge badge-success preview-filter-badge">Would post</span>';
+
+            const counterText = hasLimit
+                ? `${length} / ${escapeHTML(String(it.limit))} ${escapeHTML(unit)}${isOver ? ' &middot; Truncated' : ''}`
+                : `${length} ${escapeHTML(unit)}`;
+            const counterHtml = `<span class="preview-counter${isOver && !isFiltered ? ' preview-counter--over' : ''}">${counterText}</span>`;
+
+            let noticeHtml = '';
+            let bodyText = it.rendered || '';
+            if (isOver && it.truncated_preview !== null && it.truncated_preview !== undefined) {
+                const detailMsg = destKey === 'bluesky'
+                    ? `Exceeds ${it.limit} ${unit}. Bluesky will truncate this post and preserve any trailing link.`
+                    : `Exceeds ${it.limit} ${unit}. ${destLabel} will truncate this post before sending.`;
+                noticeHtml = `<div class="preview-truncation-notice">${warnIcon}<span>${escapeHTML(detailMsg)}</span></div>`;
+                bodyText = it.truncated_preview;
+            }
+
+            return `<article class="${classes.join(' ')}">`
+                + `<div class="preview-item-head">`
+                + `<div class="preview-item-meta"><span class="preview-title">${escapeHTML(it.title || '(untitled)')}</span>${filterBadge}</div>`
+                + counterHtml
+                + `</div>`
+                + noticeHtml
+                + `<pre class="preview-body">${escapeHTML(bodyText)}</pre>`
+                + `</article>`;
+        }).join('');
+
+        box.innerHTML = headerHtml + `<div class="preview-cards">${cardsHtml}</div>`;
     } catch (e) {
         box.innerHTML = `<p class="preview-error">${escapeHTML('Request failed: ' + e.message)}</p>`;
     }
@@ -1016,7 +1212,6 @@ function readerApplyStar(btn, starred) {
     const svg = btn.querySelector('.action-btn__star svg');
     if (svg) svg.setAttribute('fill', starred ? 'currentColor' : 'none');
     btn.setAttribute('aria-pressed', starred ? 'true' : 'false');
-    btn.setAttribute('aria-label', starred ? 'Unstar' : 'Star');
 }
 
 function readerAdjustUnread(feedId, delta) {
@@ -1730,9 +1925,9 @@ async function readerSubmitCompose(form, isEnqueue = false) {
 async function queuePostNow(postId, btn) {
     try {
         const resp = await fetch(`/api/queue/${postId}/post-now`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, data.detail || 'Dispatch failed', 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Dispatch failed'), 'error');
             return;
         }
         if (data.success) {
@@ -1740,7 +1935,7 @@ async function queuePostNow(postId, btn) {
             if (row) row.remove();
             readerToast('Post dispatched successfully' + (data.post_url ? ' — view in History' : ''));
         } else {
-            showStatus(btn, 'Post failed', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Post failed'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -2003,6 +2198,9 @@ function readerShowShortcuts() {
 
 document.addEventListener('keydown', (e) => {
     if (!document.querySelector('.reader-entry')) return;
+    if (document.querySelector('dialog[open]')) return;
+    const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
+    if (readerDrawerIsMobile() && aside && aside.classList.contains('open')) return;
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -2059,6 +2257,7 @@ function readerUndoToast(ids) {
     btn.onclick = () => readerUndo(ids);
     toast.appendChild(btn);
     document.body.appendChild(toast);
+    readerSyncDrawerViewport();
     setTimeout(() => { toast.remove(); sessionStorage.removeItem('feedecho-reader-undo'); }, 5000);
 }
 
@@ -2084,6 +2283,7 @@ function readerMuteUndoToast(phrase, feedIds) {
     };
     toast.appendChild(btn);
     document.body.appendChild(toast);
+    readerSyncDrawerViewport();
     setTimeout(() => { toast.remove(); }, 6000);
 }
 
@@ -2263,16 +2463,58 @@ document.addEventListener('toggle', (e) => {
     }
 }, true);
 
+const READER_FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function readerDrawerIsMobile() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
+}
+
+function readerSetDrawerChromeInert(isInert) {
+    document.querySelectorAll('.reader-main, .skip-link, .navbar, .site-footer, #reader-new-pill, .reader-undo-toast, .flash').forEach((el) => {
+        el.inert = isInert;
+    });
+}
+
+function readerVisibleFocusables(container) {
+    return Array.from(container.querySelectorAll(READER_FOCUSABLE_SELECTOR)).filter((el) => {
+        if (el.disabled || el.hidden || el.closest('[hidden], [inert]')) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        return el.getClientRects().length > 0;
+    });
+}
+
 function readerSyncDrawerViewport() {
-    const readerMain = document.querySelector('.reader-main');
-    if (!readerMain) return;
-    const isMobile = window.matchMedia('(max-width: 720px)').matches;
-    if (!isMobile) {
-        readerMain.inert = false;
-        return;
-    }
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
-    readerMain.inert = Boolean(aside && aside.classList.contains('open'));
+    if (!aside) return;
+    const isMobile = readerDrawerIsMobile();
+    let isOpen = aside.classList.contains('open');
+    if (!isMobile && isOpen) {
+        aside.classList.remove('open');
+        isOpen = false;
+        const backdrop = document.getElementById('reader-drawer-backdrop');
+        if (backdrop) backdrop.hidden = true;
+        const toggleBtn = document.querySelector('.reader-feeds-toggle');
+        if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+    }
+    const modalOpen = isMobile && isOpen;
+
+    aside.inert = isMobile ? !isOpen : false;
+    if (modalOpen) {
+        aside.setAttribute('role', 'dialog');
+        aside.setAttribute('aria-modal', 'true');
+    } else {
+        aside.removeAttribute('role');
+        aside.removeAttribute('aria-modal');
+    }
+    readerSetDrawerChromeInert(modalOpen);
 }
 
 function readerToggleFeeds(forceState) {
@@ -2288,11 +2530,7 @@ function readerToggleFeeds(forceState) {
     const toggleBtn = document.querySelector('.reader-feeds-toggle');
     if (toggleBtn) toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-    const readerMain = document.querySelector('.reader-main');
-    const isMobile = window.matchMedia('(max-width: 720px)').matches;
-    if (readerMain) {
-        readerMain.inert = Boolean(isOpen && isMobile);
-    }
+    readerSyncDrawerViewport();
 
     if (isOpen) {
         aside.querySelector('.reader-feeds-close')?.focus();
@@ -2302,12 +2540,33 @@ function readerToggleFeeds(forceState) {
 }
 
 document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' && e.key !== 'Tab') return;
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
     if (!aside || !aside.classList.contains('open')) return;
     if (document.querySelector('dialog[open]')) return;
-    e.preventDefault();
-    readerToggleFeeds(false);
+
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        readerToggleFeeds(false);
+        return;
+    }
+
+    if (!readerDrawerIsMobile()) return;
+    const focusables = readerVisibleFocusables(aside);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+
+    if (e.shiftKey) {
+        if (active === first || !aside.contains(active)) {
+            e.preventDefault();
+            last.focus();
+        }
+    } else if (active === last || !aside.contains(active)) {
+        e.preventDefault();
+        first.focus();
+    }
 });
 
 window.addEventListener('resize', readerSyncDrawerViewport, { passive: true });
@@ -2349,6 +2608,7 @@ function readerShowNewPill(n) {
         document.body.appendChild(pill);
     }
     pill.textContent = `${n} new — Load`;
+    readerSyncDrawerViewport();
 }
 
 // ── Reader keyset load-more ──────────────────────────────────────────────────
@@ -2411,6 +2671,7 @@ async function readerLoadMore(btn) {
     readerApplyDensity();
     readerApplyAutoRead();
     readerApplyFolderCollapses();
+    readerSyncDrawerViewport();
     readerStartPolling();
     const raw = sessionStorage.getItem('feedecho-reader-undo');
     if (raw) {

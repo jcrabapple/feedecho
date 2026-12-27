@@ -32,6 +32,17 @@
     <a href="/echoes" class="alert-action-link">Create an echo &rarr;</a>
     {% endif %}
 </div>
+<script>
+(function () {
+    if (!window.history || !history.replaceState) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('status') || url.searchParams.has('feed_id')) {
+        url.searchParams.delete('status');
+        url.searchParams.delete('feed_id');
+        history.replaceState(null, '', url.pathname + (url.search || ''));
+    }
+})();
+</script>
 {% endif %}
 
 <details class="page-drawer" id="add-feed-drawer"{% if not feeds or add_url %} open{% endif %}>

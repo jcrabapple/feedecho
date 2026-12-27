@@ -1,6 +1,5 @@
 """Tests for the SQL dialect layer (sqlite3 / psycopg3)."""
 
-import inspect
 import re
 import sys
 
@@ -129,12 +128,13 @@ class TestMultiModeStartup:
 
 
 class TestSchemaParity:
-    def _tables_and_columns(self, fn):
-        src = inspect.getsource(fn)
+    def _tables_and_columns(self, ddl_statements):
         tables = {}
-        for m in re.finditer(
-            r"CREATE TABLE IF NOT EXISTS (\w+)\s*\((.*?)\)\s*\"\"\"", src, re.S
-        ):
+        for stmt in ddl_statements:
+            m = re.search(
+                r"CREATE TABLE IF NOT EXISTS (\w+)\s*\((.*)\)", stmt, re.S
+            )
+            assert m, f"Unparseable table DDL: {stmt}"
             name, body = m.group(1), m.group(2)
             cols = set()
             for line in body.splitlines():
@@ -147,13 +147,163 @@ class TestSchemaParity:
             tables[name] = cols
         return tables
 
+    def _index_names(self, ddl_statements):
+        names = set()
+        for stmt in ddl_statements:
+            m = re.search(r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)", stmt)
+            assert m, f"Unparseable index DDL: {stmt}"
+            names.add(m.group(1))
+        return names
+
+    def _all_rendered_tables(self, dialect_name):
+        return (
+            database._render_application_table_ddl(dialect_name)
+            + database._render_shared_table_ddl(dialect_name)
+        )
+
     def test_pg_schema_covers_same_tables_as_sqlite(self):
-        sqlite_tables = self._tables_and_columns(database.init_db_sqlite)
-        pg_tables = self._tables_and_columns(database.init_db_postgres)
+        sqlite_tables = self._tables_and_columns(
+            self._all_rendered_tables("sqlite")
+        )
+        pg_tables = self._tables_and_columns(
+            self._all_rendered_tables("postgres")
+        )
+        assert len(sqlite_tables) == 28
         assert set(pg_tables) == set(sqlite_tables)
 
     def test_pg_schema_columns_match_sqlite_per_table(self):
-        sqlite_tables = self._tables_and_columns(database.init_db_sqlite)
-        pg_tables = self._tables_and_columns(database.init_db_postgres)
+        sqlite_tables = self._tables_and_columns(
+            self._all_rendered_tables("sqlite")
+        )
+        pg_tables = self._tables_and_columns(
+            self._all_rendered_tables("postgres")
+        )
         for table in sqlite_tables:
             assert pg_tables[table] == sqlite_tables[table], table
+
+    def test_rendered_indexes_match_across_dialects(self):
+        all_indexes = database._APPLICATION_INDEX_DDL + database._SHARED_INDEX_DDL
+        sqlite_indexes = self._index_names(
+            [database._render_sql(stmt, "sqlite") for stmt in all_indexes]
+        )
+        pg_indexes = self._index_names(
+            [database._render_sql(stmt, "postgres") for stmt in all_indexes]
+        )
+        assert len(sqlite_indexes) == 25
+        assert pg_indexes == sqlite_indexes
+
+    def test_dialect_tokens_rendered_and_literals_preserved(self):
+        sqlite_ddl = "\n".join(self._all_rendered_tables("sqlite"))
+        pg_ddl = "\n".join(self._all_rendered_tables("postgres"))
+
+        for token in ("{pk}", "{fk_int}", "{one_day_ago}"):
+            assert token not in sqlite_ddl
+            assert token not in pg_ddl
+
+        assert "INTEGER PRIMARY KEY AUTOINCREMENT" in sqlite_ddl
+        assert "BIGSERIAL PRIMARY KEY" not in sqlite_ddl
+        assert "BIGSERIAL PRIMARY KEY" in pg_ddl
+        assert "INTEGER PRIMARY KEY AUTOINCREMENT" not in pg_ddl
+
+        # Literal braces in SQL defaults must not be mangled by token substitution.
+        assert "DEFAULT '{{ title }} {{ link }}'" in sqlite_ddl
+        assert "DEFAULT '{{ title }} {{ link }}'" in pg_ddl
+        assert "DEFAULT '{}'" in sqlite_ddl
+        assert "DEFAULT '{}'" in pg_ddl
+
+        # Column migrations remain dialect-aware (e.g. feeds.folder_id).
+        sqlite_cols = dict(
+            ((t, c), d)
+            for t, c, d in database._render_application_column_migrations("sqlite")
+        )
+        pg_cols = dict(
+            ((t, c), d)
+            for t, c, d in database._render_application_column_migrations("postgres")
+        )
+        assert sqlite_cols[("feeds", "folder_id")] == "INTEGER"
+        assert pg_cols[("feeds", "folder_id")] == "BIGINT"
+
+        # OAuth state cleanup uses dialect-specific interval syntax.
+        assert "datetime('now', '-1 day')" in database._render_oauth_states_cleanup_sql("sqlite")
+        assert "NOW() - INTERVAL '1 day'" in database._render_oauth_states_cleanup_sql("postgres")
+
+    def test_sqlite_init_and_legacy_migrations_are_idempotent(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(settings, "MULTI", False)
+        db_path = tmp_path / "legacy.db"
+        monkeypatch.setattr(database, "DB_PATH", db_path)
+
+        # Seed a legacy SQLite database missing accounts.username, using the old
+        # echoes(account_id) schema, single-column UNIQUE email_accounts/bluesky_accounts,
+        # and single-key settings.
+        with database.get_db() as db:
+            db.execute("""
+                CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    instance TEXT NOT NULL,
+                    access_token TEXT NOT NULL
+                )
+            """)
+            db.execute(
+                "INSERT INTO accounts (name, instance, access_token)"
+                " VALUES ('Alice (@alice)', 'https://mastodon.social', 'tok')"
+            )
+            db.execute("""
+                CREATE TABLE echoes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    feed_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE email_accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            db.execute(
+                "INSERT INTO email_accounts (name, email) VALUES ('Me', 'me@example.com')"
+            )
+            db.execute("""
+                CREATE TABLE bluesky_accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    handle TEXT NOT NULL UNIQUE,
+                    app_password TEXT NOT NULL,
+                    did TEXT DEFAULT '',
+                    pds TEXT DEFAULT '',
+                    access_jwt TEXT DEFAULT '',
+                    refresh_jwt TEXT DEFAULT '',
+                    session_expires_at TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            db.execute(
+                "INSERT INTO bluesky_accounts (name, handle, app_password)"
+                " VALUES ('Bsky', 'me.bsky.social', 'pw')"
+            )
+            db.execute("""
+                CREATE TABLE settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )
+            """)
+            db.execute("INSERT INTO settings (key, value) VALUES ('k', 'v')")
+
+        database.init_db_sqlite()
+        database.init_db_sqlite()  # idempotent second run
+
+        with database.get_db() as db:
+            assert db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+            assert db.execute("SELECT email FROM users WHERE id = 1").fetchone()["email"] == "local"
+            assert db.execute("SELECT username FROM accounts").fetchone()["username"] == "@alice"
+            assert "destination_type" in database._column_names(db, "echoes")
+            assert database._has_unique_on(db, "email_accounts", {"user_id", "email"})
+            assert database._has_unique_on(db, "bluesky_accounts", {"user_id", "handle"})
+            assert db.execute(
+                "SELECT value FROM settings WHERE user_id = 1 AND key = 'k'"
+            ).fetchone()["value"] == "v"

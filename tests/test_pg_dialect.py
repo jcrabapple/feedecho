@@ -1213,3 +1213,40 @@ class TestEchoBoosterConditionalFlip:
             assert cur.rowcount == 0
             row = db.execute("SELECT booster_enabled FROM echoes WHERE id = 1").fetchone()
         assert row["booster_enabled"] == 0
+
+
+@requires_pg
+class TestPostgresConnectionPool:
+    def test_pool_reuses_connections_preserves_utc_and_closes_cleanly(self, pg_env):
+        database.close_db_pool()
+        database.init_db_pool()
+        try:
+            pids = set()
+            for _ in range(10):
+                with database.get_db() as db:
+                    row = db.execute(
+                        "SELECT pg_backend_pid() AS pid, current_setting('TimeZone') AS tz"
+                    ).fetchone()
+                    pids.add(row["pid"])
+                    assert row["tz"] == "UTC"
+
+            # Sequential calls must reuse connections from the pool rather than
+            # opening 10 fresh backends.
+            assert len(pids) <= settings.DB_POOL_MAX
+
+            # Trigger a rollback and confirm the pooled connection still has UTC.
+            with pytest.raises(RuntimeError, match="force rollback"):
+                with database.get_db() as db:
+                    db.execute("SELECT 1")
+                    raise RuntimeError("force rollback")
+
+            with database.get_db() as db:
+                tz = db.execute("SELECT current_setting('TimeZone') AS tz").fetchone()["tz"]
+            assert tz == "UTC"
+        finally:
+            database.close_db_pool()
+
+        # Lazy re-initialization after close_db_pool() works transparently.
+        with database.get_db() as db:
+            assert db.execute("SELECT 1 AS n").fetchone()["n"] == 1
+        database.close_db_pool()

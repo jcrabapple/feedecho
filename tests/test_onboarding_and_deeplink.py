@@ -92,6 +92,14 @@ class TestDashboardSetupChecklist:
         html = single_client.get("/").text
         assert 'id="get-started-heading"' not in html
         assert "Active Echoes" in html
+
+    def test_disabled_echo_hides_checklist_for_returning_user(self, single_client):
+        fid = _add_feed_db()
+        aid = _add_mastodon_db()
+        _add_echo_db(fid, aid, enabled=0)
+        html = single_client.get("/").text
+        assert 'id="get-started-heading"' not in html
+        assert "Active Echoes" in html
         assert "My Blog" in html
 
 
@@ -241,6 +249,8 @@ class TestEchoesNewDeepLink:
     def test_login_rejects_open_redirect_in_next(self):
         assert auth.safe_next_url("//evil.com/phish") == "/"
         assert auth.safe_next_url("/\\evil.com") == "/"
+        assert auth.safe_next_url("/\t\\evil.com") == "/"
+        assert auth.safe_next_url("/\x01//evil.com") == "/"
         assert auth.safe_next_url("https://evil.com") == "/"
         assert auth.safe_next_url("/echoes/new?feed=https://example.com/rss") == "/echoes/new?feed=https://example.com/rss"
 
@@ -330,3 +340,19 @@ class TestStarterTemplatePresets:
             rendered = render_template(tpl, sample_item, feed_name="My Blog")
             assert rendered.strip()
             assert "https://example.com/hello" in rendered
+
+
+class TestReaderActionableEmptyState:
+    def test_reader_empty_state_zero_feeds(self, single_client):
+        html = single_client.get("/reader").text
+        assert "No feeds enabled for reading yet" in html
+        assert "Add an RSS, Atom, or JSON feed and turn on Reading" in html
+        assert 'href="/feeds" class="btn-sm btn-primary">Add a feed</a>' in html
+
+    def test_reader_empty_state_feeds_without_reading_enabled(self, single_client):
+        _add_feed_db()
+        html = single_client.get("/reader").text
+        assert "No feeds enabled for reading yet" in html
+        assert "You have 1 feed, but reading is turned off." in html
+        assert "Click Read on a feed to browse its articles here." in html
+        assert 'href="/feeds" class="btn-sm btn-primary">Enable reading on Feeds</a>' in html

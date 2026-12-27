@@ -529,12 +529,17 @@ def safe_next_url(next_url: str) -> str:
     """Return a safe local redirect path, or '/' if empty or unsafe."""
     if not next_url or not isinstance(next_url, str):
         return "/"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in next_url):
+        return "/"
     if not next_url.startswith("/") or next_url.startswith(("//", "/\\")):
         return "/"
-    if any(ch in next_url for ch in ("\r", "\n", "\x00")):
+    try:
+        parts = urlsplit(next_url)
+    except ValueError:
         return "/"
-    parts = urlsplit(next_url)
     if parts.scheme or parts.netloc:
+        return "/"
+    if not parts.path.startswith("/") or parts.path.startswith("//") or "\\" in parts.path:
         return "/"
     return next_url
 

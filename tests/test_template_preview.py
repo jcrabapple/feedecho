@@ -564,3 +564,39 @@ class TestStartupRevalidation:
         assert not any(
             "no longer parses" in record.message for record in caplog.records
         )
+
+
+class TestBlueskyRichPreview:
+    def test_bluesky_preview_renders_content_html_as_plain_text(self, client, monkeypatch):
+        import app as app_module
+
+        feed_id = _seed_feed()
+        feed_data = {
+            "title": "Feed",
+            "type": "rss",
+            "items": [
+                {
+                    "id": "rich-1",
+                    "title": "Rich Post",
+                    "link": "https://example.com/rich",
+                    "summary": "Check docs",
+                    "content_html": '<p>Read <a href="https://example.com/docs">the docs</a> now.</p>',
+                    "tags": [],
+                }
+            ],
+        }
+        monkeypatch.setattr(app_module, "fetch_feed", lambda url: feed_data)
+
+        resp = client.post(
+            "/api/preview",
+            data={
+                "template": "{{ content_html }}",
+                "feed_id": str(feed_id),
+                "destination_type": "bluesky",
+            },
+        )
+        assert resp.status_code == 200
+        rendered = resp.json()["items"][0]["rendered"]
+        assert "<p>" not in rendered
+        assert "<a " not in rendered
+        assert "the docs" in rendered

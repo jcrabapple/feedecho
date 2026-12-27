@@ -988,7 +988,7 @@ async function previewTemplate(btn) {
                 : '<span class="badge badge-success preview-filter-badge">Would post</span>';
 
             const counterText = hasLimit
-                ? `${length} / ${it.limit} ${escapeHTML(unit)}${isOver ? ' &middot; Truncated' : ''}`
+                ? `${length} / ${escapeHTML(String(it.limit))} ${escapeHTML(unit)}${isOver ? ' &middot; Truncated' : ''}`
                 : `${length} ${escapeHTML(unit)}`;
             const counterHtml = `<span class="preview-counter${isOver && !isFiltered ? ' preview-counter--over' : ''}">${counterText}</span>`;
 

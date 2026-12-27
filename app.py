@@ -71,7 +71,12 @@ from bluesky import (
     truncate_graphemes as bluesky_truncate_graphemes,
 )
 import filters
-from template_engine import render_template, available_variables, validate_template
+from template_engine import (
+    available_variables,
+    render_template,
+    render_template_rich,
+    validate_template,
+)
 from microblog import (
     MicroblogAuthError,
     MicroblogError,
@@ -7734,7 +7739,12 @@ def preview_template(
     previews = []
     for item in items:
         try:
-            rendered = render_template(template, item, feed_name=feed["name"])
+            if dest == "bluesky":
+                rendered, _ = render_template_rich(
+                    template, dict(item), feed_name=feed["name"]
+                )
+            else:
+                rendered = render_template(template, item, feed_name=feed["name"])
         except Exception as e:
             return JSONResponse(
                 {"success": False, "error": f"Render error: {e}"}, status_code=400

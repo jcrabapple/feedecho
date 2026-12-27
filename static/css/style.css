@@ -2572,13 +2572,19 @@ details.account-section > summary:hover { background: var(--surface-light); }
         width: min(85vw, 320px); overflow-y: auto; padding: 1rem;
         background: var(--surface); border: none; border-radius: 0;
         box-shadow: var(--shadow-lg);
-        transform: translateX(-100%); transition: transform 0.2s ease;
+        visibility: hidden;
+        transform: translateX(-100%);
+        transition: transform 0.2s ease, visibility 0s linear 0.2s;
     }
     .reader-feeds > h2:first-of-type,
     .reader-saved-searches > h2 {
         padding-right: 2.75rem;
     }
-    .reader-feeds.open { transform: translateX(0); }
+    .reader-feeds.open {
+        transform: translateX(0);
+        visibility: visible;
+        transition: transform 0.2s ease, visibility 0s linear 0s;
+    }
 }
 
 .reader-toast {
@@ -2745,7 +2751,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .reader-save-search-btn { font-size: 0.84rem; padding: 0.4rem 0.75rem; white-space: nowrap; }
 .reader-new-pill {
     position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
-    z-index: 110; background: var(--surface); color: var(--primary);
+    z-index: 102; background: var(--surface); color: var(--primary);
     border: 1px solid var(--primary); border-radius: var(--radius-pill);
     padding: 0.4rem 0.95rem; font-size: 0.84rem; font-weight: 600;
     cursor: pointer; box-shadow: var(--shadow-lg);

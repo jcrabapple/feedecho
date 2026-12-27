@@ -79,7 +79,7 @@
     </form>
 
     <div class="card-divider">
-        <form method="post" action="/api/settings/smtp/test" class="inline-form" style="margin-bottom: 0; max-width: 38rem;">
+        <form method="post" action="/api/settings/smtp/test" class="inline-form" style="margin-bottom: 0; max-width: 38rem;" onsubmit="testSmtp(this, event); return false;">
             <label for="smtp-test-email" style="width: 100%; font-size: 0.78rem; font-weight: 600; color: var(--text-muted);">Test recipient (optional, defaults to From Email)</label>
             <input type="email" name="test_email" id="smtp-test-email" placeholder="email@example.com">
             <button type="submit" class="btn-sm">Send Test Email</button>

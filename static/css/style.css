@@ -1815,6 +1815,10 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
 .action-status-success { background: var(--success-wash); color: var(--success); border: 1px solid var(--success); }
 .action-status-error { background: var(--danger-wash); color: var(--danger); border: 1px solid var(--danger); }
 .action-status-info { background: var(--surface-light); color: var(--text); border: 1px solid var(--border); }
+.inline-form .action-status {
+    flex-basis: 100%;
+    margin-top: 0.25rem;
+}
 
 /* Error page */
 .error-page {
@@ -1828,14 +1832,60 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
     box-shadow: var(--shadow);
 }
 .error-page h1 { font-size: 3rem; margin-bottom: 0.5rem; }
-.error-page a {
+.error-page .error-message {
+    color: var(--text);
+    margin: 0 0 1.25rem;
+    overflow-wrap: anywhere;
+}
+.error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    margin-top: 1rem;
+}
+.error-page a,
+.error-page button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-height: 44px;
     min-width: 44px;
+    padding: 0.5rem 1rem;
     box-sizing: border-box;
-    margin-top: 0.75rem;
+    margin: 0;
+    border-radius: var(--radius-sm);
+    text-decoration: none;
+    font-size: 0.9rem;
+}
+.error-page .error-action-primary {
+    background: var(--primary);
+    color: var(--primary-contrast);
+    border: 1px solid var(--primary);
+    font-weight: 600;
+}
+.error-page .error-action-primary:hover {
+    background: var(--primary-hover, var(--primary));
+    color: var(--primary-contrast);
+}
+.error-page .error-action-link {
+    text-decoration: underline;
+}
+.error-request-id {
+    margin-top: 1.25rem;
+    margin-bottom: 0;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+.error-request-id code {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    padding: 0.1rem 0.35rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-light);
+    color: var(--text);
 }
 
 /* Flash messages & Alerts */

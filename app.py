@@ -21,6 +21,7 @@ import time
 import uuid
 import secrets
 import secrets as _secrets
+from http import HTTPStatus
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urlparse, urlencode
@@ -31,6 +32,7 @@ from fastapi import FastAPI, Request, Form, HTTPException, Query, UploadFile, Fi
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 import xml.etree.ElementTree as ElementTree
 from xml.sax.saxutils import quoteattr
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Match
 from fastapi.staticfiles import StaticFiles
@@ -310,6 +312,7 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         raw = request.headers.get("x-request-id", "")
         request_id = raw if self._VALID_ID.fullmatch(raw) else uuid.uuid4().hex
+        request.state.request_id = request_id
         token = logging_setup.set_request_id(request_id)
         start = time.perf_counter()
         try:
@@ -1009,6 +1012,98 @@ def _check_destination_cap(db, uid: int) -> None:
     plans.check_destination_allowance(total, _user_plan(db, uid))
 
 
+def _prefers_html(request: Request) -> bool:
+    """Return True when the client's Accept header prefers text/html over JSON.
+
+    Browser navigations and form submissions send ``Accept: text/html,...``
+    with ``text/html`` ahead of ``application/json``. API clients, ``fetch()``
+    calls (``Accept: */*``), and requests without ``text/html`` receive JSON.
+    """
+    accept = request.headers.get("accept", "")
+    if not accept:
+        return False
+
+    best_html: tuple[float, int] | None = None
+    best_json: tuple[float, int] | None = None
+
+    for idx, raw_item in enumerate(accept.split(",")):
+        parts = [p.strip() for p in raw_item.split(";") if p.strip()]
+        if not parts:
+            continue
+        media_type = parts[0].lower()
+        if media_type not in ("text/html", "application/json"):
+            continue
+        q = 1.0
+        for param in parts[1:]:
+            if "=" not in param:
+                continue
+            k, v = param.split("=", 1)
+            if k.strip().lower() == "q":
+                try:
+                    q = max(0.0, min(1.0, float(v.strip())))
+                except ValueError:
+                    q = 0.0
+                break
+        candidate = (q, -idx)
+        if media_type == "text/html":
+            if best_html is None or candidate > best_html:
+                best_html = candidate
+        else:
+            if best_json is None or candidate > best_json:
+                best_json = candidate
+
+    if best_html is None or best_html[0] <= 0.0:
+        return False
+    if best_json is None or best_json[0] <= 0.0:
+        return True
+    return best_html > best_json
+
+
+def _safe_back_url(request: Request) -> str | None:
+    """Return a validated same-origin relative path from Referer, or None.
+
+    Only returns relative paths (starting with a single '/') matching the
+    request's Host so error pages can offer a safe Go back link without
+    creating an open redirect.
+    """
+    referer = (request.headers.get("referer") or "").strip()
+    if not referer:
+        return None
+    try:
+        parsed = urlsplit(referer)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
+    if not req_host or parsed.netloc.lower() != req_host:
+        return None
+    path = parsed.path or "/"
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return None
+    back_url = f"{path}?{parsed.query}" if parsed.query else path
+    if any(ord(ch) < 0x20 for ch in back_url):
+        return None
+    if request.method == "GET":
+        current = request.url.path or "/"
+        if request.url.query:
+            current = f"{current}?{request.url.query}"
+        if back_url == current:
+            return None
+    return back_url
+
+
+def _request_id_for(request: Request) -> str | None:
+    """Return the active request ID attached by RequestIdMiddleware, if any."""
+    rid = getattr(request.state, "request_id", None)
+    if rid:
+        return str(rid)
+    ctx_rid = logging_setup.request_id_var.get("-")
+    return ctx_rid if ctx_rid and ctx_rid != "-" else None
+
+
 def render(name: str, request: Request, status_code: int = 200, **kwargs) -> HTMLResponse:
     template = jinja.get_template(name)
     authed = bool(getattr(request.state, "authed", False))
@@ -1016,9 +1111,13 @@ def render(name: str, request: Request, status_code: int = 200, **kwargs) -> HTM
         "MULTI": settings.MULTI,
         "authed": authed,
         "project_url": settings.PROJECT_URL,
+        "billing_enabled": bool(settings.MULTI and settings.BILLING_ENABLED),
     }
     if settings.MULTI:
         context.update(_trial_context(request))
+    if name in ("error.html", "404.html"):
+        context["back_url"] = _safe_back_url(request)
+        context["request_id"] = _request_id_for(request)
     # The running version, in the footer, so whoever is responsible for
     # updating this deployment can see whether it is behind (issue #8).
     # Self-hosted: anyone past the auth gate is the operator. Hosted: admins
@@ -7962,19 +8061,39 @@ def tumblr_oauth_callback(
 
 # ── Misc ─────────────────────────────────────────────────────────────────────
 
-@app.exception_handler(404)
-async def not_found_handler(request: Request, exc: HTTPException):
-    if request.headers.get("accept", "").startswith("application/json"):
-        return JSONResponse({"detail": "Not found"}, status_code=404)
-    return render("404.html", request, status_code=404)
-
-
-@app.exception_handler(403)
-async def forbidden_handler(request: Request, exc: HTTPException):
-    message = exc.detail if isinstance(exc.detail, str) else "Forbidden"
-    if request.headers.get("accept", "").startswith("application/json"):
-        return JSONResponse({"detail": message}, status_code=403)
-    return render("error.html", request, status_code=403, code=403, message=message)
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    status_code = exc.status_code
+    headers = exc.headers or None
+    if not _prefers_html(request):
+        if status_code in (204, 304):
+            return Response(status_code=status_code, headers=headers)
+        return JSONResponse(
+            {"detail": exc.detail},
+            status_code=status_code,
+            headers=headers,
+        )
+    if status_code == 404:
+        resp = render("404.html", request, status_code=404)
+    else:
+        if isinstance(exc.detail, str) and exc.detail:
+            message = exc.detail
+        else:
+            try:
+                message = HTTPStatus(status_code).phrase
+            except ValueError:
+                message = "Request failed"
+        resp = render(
+            "error.html",
+            request,
+            status_code=status_code,
+            code=status_code,
+            message=message,
+        )
+    if headers:
+        for k, v in headers.items():
+            resp.headers[k] = v
+    return resp
 
 
 @app.exception_handler(Exception)
@@ -7987,15 +8106,26 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     # category instead of Starlette's bare default. Registering a handler
     # for the bare Exception type does not change how HTTPException (400/
     # 402/403/404/409/502/etc.) is handled: Starlette resolves handlers by
-    # walking the raised exception's MRO, and HTTPException's own handler
-    # (built-in, or the 403/404 overrides above) is more specific and is
-    # matched first — this handler only ever receives exceptions that
-    # aren't an HTTPException of any kind. Error-handling audit finding 1.1
+    # walking the raised exception's MRO, and StarletteHTTPException's
+    # handler above is more specific and is matched first — this handler
+    # only ever receives exceptions that aren't an HTTPException of any
+    # kind. Error-handling audit finding 1.1
     # (docs/reviews/2026-09-08-error-handling-audit.md).
-    if request.headers.get("accept", "").startswith("application/json"):
-        return JSONResponse({"detail": "Internal server error"}, status_code=500)
-    return render("error.html", request, status_code=500,
-                  code=500, message="Something went wrong. Please try again.")
+    request_id = _request_id_for(request)
+    if not _prefers_html(request):
+        resp: Response = JSONResponse({"detail": "Internal server error"}, status_code=500)
+    else:
+        resp = render(
+            "error.html",
+            request,
+            status_code=500,
+            code=500,
+            message="Something went wrong. Please try again.",
+            request_id=request_id,
+        )
+    if request_id:
+        resp.headers["X-Request-ID"] = request_id
+    return resp
 
 
 @app.get("/favicon.svg", include_in_schema=False)

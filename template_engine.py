@@ -27,12 +27,13 @@ reach the filesystem, imports, or Python builtins.
 
 import re
 import unicodedata
+from contextvars import ContextVar
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
-from jinja2 import TemplateSyntaxError
+from jinja2 import TemplateSyntaxError, nodes
 from jinja2.exceptions import SecurityError
 from jinja2.sandbox import SandboxedEnvironment
 
@@ -42,22 +43,87 @@ from jinja2.sandbox import SandboxedEnvironment
 # string in ~0.2s, and `{% set a = 'A' * 100000 %}{{ a * 100000 }}` requests
 # 10 GB. The multiplication is evaluated before any output cap could catch it,
 # so it must be bounded at the operator.
-_MAX_REPEAT = 100_000    # max chars/items a single `*` may produce
-_MAX_OUTPUT = 1_000_000  # max rendered output chars (backstop)
+_MAX_REPEAT = 100_000        # max chars/items a single `*` may produce
+_MAX_INT_BITS = 1_024        # max combined bit length for integer `*`
+_MAX_RANGE = 100             # max items a single range() call may produce
+_MAX_RANGE_ITERATIONS = 500  # max cumulative range() items per render
+_MAX_LOOP_DEPTH = 2          # max nested {% for %} depth
+_MAX_OUTPUT = 1_000_000      # max rendered output chars (backstop)
+
+# Per-render counter for cumulative range() items so concurrent requests never
+# share mutable state on the global `env` instance.
+_render_range_budget: ContextVar[list[int] | None] = ContextVar(
+    "_render_range_budget", default=None
+)
+
+
+def _capped_range(*args):
+    """Tightly bounded replacement for Jinja2's global ``range()``.
+
+    Post templates iterate over feed tags and categories rather than large
+    numeric ranges, so cap both single-call size and cumulative per-render
+    iterations.
+    """
+    r = range(*args)
+    try:
+        length = len(r)
+    except OverflowError as exc:
+        raise SecurityError(
+            f"Template range() requested too many items (cap: {_MAX_RANGE})"
+        ) from exc
+    if length > _MAX_RANGE:
+        raise SecurityError(
+            f"Template range() requested {length} items, over the "
+            f"{_MAX_RANGE}-item cap"
+        )
+    counter = _render_range_budget.get()
+    if counter is not None:
+        counter[0] += length
+        if counter[0] > _MAX_RANGE_ITERATIONS:
+            raise SecurityError(
+                f"Template range() exceeded the {_MAX_RANGE_ITERATIONS}-iteration "
+                "per-render budget"
+            )
+    return r
+
+
+def _validate_ast(node: nodes.Node, loop_depth: int = 0) -> None:
+    """Reject disallowed AST constructs (exponentiation, deep loop nesting)."""
+    if isinstance(node, nodes.Pow):
+        raise SecurityError(
+            "Template uses `**` exponentiation, which is not allowed"
+        )
+    if isinstance(node, nodes.For):
+        loop_depth += 1
+        if loop_depth > _MAX_LOOP_DEPTH:
+            raise SecurityError(
+                f"Template exceeds maximum loop nesting depth of {_MAX_LOOP_DEPTH}"
+            )
+    for child in node.iter_child_nodes():
+        _validate_ast(child, loop_depth)
 
 
 class CappedSandbox(SandboxedEnvironment):
-    """SandboxedEnvironment that also bounds sequence repetition (`*`)."""
+    """SandboxedEnvironment that bounds `*`, `**`, `range()`, and loop depth."""
 
-    intercepted_binops = frozenset(["*"])
+    intercepted_binops = frozenset(["*", "**"])
+
+    def _parse(self, source, name, filename):
+        ast = super()._parse(source, name, filename)
+        _validate_ast(ast)
+        return ast
 
     def call_binop(self, context, operator, left, right):
+        if operator == "**":
+            raise SecurityError(
+                "Template uses `**` exponentiation, which is not allowed"
+            )
         if operator == "*":
             self._guard_repeat(left, right)
         return super().call_binop(context, operator, left, right)
 
     def _guard_repeat(self, left, right) -> None:
-        """Reject `seq * n` that would allocate more than _MAX_REPEAT items.
+        """Reject oversized `seq * n` and oversized integer multiplication.
 
         Checked before the operator runs, so the oversized result is never
         allocated. ``n < 0`` and ``n == 0`` produce an empty sequence and are
@@ -73,6 +139,11 @@ class CappedSandbox(SandboxedEnvironment):
                         f"({len(seq)} items repeated {n} times)"
                     )
                 return
+        if isinstance(left, int) and isinstance(right, int):
+            if left and right and (left.bit_length() + right.bit_length() > _MAX_INT_BITS):
+                raise SecurityError(
+                    "Template uses `*` to build an oversized integer"
+                )
 
 
 def _format_date(date_str: str | None, fmt: str) -> str:
@@ -137,6 +208,8 @@ def _filter_date_iso(value) -> str:
 # Post content is plain text (Mastodon/Bluesky statuses, email bodies),
 # never HTML — no autoescaping.
 env = CappedSandbox(autoescape=False)
+env.globals.pop("lipsum", None)
+env.globals["range"] = _capped_range
 env.filters["date_short"] = _filter_date_short
 env.filters["date_iso"] = _filter_date_iso
 
@@ -470,7 +543,11 @@ def render_template(template: str, item: dict, feed_name: str = "") -> str:
         jinja2.exceptions.SecurityError on sandbox violations or oversized output.
     """
     context = _build_context(item, feed_name)
-    result = env.from_string(_normalize(template or "")).render(**context)
+    token = _render_range_budget.set([0])
+    try:
+        result = env.from_string(_normalize(template or "")).render(**context)
+    finally:
+        _render_range_budget.reset(token)
     if len(result) > _MAX_OUTPUT:
         raise SecurityError(
             f"Template output is {len(result)} chars, over the "
@@ -663,7 +740,11 @@ def render_template_rich(
     Raises the same exceptions as render_template.
     """
     context = _build_context(item, feed_name, rich=True)
-    result = env.from_string(_normalize(template or "")).render(**context)
+    token = _render_range_budget.set([0])
+    try:
+        result = env.from_string(_normalize(template or "")).render(**context)
+    finally:
+        _render_range_budget.reset(token)
     if len(result) > _MAX_OUTPUT:
         raise SecurityError(
             f"Template output is {len(result)} chars, over the "
@@ -673,10 +754,11 @@ def render_template_rich(
 
 
 def validate_template(template: str) -> None:
-    """Raise TemplateSyntaxError if the template cannot be parsed.
+    """Raise TemplateSyntaxError or SecurityError if the template is invalid.
 
-    Used by the echo create/edit handlers to reject bad templates at
-    save time instead of marking posts gave_up later.
+    Used by the echo create/edit/import handlers to reject malformed or
+    disallowed templates at save/import time instead of marking posts
+    gave_up later.
     """
     env.parse(_normalize(template or ""))
 

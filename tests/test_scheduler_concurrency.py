@@ -309,3 +309,96 @@ class TestRetryDueFailuresItemReuse:
                 "SELECT status FROM posted_items WHERE item_id = 'old-item'"
             ).fetchone()
         assert row["status"] == "success"
+
+
+class TestTumblrRefreshLock:
+    def test_concurrent_tumblr_sends_refresh_expired_token_once(self, env, monkeypatch):
+        """Two parallel workers sharing a Tumblr user must only rotate the refresh token once."""
+        monkeypatch.setattr(scheduler, "_tumblr_refresh_locks", {})
+        with database.get_db() as db:
+            cur_acc = db.execute(
+                """INSERT INTO tumblr_accounts
+                   (user_id, name, tumblr_user, blog_uuid, blog_name, blog_url,
+                    access_token, refresh_token, token_expires_at)
+                   VALUES (1, 'Blog', 'alice', 'uuid-1', 'Alice', 'https://alice.tumblr.com',
+                           'old-access', 'old-refresh', '2000-01-01 00:00:00')""",
+            )
+            account_id = cur_acc.lastrowid
+            echoes = []
+            posted_ids = []
+            for idx in (1, 2):
+                fid = db.execute(
+                    "INSERT INTO feeds (name, url) VALUES (?, ?)",
+                    (f"t-feed-{idx}", f"https://tumblr-src-{idx}.example/feed.xml"),
+                ).lastrowid
+                eid = db.execute(
+                    """INSERT INTO echoes (feed_id, destination_type, destination_id, template,
+                                           visibility, filter_keywords, filter_mode, enabled)
+                       VALUES (?, 'tumblr', ?, '{{ title }}', 'public', '', 'exclude', 1)""",
+                    (fid, account_id),
+                ).lastrowid
+                echoes.append(db.execute("SELECT * FROM echoes WHERE id = ?", (eid,)).fetchone())
+                pid = db.execute(
+                    """INSERT INTO posted_items (echo_id, item_id, item_title, item_url, status,
+                                                 claim_token)
+                       VALUES (?, ?, 'Title', 'https://example.com/p', 'pending', ?)""",
+                    (eid, f"item-{idx}", f"tok-{idx}"),
+                ).lastrowid
+                posted_ids.append((pid, f"tok-{idx}"))
+
+        refresh_calls = 0
+        refresh_lock = threading.Lock()
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        def fake_refresh(tok: str):
+            nonlocal refresh_calls
+            with refresh_lock:
+                refresh_calls += 1
+            if tok != "old-refresh":
+                raise AssertionError(f"Expected single refresh with old-refresh, got {tok!r}")
+            time.sleep(0.05)
+            return {
+                "access_token": "new-access",
+                "refresh_token": "new-refresh",
+                "expires_at": "2099-01-01 00:00:00",
+            }
+
+        def fake_create_post(**kwargs):
+            assert kwargs["access_token"] == "new-access"
+            return {"post_url": "https://alice.tumblr.com/post/1"}
+
+        orig_dest_account = scheduler._destination_account
+
+        def synced_dest_account(*args, **kwargs):
+            res = orig_dest_account(*args, **kwargs)
+            barrier.wait()
+            return res
+
+        monkeypatch.setattr(scheduler, "_destination_account", synced_dest_account)
+        monkeypatch.setattr(scheduler, "tumblr_refresh_access_token", fake_refresh)
+        monkeypatch.setattr(scheduler, "tumblr_create_post", fake_create_post)
+
+        results: list[bool] = []
+        threads = [
+            threading.Thread(
+                target=lambda i=i: results.append(
+                    scheduler._send_tumblr(
+                        echoes[i],
+                        _item(f"item-{i + 1}", "Hello"),
+                        "Hello",
+                        account_id,
+                        posted_ids[i][0],
+                        posted_ids[i][1],
+                    )
+                )
+            )
+            for i in (0, 1)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+
+        assert results == [True, True]
+        assert refresh_calls == 1
+

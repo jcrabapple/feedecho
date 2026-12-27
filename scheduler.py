@@ -196,6 +196,64 @@ def _drip_lock(echo_id: int) -> threading.Lock:
         return lock
 
 
+# Per-(user_id, tumblr_user) locks serializing Tumblr rotating OAuth 2.0 token
+# refreshes across parallel poll workers so two feeds sharing an account do not
+# consume the same single-use refresh token concurrently.
+_tumblr_refresh_locks: dict[tuple[int, str], threading.Lock] = {}
+_tumblr_refresh_locks_guard = threading.Lock()
+
+
+def _tumblr_refresh_lock(user_id: int, tumblr_user: str, account_id: int) -> threading.Lock:
+    key = (user_id, tumblr_user or f"id:{account_id}")
+    with _tumblr_refresh_locks_guard:
+        lock = _tumblr_refresh_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _tumblr_refresh_locks[key] = lock
+        return lock
+
+
+def _refresh_tumblr_token_locked(
+    account_id: int,
+    user_id: int,
+    tumblr_user: str,
+    current_access: str,
+    current_refresh: str,
+    *,
+    force: bool,
+) -> tuple[str, str]:
+    """Serialize Tumblr OAuth 2.0 token refresh and reuse a sibling worker's result."""
+    lock = _tumblr_refresh_lock(user_id, tumblr_user, account_id)
+    with lock:
+        with get_db() as db:
+            latest = db.execute(
+                "SELECT access_token, refresh_token, token_expires_at"
+                " FROM tumblr_accounts WHERE id = ? AND user_id = ?",
+                (account_id, user_id),
+            ).fetchone()
+        latest_access = current_access
+        latest_refresh = current_refresh
+        latest_expires = None
+        if latest is not None:
+            latest_access = decrypt_secret(latest["access_token"])
+            latest_refresh = (
+                decrypt_secret(latest["refresh_token"])
+                if latest["refresh_token"]
+                else ""
+            )
+            latest_expires = latest["token_expires_at"]
+            token_changed = (
+                latest_refresh != current_refresh or latest_access != current_access
+            )
+            if token_changed and (force or not tumblr_token_needs_refresh(latest_expires)):
+                return latest_access, latest_refresh
+            if not force and not tumblr_token_needs_refresh(latest_expires):
+                return latest_access, latest_refresh
+        new_tokens = tumblr_refresh_access_token(latest_refresh or current_refresh)
+        _persist_tumblr_tokens(account_id, user_id, tumblr_user, new_tokens)
+        return new_tokens["access_token"], new_tokens["refresh_token"]
+
+
 # Per-hostname semaphores limiting concurrent outbound feed fetches to the
 # same origin host so parallel polling workers do not overload one host.
 PER_HOST_FETCH_CONCURRENCY = 2
@@ -488,6 +546,7 @@ def check_feed(feed_id: int) -> None:
 
 
 def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
+    paused_name = None
     with get_db() as db:
         feed = db.execute(
             "SELECT * FROM feeds WHERE id = ? AND deleted_at IS NULL", (feed_id,)
@@ -497,17 +556,8 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
             return
 
         if feed["paused"]:
-            logger.info("Feed %s (%s): paused; skipping", feed_id, feed["name"])
-            _update_last_fetched(feed_id, lease_token)
-            return
-
-        # Hosted mode gate: unverified owners' echoes are skipped until the
-        # account email is verified, and EXPIRED-TRIAL owners' feeds are
-        # paused entirely (posting_paused: plan='trial' past trial_ends_at).
-        # Both gates live in the SQL so no user table is materialized per
-        # feed check. Single mode keeps the original query (user 1 has no
-        # trial semantics there).
-        if settings.MULTI:
+            paused_name = feed["name"]
+        elif settings.MULTI:
             echoes = db.execute(
                 "SELECT e.*, u.plan FROM echoes e JOIN users u ON u.id = e.user_id"
                 " WHERE e.feed_id = ? AND e.enabled = 1 AND u.email_verified = 1"
@@ -521,6 +571,11 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
                 "SELECT * FROM echoes WHERE feed_id = ? AND enabled = 1",
                 (feed_id,),
             ).fetchall()
+
+    if paused_name is not None:
+        logger.info("Feed %s (%s): paused; skipping", feed_id, paused_name)
+        _update_last_fetched(feed_id, lease_token)
+        return
 
     feed_url = feed["url"]
     feed_name = feed["name"]
@@ -3508,10 +3563,14 @@ def _send_tumblr(
 
     if refresh_token and tumblr_token_needs_refresh(account["token_expires_at"]):
         try:
-            new_tokens = tumblr_refresh_access_token(refresh_token)
-            _persist_tumblr_tokens(account["id"], user_id, tumblr_user, new_tokens)
-            access_token = new_tokens["access_token"]
-            refresh_token = new_tokens["refresh_token"]
+            access_token, refresh_token = _refresh_tumblr_token_locked(
+                account["id"],
+                user_id,
+                tumblr_user,
+                access_token,
+                refresh_token,
+                force=False,
+            )
             refreshed_once = True
         except TumblrRateLimitError as e:
             return _fail_post(
@@ -3553,12 +3612,14 @@ def _send_tumblr(
             if not refreshed_once and refresh_token:
                 refreshed_once = True
                 try:
-                    new_tokens = tumblr_refresh_access_token(refresh_token)
-                    _persist_tumblr_tokens(
-                        account["id"], user_id, tumblr_user, new_tokens
+                    access_token, refresh_token = _refresh_tumblr_token_locked(
+                        account["id"],
+                        user_id,
+                        tumblr_user,
+                        access_token,
+                        refresh_token,
+                        force=True,
                     )
-                    access_token = new_tokens["access_token"]
-                    refresh_token = new_tokens["refresh_token"]
                 except TumblrRateLimitError as re_err:
                     return _fail_post(
                         posted_id, claim_token, echo["id"],

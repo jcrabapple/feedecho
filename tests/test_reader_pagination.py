@@ -168,3 +168,118 @@ def test_reader_load_more_fetch_fragment(pagination_env):
     assert 'class="reader-entry"' in resp.text
     # 10 items < READER_PAGE_SIZE (50), so no next cursor header
     assert "X-Next-Cursor" not in resp.headers
+
+
+def test_reader_fragment_sql_budget_and_projection(pagination_env, monkeypatch):
+    """Scroll fragments open 1 DB connection, run <=4 queries (5 with saved=),
+    skip sidebar/saved-search tables, and avoid SELECT i.*."""
+    from contextlib import contextmanager
+    import app as app_mod
+
+    with database.get_db() as db:
+        db.execute(
+            "INSERT INTO folders (id, user_id, name, position) VALUES (1, 1, 'News', 0)"
+        )
+        db.execute("UPDATE feeds SET folder_id = 1 WHERE id = 1")
+        db.execute(
+            "INSERT INTO saved_searches (id, user_id, name, query, position)"
+            " VALUES (1, 1, 'Recent', 'Item', 0)"
+        )
+        for i in range(60):
+            db.execute(
+                "INSERT INTO feed_items"
+                " (feed_id, item_id, title, summary, content, content_text, content_html,"
+                "  image_urls, categories, published_at, is_read)"
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (
+                    f"sql-{i:03d}",
+                    f"Item {i}",
+                    "" if i % 2 == 0 else f"Short summary {i}",
+                    "Body word " * 80,
+                    "Full text " * 80,
+                    "<p>Full HTML</p>" * 80,
+                    '["https://example.com/img.png"]',
+                    '["tech"]',
+                    f"2026-01-01 00:{i:02d}:00",
+                ),
+            )
+
+    recorded_sql: list[str] = []
+    connection_opens = 0
+    real_get_db = app_mod.get_db
+
+    class _TracingConn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=()):
+            recorded_sql.append(sql)
+            return self._conn.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def _tracing_get_db():
+        nonlocal connection_opens
+        connection_opens += 1
+        with real_get_db() as conn:
+            yield _TracingConn(conn)
+
+    monkeypatch.setattr(app_mod, "get_db", _tracing_get_db)
+
+    client = TestClient(app)
+    # Get page 1 cursor via fragment
+    r1 = client.get("/reader?view=all", headers={"X-Requested-With": "fetch"})
+    assert r1.status_code == 200
+    cursor = r1.headers.get("X-Next-Cursor", "")
+    assert cursor
+
+    # Reset counters and fetch page 2 via cursor
+    recorded_sql.clear()
+    connection_opens = 0
+    r2 = client.get(
+        f"/reader?view=all&after={cursor}",
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert r2.status_code == 200
+    assert r2.text.count('class="reader-entry"') == 10
+    assert connection_opens == 1
+    assert len(recorded_sql) <= 4
+
+    joined_sql = "\n".join(recorded_sql).lower()
+    assert "from folders" not in joined_sql
+    assert "saved_searches" not in joined_sql
+    assert "select i.*" not in joined_sql
+    assert "content_html" not in joined_sql
+    assert "content_text" not in joined_sql
+    assert "image_urls" not in joined_sql
+    assert "categories" not in joined_sql
+    assert "substr(i.content, 1, 320)" in joined_sql
+
+    # Fragment with saved=<id> and no q resolves saved search in <=5 queries on 1 connection
+    recorded_sql.clear()
+    connection_opens = 0
+    r_saved = client.get(
+        f"/reader?saved=1&after={cursor}",
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert r_saved.status_code == 200
+    assert connection_opens == 1
+    assert len(recorded_sql) <= 5
+    assert any("select query from saved_searches" in s.lower() for s in recorded_sql)
+    assert not any("from folders" in s.lower() for s in recorded_sql)
+
+    # Fulltext mode includes content_text while still omitting content_html/image_urls/categories
+    recorded_sql.clear()
+    r_ft = client.get(
+        f"/reader?view=all&fulltext=1&after={cursor}",
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert r_ft.status_code == 200
+    ft_sql = "\n".join(recorded_sql).lower()
+    assert "i.content_text" in ft_sql
+    assert "select i.*" not in ft_sql
+    assert "content_html" not in ft_sql
+    assert "Full text Full text" in r_ft.text
+

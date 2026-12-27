@@ -171,3 +171,150 @@ class TestReaderSearch:
             resp = c.get("/reader", params={"q": "zzzznothing"})
         assert "No results for" in resp.text
 
+
+class TestReaderAccessibility:
+    def test_filter_tabs_use_nav_landmark_without_tablist(self, single_env):
+        import re
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all"}).text
+
+        assert 'role="tablist"' not in html
+        nav_match = re.search(
+            r'<nav\b[^>]*class="reader-tabs"[^>]*aria-label="Filter"[^>]*>(.*?)</nav>',
+            html,
+            re.DOTALL,
+        )
+        assert nav_match is not None
+        nav_html = nav_match.group(1)
+
+        # Only the active view link ("All") has aria-current="page"
+        current_links = re.findall(
+            r'<a\b[^>]*aria-current="page"[^>]*>([^<]+)</a>', nav_html
+        )
+        assert current_links == ["All"]
+
+    def test_filter_tabs_omit_aria_current_during_search(self, single_env):
+        import re
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"q": "item"}).text
+
+        nav_match = re.search(
+            r'<nav\b[^>]*class="reader-tabs"[^>]*>(.*?)</nav>',
+            html,
+            re.DOTALL,
+        )
+        assert nav_match is not None
+        assert 'aria-current="page"' not in nav_match.group(1)
+
+    def test_active_sidebar_links_set_aria_current_page(self, single_env):
+        import re
+
+        with database.get_db() as db:
+            db.execute("INSERT INTO folders (id, name) VALUES (10, 'Tech')")
+            db.execute(
+                "INSERT INTO feeds (id, name, url, read_enabled, folder_id)"
+                " VALUES (2, 'Folder Feed', 'https://example.com/folder-feed', 1, 10)"
+            )
+            db.execute(
+                "INSERT INTO saved_searches (id, name, query)"
+                " VALUES (20, 'My Search', 'item')"
+            )
+
+        with TestClient(app) as c:
+            # Active saved search
+            html = c.get("/reader", params={"saved": "20"}).text
+            assert re.search(
+                r'<a\b[^>]*href="/reader\?saved=20[^"]*"[^>]*aria-current="page"',
+                html,
+            )
+
+            # Active folder
+            html = c.get("/reader", params={"folder": "10"}).text
+            assert re.search(
+                r'<a\b[^>]*href="/reader\?folder=10(?:&|&amp;)view=unread"[^>]*aria-current="page"',
+                html,
+            )
+
+            # Active feed inside a folder
+            html = c.get("/reader", params={"feed": "2"}).text
+            assert re.search(
+                r'<a\b[^>]*href="/reader\?feed=2(?:&|&amp;)view=unread"[^>]*aria-current="page"',
+                html,
+            )
+
+            # Active uncategorized feed
+            html = c.get("/reader", params={"feed": "1"}).text
+            assert re.search(
+                r'<a\b[^>]*href="/reader\?feed=1(?:&|&amp;)view=unread"[^>]*aria-current="page"',
+                html,
+            )
+
+    def test_delivery_links_are_outside_summary_and_in_item_body(self, single_env):
+        import re
+
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO echoes (id, feed_id, destination_type, destination_id, template, enabled, one_shot)"
+                " VALUES (1, 1, 'mastodon', 1, '{{ title }}', 1, 0)"
+            )
+            db.execute(
+                "INSERT INTO posted_items (echo_id, item_id, item_title, item_url, status)"
+                " VALUES (1, 'a', 'Item A', 'https://example.com/a', 'success')"
+            )
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all"}).text
+
+        summaries = re.findall(r"<summary\b[^>]*>(.*?)</summary>", html, re.DOTALL)
+        assert summaries
+        for summary in summaries:
+            assert "<a " not in summary
+        assert any("reader-badge-delivery" in s and "Echoed" in s for s in summaries)
+
+        bodies = re.findall(
+            r'<div class="reader-item-body">(.*?)</details>', html, re.DOTALL
+        )
+        assert any(
+            'href="/history?feed=1&amp;item_id=a"' in b
+            or 'href="/history?feed=1&item_id=a"' in b
+            for b in bodies
+        )
+
+    def test_star_toggle_keeps_static_aria_label_with_dynamic_aria_pressed(
+        self, single_env
+    ):
+        import pathlib
+        import re
+
+        with database.get_db() as db:
+            db.execute("UPDATE feed_items SET starred = 1 WHERE item_id = 'b'")
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all"}).text
+
+        star_buttons = re.findall(
+            r'<button\b[^>]*class="[^"]*action-btn--star[^"]*"[^>]*>', html
+        )
+        assert len(star_buttons) == 2
+        for btn in star_buttons:
+            assert 'aria-label="Star"' in btn
+            assert 'aria-label="Unstar"' not in btn
+        assert any('aria-pressed="false"' in btn for btn in star_buttons)
+        assert any('aria-pressed="true"' in btn for btn in star_buttons)
+
+        app_js = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "static"
+            / "js"
+            / "app.js"
+        ).read_text(encoding="utf-8")
+        fn_match = re.search(
+            r"function readerApplyStar\([^)]*\)\s*\{([^}]*)\}", app_js
+        )
+        assert fn_match is not None
+        assert "aria-pressed" in fn_match.group(1)
+        assert "aria-label" not in fn_match.group(1)
+
+

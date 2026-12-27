@@ -337,6 +337,27 @@ class _CdpPage:
             nativeVirtualKeyCode=27,
         )
 
+    def press_tab(self, shift: bool = False) -> None:
+        modifiers = 8 if shift else 0
+        self.call(
+            "Input.dispatchKeyEvent",
+            type="keyDown",
+            key="Tab",
+            code="Tab",
+            modifiers=modifiers,
+            windowsVirtualKeyCode=9,
+            nativeVirtualKeyCode=9,
+        )
+        self.call(
+            "Input.dispatchKeyEvent",
+            type="keyUp",
+            key="Tab",
+            code="Tab",
+            modifiers=modifiers,
+            windowsVirtualKeyCode=9,
+            nativeVirtualKeyCode=9,
+        )
+
     def eval(self, expression: str):
         res = self.call(
             "Runtime.evaluate",
@@ -552,16 +573,39 @@ class TestReaderBrowserPr2b:
 
         initial = page.eval(
             """(() => {
+                // Inject a flash banner and new-items pill so we also verify
+                // dynamic/conditional chrome inert toggling.
+                const mainEl = document.getElementById('main');
+                const flash = document.createElement('div');
+                flash.className = 'flash flash-warn';
+                flash.textContent = 'Test banner';
+                mainEl.prepend(flash);
+                readerShowNewPill(2);
+
                 const toggle = document.querySelector('.reader-feeds-toggle');
+                const aside = document.getElementById('reader-feeds-sidebar');
                 const backdrop = document.getElementById('reader-drawer-backdrop');
                 const main = document.querySelector('.reader-main');
+                const skip = document.querySelector('.skip-link');
+                const nav = document.querySelector('.navbar');
+                const footer = document.querySelector('.site-footer');
+                const pill = document.getElementById('reader-new-pill');
                 const r = toggle.getBoundingClientRect();
                 return {
                     ariaExpanded: toggle.getAttribute('aria-expanded'),
                     ariaControls: toggle.getAttribute('aria-controls'),
+                    asideInert: Boolean(aside.inert),
+                    asideVisibility: getComputedStyle(aside).visibility,
+                    asideRole: aside.getAttribute('role'),
+                    asideAriaModal: aside.getAttribute('aria-modal'),
                     backdropHidden: backdrop.hidden,
                     backdropDisplay: getComputedStyle(backdrop).display,
                     mainInert: Boolean(main.inert),
+                    skipInert: Boolean(skip.inert),
+                    navInert: Boolean(nav.inert),
+                    footerInert: Boolean(footer.inert),
+                    pillInert: Boolean(pill.inert),
+                    flashInert: Boolean(flash.inert),
                     toggleW: r.width,
                     toggleH: r.height,
                     scrollW: document.documentElement.scrollWidth,
@@ -570,9 +614,18 @@ class TestReaderBrowserPr2b:
         )
         assert initial["ariaExpanded"] == "false"
         assert initial["ariaControls"] == "reader-feeds-sidebar"
+        assert initial["asideInert"] is True
+        assert initial["asideVisibility"] == "hidden"
+        assert initial["asideRole"] is None
+        assert initial["asideAriaModal"] is None
         assert initial["backdropHidden"] is True
         assert initial["backdropDisplay"] == "none"
         assert initial["mainInert"] is False
+        assert initial["skipInert"] is False
+        assert initial["navInert"] is False
+        assert initial["footerInert"] is False
+        assert initial["pillInert"] is False
+        assert initial["flashInert"] is False
         assert initial["toggleW"] >= 44 and initial["toggleH"] >= 44
         assert initial["scrollW"] <= 390
 
@@ -585,13 +638,31 @@ class TestReaderBrowserPr2b:
                 const backdrop = document.getElementById('reader-drawer-backdrop');
                 const closeBtn = aside.querySelector('.reader-feeds-close');
                 const main = document.querySelector('.reader-main');
+                const mainLandmark = document.getElementById('main');
+                const manageDlg = document.getElementById('reader-manage-search-dialog');
+                const skip = document.querySelector('.skip-link');
+                const nav = document.querySelector('.navbar');
+                const footer = document.querySelector('.site-footer');
+                const pill = document.getElementById('reader-new-pill');
+                const flash = document.querySelector('.flash');
                 const cr = closeBtn.getBoundingClientRect();
                 return {
                     asideOpen: aside.classList.contains('open'),
+                    asideInert: Boolean(aside.inert),
+                    asideVisibility: getComputedStyle(aside).visibility,
+                    asideRole: aside.getAttribute('role'),
+                    asideAriaModal: aside.getAttribute('aria-modal'),
                     ariaExpanded: toggle.getAttribute('aria-expanded'),
                     backdropHidden: backdrop.hidden,
                     backdropDisplay: getComputedStyle(backdrop).display,
                     mainInert: Boolean(main.inert),
+                    mainLandmarkInert: Boolean(mainLandmark.inert),
+                    manageDlgInert: Boolean(manageDlg.inert),
+                    skipInert: Boolean(skip.inert),
+                    navInert: Boolean(nav.inert),
+                    footerInert: Boolean(footer.inert),
+                    pillInert: Boolean(pill.inert),
+                    flashInert: Boolean(flash.inert),
                     focusedClass: document.activeElement?.className || '',
                     closeW: cr.width,
                     closeH: cr.height,
@@ -600,15 +671,70 @@ class TestReaderBrowserPr2b:
             })()"""
         )
         assert opened["asideOpen"] is True
+        assert opened["asideInert"] is False
+        assert opened["asideVisibility"] == "visible"
+        assert opened["asideRole"] == "dialog"
+        assert opened["asideAriaModal"] == "true"
         assert opened["ariaExpanded"] == "true"
         assert opened["backdropHidden"] is False
         assert opened["backdropDisplay"] == "block"
         assert opened["mainInert"] is True
+        assert opened["mainLandmarkInert"] is False
+        assert opened["manageDlgInert"] is False
+        assert opened["skipInert"] is True
+        assert opened["navInert"] is True
+        assert opened["footerInert"] is True
+        assert opened["pillInert"] is True
+        assert opened["flashInert"] is True
         assert "reader-feeds-close" in opened["focusedClass"]
         assert opened["closeW"] >= 44 and opened["closeH"] >= 44
         assert opened["scrollW"] <= 390
 
-        # Escape closes drawer, clears inert, restores focus to toggle
+        # Shift+Tab on first focusable (.reader-feeds-close) wraps to last visible focusable in drawer
+        page.press_tab(shift=True)
+        wrapped_back = page.eval(
+            """(() => {
+                const aside = document.getElementById('reader-feeds-sidebar');
+                const focusables = readerVisibleFocusables(aside);
+                return {
+                    count: focusables.length,
+                    isLast: document.activeElement === focusables[focusables.length - 1],
+                    insideAside: aside.contains(document.activeElement),
+                };
+            })()"""
+        )
+        assert wrapped_back["count"] >= 2
+        assert wrapped_back["isLast"] is True
+        assert wrapped_back["insideAside"] is True
+
+        # Tab on last visible focusable wraps forward to first (.reader-feeds-close)
+        page.press_tab(shift=False)
+        wrapped_forward = page.eval(
+            """(() => {
+                const aside = document.getElementById('reader-feeds-sidebar');
+                const focusables = readerVisibleFocusables(aside);
+                return {
+                    isFirst: document.activeElement === focusables[0],
+                    isCloseBtn: document.activeElement === aside.querySelector('.reader-feeds-close'),
+                };
+            })()"""
+        )
+        assert wrapped_forward["isFirst"] is True
+        assert wrapped_forward["isCloseBtn"] is True
+
+        # Opening a <dialog> from inside the drawer yields Escape to the dialog
+        page.eval("document.querySelector('.reader-saved-search-manage').click()")
+        assert page.eval("document.getElementById('reader-manage-search-dialog').open") is True
+        page.press_escape()
+        after_dlg_esc = page.eval(
+            """({
+                dlgOpen: document.getElementById('reader-manage-search-dialog').open,
+                asideOpen: document.getElementById('reader-feeds-sidebar').classList.contains('open'),
+            })"""
+        )
+        assert after_dlg_esc == {"dlgOpen": False, "asideOpen": True}
+
+        # Escape closes drawer, marks drawer inert, clears chrome inert & dialog role, restores focus to toggle
         page.press_escape()
         after_esc = page.eval(
             """(() => {
@@ -616,24 +742,45 @@ class TestReaderBrowserPr2b:
                 const aside = document.getElementById('reader-feeds-sidebar');
                 const backdrop = document.getElementById('reader-drawer-backdrop');
                 const main = document.querySelector('.reader-main');
+                const skip = document.querySelector('.skip-link');
+                const nav = document.querySelector('.navbar');
+                const footer = document.querySelector('.site-footer');
+                const pill = document.getElementById('reader-new-pill');
+                const flash = document.querySelector('.flash');
                 return {
                     asideOpen: aside.classList.contains('open'),
+                    asideInert: Boolean(aside.inert),
+                    asideRole: aside.getAttribute('role'),
+                    asideAriaModal: aside.getAttribute('aria-modal'),
                     ariaExpanded: toggle.getAttribute('aria-expanded'),
                     backdropHidden: backdrop.hidden,
                     mainInert: Boolean(main.inert),
+                    skipInert: Boolean(skip.inert),
+                    navInert: Boolean(nav.inert),
+                    footerInert: Boolean(footer.inert),
+                    pillInert: Boolean(pill.inert),
+                    flashInert: Boolean(flash.inert),
                     focusedIsToggle: document.activeElement === toggle,
                 };
             })()"""
         )
         assert after_esc == {
             "asideOpen": False,
+            "asideInert": True,
+            "asideRole": None,
+            "asideAriaModal": None,
             "ariaExpanded": "false",
             "backdropHidden": True,
             "mainInert": False,
+            "skipInert": False,
+            "navInert": False,
+            "footerInert": False,
+            "pillInert": False,
+            "flashInert": False,
             "focusedIsToggle": True,
         }
 
-        # Re-open and click backdrop scrim -> closes drawer, clears inert, restores focus
+        # Re-open and click backdrop scrim -> closes drawer, clears inert & dialog role, restores focus
         after_scrim = page.eval(
             """(() => {
                 const toggle = document.querySelector('.reader-feeds-toggle');
@@ -642,36 +789,67 @@ class TestReaderBrowserPr2b:
                 backdrop.click();
                 const aside = document.getElementById('reader-feeds-sidebar');
                 const main = document.querySelector('.reader-main');
+                const nav = document.querySelector('.navbar');
                 return {
                     asideOpen: aside.classList.contains('open'),
+                    asideInert: Boolean(aside.inert),
+                    asideRole: aside.getAttribute('role'),
+                    asideAriaModal: aside.getAttribute('aria-modal'),
                     ariaExpanded: toggle.getAttribute('aria-expanded'),
                     backdropHidden: backdrop.hidden,
                     mainInert: Boolean(main.inert),
+                    navInert: Boolean(nav.inert),
                     focusedIsToggle: document.activeElement === toggle,
                 };
             })()"""
         )
         assert after_scrim == {
             "asideOpen": False,
+            "asideInert": True,
+            "asideRole": None,
+            "asideAriaModal": None,
             "ariaExpanded": "false",
             "backdropHidden": True,
             "mainInert": False,
+            "navInert": False,
             "focusedIsToggle": True,
         }
 
-        # Re-open at 390px and resize to 1440px -> clears .reader-main.inert & hides scrim
+        # Re-open at 390px and resize to 1440px -> clears aside/chrome inert, dialog role & hides scrim
         page.eval("document.querySelector('.reader-feeds-toggle').click()")
         assert page.eval("Boolean(document.querySelector('.reader-main').inert)") is True
+        assert page.eval("document.getElementById('reader-feeds-sidebar').getAttribute('role')") == "dialog"
         page.set_viewport(1440, 900)
         page.eval("window.dispatchEvent(new Event('resize'))")
         resized = page.eval(
-            """({
-                mainInert: Boolean(document.querySelector('.reader-main').inert),
-                backdropDisplay: getComputedStyle(document.getElementById('reader-drawer-backdrop')).display,
-            })"""
+            """(() => {
+                const aside = document.getElementById('reader-feeds-sidebar');
+                return {
+                    asideInert: Boolean(aside.inert),
+                    asideRole: aside.getAttribute('role'),
+                    asideAriaModal: aside.getAttribute('aria-modal'),
+                    mainInert: Boolean(document.querySelector('.reader-main').inert),
+                    skipInert: Boolean(document.querySelector('.skip-link').inert),
+                    navInert: Boolean(document.querySelector('.navbar').inert),
+                    footerInert: Boolean(document.querySelector('.site-footer').inert),
+                    pillInert: Boolean(document.getElementById('reader-new-pill').inert),
+                    flashInert: Boolean(document.querySelector('.flash').inert),
+                    backdropDisplay: getComputedStyle(document.getElementById('reader-drawer-backdrop')).display,
+                };
+            })()"""
         )
-        assert resized["mainInert"] is False
-        assert resized["backdropDisplay"] == "none"
+        assert resized == {
+            "asideInert": False,
+            "asideRole": None,
+            "asideAriaModal": None,
+            "mainInert": False,
+            "skipInert": False,
+            "navInert": False,
+            "footerInert": False,
+            "pillInert": False,
+            "flashInert": False,
+            "backdropDisplay": "none",
+        }
 
     def test_folder_header_split_and_saved_searches_ui(self, pr2b_browser):
         page = pr2b_browser["page"]

@@ -380,6 +380,8 @@ function editEcho(echoId) {
     const varsInner = varsScript
         ? varsScript.innerHTML.trim()
         : (pageVars ? pageVars.innerHTML : '<summary>Available template variables</summary>');
+    const varChipsScript = document.getElementById('template-var-chips-html');
+    const varChipsHtml = varChipsScript ? varChipsScript.innerHTML.trim() : '';
 
     row.innerHTML = `<td colspan="5">
         <form method="post" action="/api/echoes/${echoId}/edit" class="echo-edit-form" aria-label="Edit echo">
@@ -531,6 +533,7 @@ function editEcho(echoId) {
                             <label for="edit-template-${echoId}">Template</label>
                             <button type="button" class="btn-sm template-preview-btn" onclick="previewTemplate(this)">Preview</button>
                         </div>
+                        ${varChipsHtml}
                         <textarea id="edit-template-${echoId}" name="template" rows="3" aria-describedby="edit-template-hint-${echoId}">${escapeHTML(template)}</textarea>
                         <span class="hint" id="edit-template-hint-${echoId}">Jinja2 template. Use Preview to render against latest items.</span>
                     </div>
@@ -770,12 +773,56 @@ function cancelFeedEdit(feedId) {
     }
 }
 
+const PREVIEW_DEST_LABELS = {
+    bluesky: 'Bluesky',
+    mastodon: 'Mastodon',
+    discord: 'Discord',
+    telegram: 'Telegram',
+    matrix: 'Matrix',
+    email: 'Email',
+    microblog: 'Micro.blog',
+    webhook: 'Webhook',
+    github: 'GitHub',
+    tumblr: 'Tumblr',
+};
+
+function insertTemplateVar(btn) {
+    const host = btn.closest('.form-field') || btn.closest('form');
+    const textarea = host ? host.querySelector('textarea[name="template"]') : null;
+    if (!textarea) return;
+
+    const token = btn.dataset.var || btn.textContent || '';
+    const value = textarea.value || '';
+    const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
+    const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+
+    textarea.value = value.slice(0, start) + token + value.slice(end);
+    const caret = start + token.length;
+    textarea.focus();
+    textarea.setSelectionRange(caret, caret);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function toggleMoreTemplateVars(btn) {
+    const picker = btn.closest('.template-var-picker');
+    const more = picker ? picker.querySelector('.template-var-more') : null;
+    if (!more) return;
+
+    const willOpen = more.hidden;
+    more.hidden = !willOpen;
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    btn.textContent = willOpen ? 'Fewer variables' : 'More variables';
+}
+
 async function previewTemplate(btn) {
     const form = btn.closest('form');
     if (!form) return;
 
     const templateField = form.querySelector('textarea[name="template"]');
     const feedSelect = form.querySelector('select[name="feed_id"]');
+    const destSelect = form.querySelector('select[name="destination_type"]');
+    const filterKeywordsInput = form.querySelector('input[name="filter_keywords"]');
+    const filterModeSelect = form.querySelector('select[name="filter_mode"]');
     if (!templateField) return;
     if (!feedSelect) {
         showStatus(btn, 'Preview needs a feed selector on this form.', 'error');
@@ -802,6 +849,15 @@ async function previewTemplate(btn) {
     const body = new FormData();
     body.append('template', templateField.value);
     body.append('feed_id', feedSelect.value);
+    if (destSelect && destSelect.value) {
+        body.append('destination_type', destSelect.value);
+    }
+    if (filterKeywordsInput && filterKeywordsInput.value.trim()) {
+        body.append('filter_keywords', filterKeywordsInput.value);
+    }
+    if (filterModeSelect && filterModeSelect.value) {
+        body.append('filter_mode', filterModeSelect.value);
+    }
 
     try {
         const resp = await fetch('/api/preview', { method: 'POST', body });
@@ -814,9 +870,59 @@ async function previewTemplate(btn) {
             box.innerHTML = '<p class="hint">This feed has no items to preview.</p>';
             return;
         }
-        box.innerHTML = data.items.map((it) =>
-            `<div class="preview-item"><p class="preview-title">${escapeHTML(it.title)}</p><pre>${escapeHTML(it.rendered)}</pre></div>`
-        ).join('');
+
+        const destKey = data.destination_type || (destSelect ? destSelect.value : '') || '';
+        const destLabel = PREVIEW_DEST_LABELS[destKey] || (destKey ? destKey.charAt(0).toUpperCase() + destKey.slice(1) : 'Destination');
+        const limitLabel = data.limit != null
+            ? `<span class="preview-limit-meta">${escapeHTML(destLabel)} limit: ${escapeHTML(String(data.limit))} ${escapeHTML(data.unit || 'chars')}</span>`
+            : '';
+        const headerHtml = `<div class="preview-header"><span class="preview-header-title">Live Preview (Recent Feed Items)</span>${limitLabel}</div>`;
+
+        const warnIcon = '<svg aria-hidden="true" class="preview-warn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+
+        const cardsHtml = data.items.map((it) => {
+            const isFiltered = Boolean(it.filtered);
+            const isOver = Boolean(it.over_limit);
+            const unit = it.unit || 'chars';
+            const length = typeof it.length === 'number' ? it.length : (it.rendered || '').length;
+            const hasLimit = it.limit !== null && it.limit !== undefined;
+            const classes = ['preview-item'];
+            if (isFiltered) {
+                classes.push('preview-item--filtered');
+            } else if (isOver) {
+                classes.push('preview-item--over');
+            }
+
+            const filterBadge = isFiltered
+                ? `<span class="badge badge-muted preview-filter-badge">Skipped: ${escapeHTML(it.filter_reason || 'filtered')}</span>`
+                : '<span class="badge badge-success preview-filter-badge">Would post</span>';
+
+            const counterText = hasLimit
+                ? `${length} / ${it.limit} ${escapeHTML(unit)}${isOver ? ' &middot; Truncated' : ''}`
+                : `${length} ${escapeHTML(unit)}`;
+            const counterHtml = `<span class="preview-counter${isOver && !isFiltered ? ' preview-counter--over' : ''}">${counterText}</span>`;
+
+            let noticeHtml = '';
+            let bodyText = it.rendered || '';
+            if (isOver && it.truncated_preview !== null && it.truncated_preview !== undefined) {
+                const detailMsg = destKey === 'bluesky'
+                    ? `Exceeds ${it.limit} ${unit}. Bluesky will truncate this post and preserve any trailing link.`
+                    : `Exceeds ${it.limit} ${unit}. ${destLabel} will truncate this post before sending.`;
+                noticeHtml = `<div class="preview-truncation-notice">${warnIcon}<span>${escapeHTML(detailMsg)}</span></div>`;
+                bodyText = it.truncated_preview;
+            }
+
+            return `<article class="${classes.join(' ')}">`
+                + `<div class="preview-item-head">`
+                + `<div class="preview-item-meta"><span class="preview-title">${escapeHTML(it.title || '(untitled)')}</span>${filterBadge}</div>`
+                + counterHtml
+                + `</div>`
+                + noticeHtml
+                + `<pre class="preview-body">${escapeHTML(bodyText)}</pre>`
+                + `</article>`;
+        }).join('');
+
+        box.innerHTML = headerHtml + `<div class="preview-cards">${cardsHtml}</div>`;
     } catch (e) {
         box.innerHTML = `<p class="preview-error">${escapeHTML('Request failed: ' + e.message)}</p>`;
     }

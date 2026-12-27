@@ -3,6 +3,25 @@
 {% block content %}
 {% set has_destination = mastodon_accounts or email_accounts or bluesky_accounts or microblog_accounts or matrix_accounts or discord_accounts or telegram_accounts or webhook_accounts or github_accounts or tumblr_accounts %}
 
+{% set primary_template_vars = ['{{ title }}', '{{ link }}', '{{ summary }}', '{{ author }}', '{{ hashtags }}', '{{ date_short }}'] %}
+{% macro render_var_chips() %}
+<div class="template-var-picker" data-purpose="template-variables">
+    <div class="template-var-bar" role="group" aria-label="Insert common template variables">
+        {% for pname in primary_template_vars %}
+            {% for v in template_vars if v.var == pname %}
+            <button type="button" class="template-var-chip" data-var="{{ v.var }}" title="{{ v.desc }}" onclick="insertTemplateVar(this)">{{ v.var }}</button>
+            {% endfor %}
+        {% endfor %}
+        <button type="button" class="template-var-more-btn" aria-expanded="false" onclick="toggleMoreTemplateVars(this)">More variables</button>
+    </div>
+    <div class="template-var-more" role="group" aria-label="Insert additional template variables" hidden>
+        {% for v in template_vars if v.var not in primary_template_vars %}
+        <button type="button" class="template-var-chip" data-var="{{ v.var }}" title="{{ v.desc }}" onclick="insertTemplateVar(this)">{{ v.var }}</button>
+        {% endfor %}
+    </div>
+</div>
+{% endmacro %}
+
 <div class="page-header">
     <div class="page-header-text">
         <div class="page-header-title">
@@ -267,6 +286,7 @@
                             <label for="echo-template">Template</label>
                             <button type="button" class="btn-sm template-preview-btn" onclick="previewTemplate(this)">Preview</button>
                         </div>
+                        {{ render_var_chips() }}
                         <textarea id="echo-template" name="template" rows="3" placeholder="{{ '{{ title }} {{ link }}' }}" aria-describedby="echo-template-hint">{{ '{{ title }} {{ link }}' }}</textarea>
                         <span class="hint" id="echo-template-hint">Jinja2 template. Use Preview to render it against this feed's latest items before saving.</span>
                     </div>
@@ -533,6 +553,9 @@
 </script>
 <script id="tumblr-options" type="text/html">
     {% for a in tumblr_accounts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.blog_name }})</option>{% endfor %}
+</script>
+<script id="template-var-chips-html" type="text/html">
+    {{ render_var_chips() }}
 </script>
 <script id="template-vars-html" type="text/html">
     <summary>Available template variables</summary>

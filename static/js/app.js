@@ -25,30 +25,58 @@ function showStatus(btn, text, kind) {
 
 // Busy-state wrapper: disables the clicked button and swaps its label for the
 // duration of the async action so double-clicks cannot fire duplicate POSTs.
-// fn receives no arguments; wrap it (e.g. `onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', 3, btn))"`).
+// Passes `btn` to `fn` (e.g. `onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', 3, btn))"`).
 async function withBusy(btn, fn) {
     if (btn.disabled) return;
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Working...';
     try {
-        await fn();
+        await fn(btn);
     } finally {
         btn.disabled = false;
         btn.textContent = originalText;
     }
 }
 
+// Safely parse a JSON response from an action endpoint without throwing on
+// non-JSON bodies (e.g. HTML 500/502/403 proxy error pages) or empty bodies.
+async function parseActionResponse(resp) {
+    const contentType = (resp.headers && typeof resp.headers.get === 'function'
+        ? resp.headers.get('content-type')
+        : '') || '';
+    if (!/\bjson\b/i.test(contentType)) {
+        return null;
+    }
+    try {
+        const data = await resp.json();
+        return data && typeof data === 'object' ? data : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function getActionErrorMessage(resp, data, fallback) {
+    if (data) {
+        const raw = data.detail || data.error || data.message;
+        if (typeof raw === 'string' && raw.trim()) return raw;
+    }
+    if (!resp.ok) {
+        return `HTTP ${resp.status}${resp.statusText ? ' ' + resp.statusText : ''}`;
+    }
+    return fallback || 'Unexpected server response';
+}
+
 async function testDestinationAccount(kind, accountId, btn) {
     const path = kind === 'mastodon' ? 'accounts' : `${kind}-accounts`;
     try {
         const resp = await fetch(`/api/${path}/${accountId}/test`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, 'Test failed: ' + (data.detail || resp.statusText), 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, 'Test failed: ' + getActionErrorMessage(resp, data, 'Unexpected server response'), 'error');
             return;
         }
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     }
@@ -57,12 +85,16 @@ async function testDestinationAccount(kind, accountId, btn) {
 async function testFeed(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/test`, { method: 'POST' });
-        const data = await resp.json();
-        if (data.success) {
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, 'Feed test failed: ' + getActionErrorMessage(resp, data, 'Unexpected server response'), 'error');
+            return;
+        }
+        if (data.success && data.preview) {
             const p = data.preview;
-            showStatus(btn, `Feed: ${p.title} · Type: ${p.type} · Items: ${p.item_count} · Latest: ${p.items[0]?.title || 'none'}`, 'success');
+            showStatus(btn, `Feed: ${p.title} · Type: ${p.type} · Items: ${p.item_count} · Latest: ${p.items?.[0]?.title || 'none'}`, 'success');
         } else {
-            showStatus(btn, 'Feed test failed: ' + data.error, 'error');
+            showStatus(btn, 'Feed test failed: ' + getActionErrorMessage(resp, data, 'Unexpected server response'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -72,8 +104,12 @@ async function testFeed(feedId, btn) {
 async function fetchNow(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/fetch`, { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     }
@@ -86,14 +122,18 @@ async function generatePokeUrl(feedId, btn) {
         const body = new URLSearchParams();
         if (isRegen) body.set('regenerate', '1');
         const resp = await fetch(`/api/feeds/${feedId}/poke-token`, { method: 'POST', body });
-        const data = await resp.json();
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
+            return;
+        }
         if (data.success) {
             input.value = data.poke_url;
             input.select();
             if (btn) btn.textContent = 'Regenerate';
             showStatus(btn, 'Poke URL generated', 'success');
         } else {
-            showStatus(btn, data.detail || 'Failed to generate poke URL', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -121,11 +161,15 @@ function reloadPreservingScroll() {
 async function pauseFeed(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/pause`, { method: 'POST' });
-        const data = await resp.json();
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle pause'), 'error');
+            return;
+        }
         if (data.success) {
             reloadPreservingScroll();
         } else {
-            showStatus(btn, data.detail || 'Failed to toggle pause', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle pause'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -248,8 +292,12 @@ function removeFeedMuteChip(feedId, kwToRemove, btnEl) {
 async function retryPost(postedId, btn) {
     try {
         const resp = await fetch(`/api/history/${postedId}/retry`, { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || data.detail || 'Done', data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Retry failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || data.detail || (data.success ? 'Done' : getActionErrorMessage(resp, data, 'Retry failed')), data.success ? 'success' : 'error');
         if (data.success) reloadPreservingScroll();
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -262,8 +310,12 @@ async function testAltText(btn) {
     btn.textContent = 'Testing...';
     try {
         const resp = await fetch('/api/settings/alt-text/test', { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || (data.success ? 'OK' : 'Failed'), data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {
@@ -276,8 +328,12 @@ async function giveUpPost(postedId, btn) {
     if (!confirm('Give up on this item? The feed will move past it and it will not be delivered.')) return;
     try {
         const resp = await fetch(`/api/history/${postedId}/give-up`, { method: 'POST' });
-        const data = await resp.json();
-        showStatus(btn, data.message || data.detail || 'Done', data.success ? 'success' : 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to give up on item'), 'error');
+            return;
+        }
+        showStatus(btn, data.message || data.detail || (data.success ? 'Done' : getActionErrorMessage(resp, data, 'Failed to give up on item')), data.success ? 'success' : 'error');
         if (data.success) reloadPreservingScroll();
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -295,11 +351,15 @@ async function enableEcho(echoId, btn) {
 async function toggleEcho(echoId, btn) {
     try {
         const resp = await fetch(`/api/echoes/${echoId}/toggle`, { method: 'POST' });
-        const data = await resp.json();
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle echo'), 'error');
+            return;
+        }
         if (data.success) {
             reloadPreservingScroll();
         } else {
-            showStatus(btn, data.detail || data.error || 'Failed to toggle echo', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to toggle echo'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -1702,9 +1762,9 @@ async function readerSubmitCompose(form, isEnqueue = false) {
 async function queuePostNow(postId, btn) {
     try {
         const resp = await fetch(`/api/queue/${postId}/post-now`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, data.detail || 'Dispatch failed', 'error');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Dispatch failed'), 'error');
             return;
         }
         if (data.success) {
@@ -1712,7 +1772,7 @@ async function queuePostNow(postId, btn) {
             if (row) row.remove();
             readerToast('Post dispatched successfully' + (data.post_url ? ' — view in History' : ''));
         } else {
-            showStatus(btn, 'Post failed', 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Post failed'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');

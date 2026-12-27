@@ -7017,6 +7017,158 @@ def _tumblr_echo_fields(
     return state, tags
 
 
+def _validate_echo_form(
+    *,
+    uid: int,
+    destination_type: str,
+    account_id: int | None,
+    email_account_id: int | None,
+    bluesky_account_id: int | None,
+    microblog_account_id: int | None,
+    matrix_account_id: int | None,
+    discord_account_id: int | None,
+    telegram_account_id: int | None,
+    webhook_account_id: int | None,
+    github_account_id: int | None,
+    tumblr_account_id: int | None,
+    github_path: str,
+    github_commit: str,
+    tumblr_state: str,
+    tumblr_tags: str,
+    template: str,
+    visibility: str,
+    filter_keywords: str,
+    filter_mode: str,
+    content_warning: str,
+    attach_image: str,
+    render_html: str,
+    use_markdown: str,
+    delivery_mode: str,
+    drip_limit: int,
+    enabled: str,
+) -> dict:
+    """Validate and normalize echo form fields shared by add_echo and edit_echo."""
+    if destination_type not in VALID_DEST_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid destination type")
+    if visibility not in VALID_VISIBILITY:
+        raise HTTPException(status_code=400, detail="Invalid visibility")
+    if filter_mode not in VALID_FILTER_MODES:
+        raise HTTPException(status_code=400, detail="Invalid filter mode")
+    if delivery_mode not in VALID_DELIVERY_MODES:
+        raise HTTPException(status_code=400, detail="Invalid delivery mode")
+    # GitHub echoes clamp silently instead of erroring: digest is email-only
+    # (github delivery is per-item file writes, so digest collapses to
+    # instant) and file bodies never carry feed images.
+    if destination_type == "github":
+        if delivery_mode == "digest":
+            delivery_mode = "instant"
+        attach_image = ""
+    # Digest mode is email-only
+    if delivery_mode == "digest" and destination_type != "email":
+        raise HTTPException(status_code=400, detail="Digest mode is only available for email destinations")
+    if drip_limit < 0 or drip_limit > 1000:
+        raise HTTPException(status_code=400, detail="Drip limit must be between 0 and 1000")
+    if settings.MULTI:
+        with get_db() as db:
+            drip_limit = plans.clamp_drip_limit(drip_limit, _user_plan(db, uid))
+
+    # render_html applies only to instant email/Matrix echoes: the rendered
+    # template (which may embed ingest-sanitized {{ content_html }}) becomes
+    # the email HTML part or the Matrix formatted_body. Digests stay
+    # text-only and other destinations speak plain text, so the flag clamps
+    # off there rather than erroring.
+    is_render_html = (
+        1 if render_html in ("1", "true", "on")
+        and destination_type in ("email", "matrix")
+        and delivery_mode == "instant"
+        else 0
+    )
+    # use_markdown applies only to Mastodon destinations (GoToSocial parses
+    # content_type=text/markdown; stock Mastodon ignores the field).
+    is_use_markdown = (
+        1 if use_markdown in ("1", "true", "on")
+        and destination_type == "mastodon"
+        else 0
+    )
+
+    _validate_echo_template(template)
+
+    # Resolve destination_id based on type
+    destination_fields = {
+        "mastodon": ("account_id", account_id),
+        "email": ("email_account_id", email_account_id),
+        "bluesky": ("bluesky_account_id", bluesky_account_id),
+        "microblog": ("microblog_account_id", microblog_account_id),
+        "matrix": ("matrix_account_id", matrix_account_id),
+        "discord": ("discord_account_id", discord_account_id),
+        "telegram": ("telegram_account_id", telegram_account_id),
+        "webhook": ("webhook_account_id", webhook_account_id),
+        "github": ("github_account_id", github_account_id),
+        "tumblr": ("tumblr_account_id", tumblr_account_id),
+    }
+    dest_entry = destination_fields.get(destination_type)
+    if dest_entry is None:
+        # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
+        # future destination type cannot silently fall through.
+        raise HTTPException(status_code=400, detail="Invalid destination type")
+    field_name, destination_id = dest_entry
+    if not destination_id:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} required for {destination_type} destination",
+        )
+
+    github_path_value, github_commit_value = _github_echo_fields(
+        destination_type, github_path, github_commit
+    )
+    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
+        destination_type, tumblr_state, tumblr_tags
+    )
+
+    return {
+        "destination_id": destination_id,
+        "delivery_mode": delivery_mode,
+        "drip_limit": drip_limit,
+        "filter_keywords": filter_keywords.strip(),
+        "content_warning": content_warning.strip(),
+        "is_attach_image": 1 if attach_image else 0,
+        "is_render_html": is_render_html,
+        "is_use_markdown": is_use_markdown,
+        "is_enabled": 1 if enabled else 0,
+        "github_path": github_path_value,
+        "github_commit": github_commit_value,
+        "tumblr_state": tumblr_state_value,
+        "tumblr_tags": tumblr_tags_value,
+    }
+
+
+def _verify_echo_ownership(
+    db,
+    uid: int,
+    feed_id: int,
+    destination_type: str,
+    destination_id: int,
+) -> None:
+    """Verify that the active feed and destination both belong to uid."""
+    # Ownership: the feed and the destination must belong to this user.
+    feed = db.execute(
+        "SELECT id FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+        (feed_id, uid),
+    ).fetchone()
+    if not feed:
+        raise HTTPException(status_code=404, detail="Feed not found")
+    # No destination cap here: connecting accounts is capped at connect time
+    # (_check_destination_cap); creating or editing an echo only ever
+    # references destinations that already exist.
+    dest_table = DESTINATION_TABLES_BY_TYPE[destination_type]
+    dest = db.execute(
+        f"SELECT id FROM {dest_table} WHERE id = ? AND user_id = ?",
+        (destination_id, uid),
+    ).fetchone()
+    if not dest:
+        raise HTTPException(status_code=404, detail="Destination not found")
+
+
 @app.post("/api/echoes")
 async def add_echo(
     request: Request,
@@ -7050,124 +7202,37 @@ async def add_echo(
     return_to: str = Form("/echoes"),
 ):
     uid = current_user_id(request)
-    if destination_type not in VALID_DEST_TYPES:
-        raise HTTPException(status_code=400, detail=f"Invalid destination type")
-    if visibility not in VALID_VISIBILITY:
-        raise HTTPException(status_code=400, detail=f"Invalid visibility")
-    if filter_mode not in VALID_FILTER_MODES:
-        raise HTTPException(status_code=400, detail=f"Invalid filter mode")
-    if delivery_mode not in VALID_DELIVERY_MODES:
-        raise HTTPException(status_code=400, detail="Invalid delivery mode")
-    # GitHub echoes clamp silently instead of erroring: digest is email-only
-    # (github delivery is per-item file writes, so digest collapses to
-    # instant) and file bodies never carry feed images.
-    if destination_type == "github":
-        if delivery_mode == "digest":
-            delivery_mode = "instant"
-        attach_image = ""
-    # Digest mode is email-only
-    if delivery_mode == "digest" and destination_type != "email":
-        raise HTTPException(status_code=400, detail="Digest mode is only available for email destinations")
-    if drip_limit < 0 or drip_limit > 1000:
-        raise HTTPException(status_code=400, detail="Drip limit must be between 0 and 1000")
-    if settings.MULTI:
-        with get_db() as db:
-            drip_limit = plans.clamp_drip_limit(drip_limit, _user_plan(db, current_user_id(request)))
-
-    # render_html applies only to instant email/Matrix echoes: the rendered
-    # template (which may embed ingest-sanitized {{ content_html }}) becomes
-    # the email HTML part or the Matrix formatted_body. Digests stay
-    # text-only and other destinations speak plain text, so the flag clamps
-    # off there rather than erroring.
-    is_render_html = (
-        1 if render_html in ("1", "true", "on")
-        and destination_type in ("email", "matrix")
-        and delivery_mode == "instant"
-        else 0
+    validated = _validate_echo_form(
+        uid=uid,
+        destination_type=destination_type,
+        account_id=account_id,
+        email_account_id=email_account_id,
+        bluesky_account_id=bluesky_account_id,
+        microblog_account_id=microblog_account_id,
+        matrix_account_id=matrix_account_id,
+        discord_account_id=discord_account_id,
+        telegram_account_id=telegram_account_id,
+        webhook_account_id=webhook_account_id,
+        github_account_id=github_account_id,
+        tumblr_account_id=tumblr_account_id,
+        github_path=github_path,
+        github_commit=github_commit,
+        tumblr_state=tumblr_state,
+        tumblr_tags=tumblr_tags,
+        template=template,
+        visibility=visibility,
+        filter_keywords=filter_keywords,
+        filter_mode=filter_mode,
+        content_warning=content_warning,
+        attach_image=attach_image,
+        render_html=render_html,
+        use_markdown=use_markdown,
+        delivery_mode=delivery_mode,
+        drip_limit=drip_limit,
+        enabled=enabled,
     )
-    # use_markdown applies only to Mastodon destinations (GoToSocial parses
-    # content_type=text/markdown; stock Mastodon ignores the field).
-    is_use_markdown = (
-        1 if use_markdown in ("1", "true", "on")
-        and destination_type == "mastodon"
-        else 0
-    )
-
-    _validate_echo_template(template)
-
-    # Resolve destination_id based on type
-    if destination_type == "mastodon":
-        destination_id = account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="account_id required for mastodon destination")
-    elif destination_type == "email":
-        destination_id = email_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="email_account_id required for email destination")
-    elif destination_type == "bluesky":
-        destination_id = bluesky_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="bluesky_account_id required for bluesky destination")
-    elif destination_type == "microblog":
-        destination_id = microblog_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="microblog_account_id required for microblog destination")
-    elif destination_type == "matrix":
-        destination_id = matrix_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="matrix_account_id required for matrix destination")
-    elif destination_type == "discord":
-        destination_id = discord_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="discord_account_id required for discord destination")
-    elif destination_type == "telegram":
-        destination_id = telegram_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="telegram_account_id required for telegram destination")
-    elif destination_type == "webhook":
-        destination_id = webhook_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="webhook_account_id required for webhook destination")
-    elif destination_type == "github":
-        destination_id = github_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="github_account_id required for github destination")
-    elif destination_type == "tumblr":
-        destination_id = tumblr_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="tumblr_account_id required for tumblr destination")
-    else:
-        # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
-        # future destination type cannot silently fall through.
-        raise HTTPException(status_code=400, detail="Invalid destination type")
-
-    github_path_value, github_commit_value = _github_echo_fields(
-        destination_type, github_path, github_commit
-    )
-    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
-        destination_type, tumblr_state, tumblr_tags
-    )
-
-    is_enabled = 1 if enabled else 0
-    is_attach_image = 1 if attach_image else 0
     with get_db() as db:
-        # Ownership: the feed and the destination must belong to this user.
-        feed = db.execute(
-            "SELECT id FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-            (feed_id, uid),
-        ).fetchone()
-        if not feed:
-            raise HTTPException(status_code=404, detail="Feed not found")
-        # No destination cap here: connecting accounts is capped at
-        # connect time (_check_destination_cap); editing an existing echo
-        # only ever references destinations that already exist.
-        dest_table = DESTINATION_TABLES_BY_TYPE[destination_type]
-        dest = db.execute(
-            f"SELECT id FROM {dest_table} WHERE id = ? AND user_id = ?",
-            (destination_id, uid),
-        ).fetchone()
-        if not dest:
-            raise HTTPException(status_code=404, detail="Destination not found")
+        _verify_echo_ownership(db, uid, feed_id, destination_type, validated["destination_id"])
 
         db.execute(
             """INSERT INTO echoes (feed_id, destination_type, destination_id, template, visibility,
@@ -7175,10 +7240,13 @@ async def add_echo(
                                    render_html, use_markdown, delivery_mode, drip_limit, enabled,
                                    github_path, github_commit, tumblr_state, tumblr_tags, user_id)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (feed_id, destination_type, destination_id, template, visibility,
-             filter_keywords.strip(), filter_mode, content_warning.strip(), is_attach_image,
-             is_render_html, is_use_markdown, delivery_mode, drip_limit, is_enabled,
-             github_path_value, github_commit_value, tumblr_state_value, tumblr_tags_value, uid),
+            (feed_id, destination_type, validated["destination_id"], template, visibility,
+             validated["filter_keywords"], filter_mode, validated["content_warning"],
+             validated["is_attach_image"], validated["is_render_html"],
+             validated["is_use_markdown"], validated["delivery_mode"],
+             validated["drip_limit"], validated["is_enabled"],
+             validated["github_path"], validated["github_commit"],
+             validated["tumblr_state"], validated["tumblr_tags"], uid),
         )
     # Return to the originating surface. Allowlist rather than prefix checks:
     # the WHATWG URL parser treats backslashes as slashes, so a prefix check
@@ -7311,105 +7379,36 @@ async def edit_echo(
     drip_limit: int = Form(0),
     enabled: str = Form(""),
 ):
-    if destination_type not in VALID_DEST_TYPES:
-        raise HTTPException(status_code=400, detail=f"Invalid destination type")
-    if visibility not in VALID_VISIBILITY:
-        raise HTTPException(status_code=400, detail=f"Invalid visibility")
-    if filter_mode not in VALID_FILTER_MODES:
-        raise HTTPException(status_code=400, detail=f"Invalid filter mode")
-    if delivery_mode not in VALID_DELIVERY_MODES:
-        raise HTTPException(status_code=400, detail="Invalid delivery mode")
-    # GitHub echoes clamp silently instead of erroring: digest is email-only
-    # (github delivery is per-item file writes, so digest collapses to
-    # instant) and file bodies never carry feed images.
-    if destination_type == "github":
-        if delivery_mode == "digest":
-            delivery_mode = "instant"
-        attach_image = ""
-    if delivery_mode == "digest" and destination_type != "email":
-        raise HTTPException(status_code=400, detail="Digest mode is only available for email destinations")
-    if drip_limit < 0 or drip_limit > 1000:
-        raise HTTPException(status_code=400, detail="Drip limit must be between 0 and 1000")
-    if settings.MULTI:
-        with get_db() as db:
-            drip_limit = plans.clamp_drip_limit(drip_limit, _user_plan(db, current_user_id(request)))
-
-    # render_html applies only to instant email/Matrix echoes: the rendered
-    # template (which may embed ingest-sanitized {{ content_html }}) becomes
-    # the email HTML part or the Matrix formatted_body. Digests stay
-    # text-only and other destinations speak plain text, so the flag clamps
-    # off there rather than erroring.
-    is_render_html = (
-        1 if render_html in ("1", "true", "on")
-        and destination_type in ("email", "matrix")
-        and delivery_mode == "instant"
-        else 0
-    )
-    # use_markdown applies only to Mastodon destinations (GoToSocial parses
-    # content_type=text/markdown; stock Mastodon ignores the field).
-    is_use_markdown = (
-        1 if use_markdown in ("1", "true", "on")
-        and destination_type == "mastodon"
-        else 0
-    )
-
-    _validate_echo_template(template)
-
-    if destination_type == "mastodon":
-        destination_id = account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="account_id required for mastodon destination")
-    elif destination_type == "email":
-        destination_id = email_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="email_account_id required for email destination")
-    elif destination_type == "bluesky":
-        destination_id = bluesky_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="bluesky_account_id required for bluesky destination")
-    elif destination_type == "microblog":
-        destination_id = microblog_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="microblog_account_id required for microblog destination")
-    elif destination_type == "matrix":
-        destination_id = matrix_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="matrix_account_id required for matrix destination")
-    elif destination_type == "discord":
-        destination_id = discord_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="discord_account_id required for discord destination")
-    elif destination_type == "telegram":
-        destination_id = telegram_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="telegram_account_id required for telegram destination")
-    elif destination_type == "webhook":
-        destination_id = webhook_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="webhook_account_id required for webhook destination")
-    elif destination_type == "github":
-        destination_id = github_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="github_account_id required for github destination")
-    elif destination_type == "tumblr":
-        destination_id = tumblr_account_id
-        if not destination_id:
-            raise HTTPException(status_code=400, detail="tumblr_account_id required for tumblr destination")
-    else:
-        # Unreachable (VALID_DEST_TYPES is checked above), kept explicit so a
-        # future destination type cannot silently fall through.
-        raise HTTPException(status_code=400, detail="Invalid destination type")
-
-    github_path_value, github_commit_value = _github_echo_fields(
-        destination_type, github_path, github_commit
-    )
-    tumblr_state_value, tumblr_tags_value = _tumblr_echo_fields(
-        destination_type, tumblr_state, tumblr_tags
-    )
-
-    is_enabled = 1 if enabled else 0
-    is_attach_image = 1 if attach_image else 0
     uid = current_user_id(request)
+    validated = _validate_echo_form(
+        uid=uid,
+        destination_type=destination_type,
+        account_id=account_id,
+        email_account_id=email_account_id,
+        bluesky_account_id=bluesky_account_id,
+        microblog_account_id=microblog_account_id,
+        matrix_account_id=matrix_account_id,
+        discord_account_id=discord_account_id,
+        telegram_account_id=telegram_account_id,
+        webhook_account_id=webhook_account_id,
+        github_account_id=github_account_id,
+        tumblr_account_id=tumblr_account_id,
+        github_path=github_path,
+        github_commit=github_commit,
+        tumblr_state=tumblr_state,
+        tumblr_tags=tumblr_tags,
+        template=template,
+        visibility=visibility,
+        filter_keywords=filter_keywords,
+        filter_mode=filter_mode,
+        content_warning=content_warning,
+        attach_image=attach_image,
+        render_html=render_html,
+        use_markdown=use_markdown,
+        delivery_mode=delivery_mode,
+        drip_limit=drip_limit,
+        enabled=enabled,
+    )
     with get_db() as db:
         echo = db.execute(
             "SELECT * FROM echoes WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
@@ -7417,23 +7416,7 @@ async def edit_echo(
         ).fetchone()
         if not echo:
             raise HTTPException(status_code=404, detail="Echo not found")
-        # Ownership: the new feed and destination must belong to this user.
-        feed = db.execute(
-            "SELECT id FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-            (feed_id, uid),
-        ).fetchone()
-        if not feed:
-            raise HTTPException(status_code=404, detail="Feed not found")
-        # No destination cap here: connecting accounts is capped at
-        # connect time (_check_destination_cap); editing an existing echo
-        # only ever references destinations that already exist.
-        dest_table = DESTINATION_TABLES_BY_TYPE[destination_type]
-        dest = db.execute(
-            f"SELECT id FROM {dest_table} WHERE id = ? AND user_id = ?",
-            (destination_id, uid),
-        ).fetchone()
-        if not dest:
-            raise HTTPException(status_code=404, detail="Destination not found")
+        _verify_echo_ownership(db, uid, feed_id, destination_type, validated["destination_id"])
         db.execute(
             """UPDATE echoes SET feed_id = ?, destination_type = ?, destination_id = ?,
                template = ?, visibility = ?, filter_keywords = ?, filter_mode = ?,
@@ -7443,16 +7426,19 @@ async def edit_echo(
                tumblr_state = ?, tumblr_tags = ?,
                enabled = ?
                WHERE id = ? AND user_id = ?""",
-            (feed_id, destination_type, destination_id, template, visibility,
-             filter_keywords.strip(), filter_mode, content_warning.strip(), is_attach_image,
-             is_render_html, is_use_markdown, delivery_mode, drip_limit,
-             github_path_value, github_commit_value,
-             tumblr_state_value, tumblr_tags_value,
-             is_enabled, echo_id, uid),
+            (feed_id, destination_type, validated["destination_id"], template, visibility,
+             validated["filter_keywords"], filter_mode, validated["content_warning"],
+             validated["is_attach_image"], validated["is_render_html"],
+             validated["is_use_markdown"], validated["delivery_mode"],
+             validated["drip_limit"],
+             validated["github_path"], validated["github_commit"],
+             validated["tumblr_state"], validated["tumblr_tags"],
+             validated["is_enabled"], echo_id, uid),
         )
         if (
             echo["booster_enabled"]
-            and (echo["destination_type"], echo["destination_id"]) != (destination_type, destination_id)
+            and (echo["destination_type"], echo["destination_id"])
+            != (destination_type, validated["destination_id"])
         ):
             # Per-echo boost does not survive a destination change: a stale
             # flag must not silently attach to a different destination (and

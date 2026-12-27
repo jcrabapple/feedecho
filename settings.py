@@ -151,8 +151,13 @@ SCRYPT_CONCURRENCY = max(1, _env_int("SCRYPT_CONCURRENCY", 4))
 # PostgreSQL connection pool sizing (multi mode with DATABASE_URL).
 # Ignored in SQLite mode, which reuses one connection per thread.
 DB_POOL_MIN = max(1, _env_int("DB_POOL_MIN", 2))
-DB_POOL_MAX = max(DB_POOL_MIN, _env_int("DB_POOL_MAX", 10))
+DB_POOL_MAX = max(DB_POOL_MIN, _env_int("DB_POOL_MAX", 20))
 DB_POOL_TIMEOUT = max(1, _env_int("DB_POOL_TIMEOUT", 30))
+
+# Cap on concurrent feed polling workers in check_all_feeds. Default 8
+# balances sweep latency against SQLite write contention and PostgreSQL
+# connection pool headroom. Tune via FEEDECHO_POLL_CONCURRENCY (min 1).
+POLL_CONCURRENCY = max(1, _env_int("POLL_CONCURRENCY", 8))
 
 # ── Plan limits (hosted mode) ────────────────────────────────────────────────
 #

@@ -177,6 +177,65 @@ def _pick_pinned_addr(addrs: list[str]) -> str:
     return addrs[0]
 
 
+def resolve_public_host(host: str) -> str:
+    """Validate a hostname or literal IP and return a single pinned public IP.
+
+    Accepts hostnames, literal IPv4 addresses, and raw or bracketed IPv6
+    literals. Rejects malformed hosts (empty, whitespace, embedded port,
+    userinfo, or URL components) and rejects any hostname if any resolved
+    address fails ``_is_blocked_ip``. Resolves DNS at most once so callers
+    can dial the returned IP directly without a second lookup.
+    """
+    raw = host.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        raise SSRFError("Blocked: invalid or empty hostname")
+
+    bracketed = raw.startswith("[") and raw.endswith("]")
+    candidate = raw[1:-1] if bracketed else raw
+
+    try:
+        ip = ipaddress.ip_address(candidate)
+    except ValueError:
+        if bracketed or "[" in raw or "]" in raw:
+            raise SSRFError(f"Blocked: invalid hostname '{host}'")
+    else:
+        if _is_blocked_ip(ip):
+            raise SSRFError(f"Blocked: IP address {ip} is in a private/reserved range")
+        return str(ip)
+
+    try:
+        parsed = urlparse(f"http://{raw}")
+    except ValueError as exc:
+        raise SSRFError(f"Blocked: invalid hostname '{host}'") from exc
+
+    hostname = parsed.hostname
+    if (
+        not hostname
+        or parsed.username
+        or parsed.password
+        or parsed.port is not None
+        or parsed.path
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or parsed.netloc.lower() != hostname
+    ):
+        raise SSRFError(f"Blocked: invalid hostname '{host}'")
+
+    addrs = _resolve_addrs(hostname)
+    if not addrs:
+        raise SSRFError(f"Blocked: cannot resolve hostname '{hostname}'")
+
+    for addr in addrs:
+        if _is_blocked_ip(ipaddress.ip_address(addr)):
+            raise SSRFError(
+                f"Blocked: hostname '{hostname}' resolves to "
+                f"private/reserved IP {addr}"
+            )
+
+    return _pick_pinned_addr(addrs)
+
+
 class PinningNetworkBackend:
     """httpcore NetworkBackend that dials pre-validated addresses.
 
@@ -1131,21 +1190,30 @@ def _absoluteize_urls(html_str: str, base: str) -> str:
     sanitizer guarantees the only URL-carrying attributes are a[href] and
     img[src], so the substitution is anchored to those opening tags — plain
     text and code blocks containing `href="..."` prose are never touched.
-    Runs at ingest, right after sanitization. ``base`` must itself be an
-    http(s) URL, or nothing is rewritten (urljoin against a hostile scheme
-    could smuggle non-http URLs past the sanitizer's scheme allowlist).
+    ``base`` must itself be an http(s) URL, or nothing is rewritten (urljoin
+    against a hostile scheme could smuggle non-http URLs past the sanitizer's
+    scheme allowlist). Resolved URLs are HTML-escaped before interpolation so
+    quotes or angle brackets in ``base`` cannot break out of the attribute.
     """
-    if not html_str or not base or not base.startswith(("http://", "https://")):
+    if not html_str or not base:
+        return html_str
+    base = base.strip()
+    if not base.lower().startswith(("http://", "https://")):
         return html_str
 
     def _resolve(match: re.Match) -> str:
         prefix, attr, quote, url = (
             match.group(1), match.group(2), match.group(3), match.group(4),
         )
-        if not url or url.startswith(("http://", "https://", "#", "mailto:", "cid:")):
+        raw_url = html.unescape(url).strip()
+        if not raw_url or raw_url.lower().startswith(("http://", "https://", "#", "mailto:", "cid:")):
             return match.group(0)
+        resolved = urljoin(base, raw_url)
+        if not resolved.lower().startswith(("http://", "https://")):
+            return match.group(0)
+        escaped = html.escape(resolved, quote=True)
         # prefix already ends with 'href=' / 'src=' — only the value is replaced.
-        return f'{prefix}{quote}{urljoin(base, url)}{quote}'
+        return f'{prefix}{quote}{escaped}{quote}'
 
     return re.sub(
         r'(<(?:a|img)\b[^>]*?\b(href|src)=)(["\'])([^"\']*)\3',
@@ -1155,9 +1223,12 @@ def _absoluteize_urls(html_str: str, base: str) -> str:
 
 
 def prepare_content_html(raw, base) -> str:
-    """Sanitize then resolve relative URLs — the full ingest pipeline."""
+    """Sanitize, resolve relative URLs, and re-sanitize — the full ingest pipeline."""
     base = base if isinstance(base, str) else ""
-    return _absoluteize_urls(sanitize_html(raw), base)
+    sanitized = sanitize_html(raw)
+    if not sanitized:
+        return ""
+    return sanitize_html(_absoluteize_urls(sanitized, base))
 
 
 def sanitize_html(html_str) -> str:

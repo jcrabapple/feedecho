@@ -93,7 +93,7 @@ class TestEnvPassthrough:
         _clean_env(monkeypatch)
         s = _reload_settings()
         assert s.DB_POOL_MIN == 2
-        assert s.DB_POOL_MAX == 10
+        assert s.DB_POOL_MAX == 20
         assert s.DB_POOL_TIMEOUT == 30
 
     def test_db_pool_custom_overrides(self, monkeypatch):
@@ -115,6 +115,33 @@ class TestEnvPassthrough:
         assert s.DB_POOL_MIN == 8
         assert s.DB_POOL_MAX == 8
         assert s.DB_POOL_TIMEOUT == 1
+
+    def test_poll_concurrency_default(self, monkeypatch):
+        _clean_env(monkeypatch)
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 8
+
+    def test_poll_concurrency_custom_and_min_clamp(self, monkeypatch):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "12")
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 12
+
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "0")
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 1
+
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "-4")
+        s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 1
+
+    def test_poll_concurrency_invalid_falls_back_to_default(self, monkeypatch, caplog):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("FEEDECHO_POLL_CONCURRENCY", "not-an-int")
+        with caplog.at_level("WARNING", logger="feedecho"):
+            s = _reload_settings()
+        assert s.POLL_CONCURRENCY == 8
+        assert any("FEEDECHO_POLL_CONCURRENCY" in r.message for r in caplog.records)
 
 
 class TestValidateConfig:

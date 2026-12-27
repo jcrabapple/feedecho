@@ -517,12 +517,14 @@ class TestSqliteConnectionPooling:
         import database
 
         worker_conns = []
+        released = threading.Event()
         done = threading.Event()
 
         def worker():
             with database.get_db() as db:
                 worker_conns.append(db)
                 db.execute("SELECT 1").fetchone()
+            released.set()
             done.wait(timeout=5)
 
         t = threading.Thread(target=worker)
@@ -530,9 +532,7 @@ class TestSqliteConnectionPooling:
         try:
             with database.get_db() as main_conn:
                 main_conn.execute("SELECT 1").fetchone()
-            # Wait until worker finishes its get_db() block.
-            while not worker_conns:
-                pass
+            assert released.wait(timeout=5)
             database.close_db_pool()
             with pytest.raises(sqlite3.ProgrammingError):
                 main_conn.execute("SELECT 1")
@@ -576,6 +576,16 @@ class TestPostgresPoolLifecycleMocked:
             def close(self):
                 self.closed = True
 
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                if exc_type is None:
+                    self.commit()
+                else:
+                    self.rollback()
+                return False
+
         class FakeConnectionPool:
             @staticmethod
             def check_connection(conn):
@@ -593,7 +603,8 @@ class TestPostgresPoolLifecycleMocked:
             def connection(self):
                 assert not self.closed
                 self.borrow_count += 1
-                yield self.conn
+                with self.conn:
+                    yield self.conn
 
             def close(self):
                 self.closed = True

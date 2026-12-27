@@ -110,7 +110,11 @@ from scheduler import (
     check_feed,
     process_echo,
     next_free_slot,
+    resolve_queued_post_echo,
+    build_queued_post_item,
+    dispatch_queued_post,
 )
+_SCHEDULER_PROCESS_ECHO = process_echo
 from oauth import get_authorize_url, exchange_code, verify_state
 from email_sender import get_smtp_settings, test_smtp_connection
 from utils import is_valid_email
@@ -2348,65 +2352,18 @@ def queue_post_now(request: Request, post_id: int):
         ).fetchone()
 
         # Reuse the echo_id stored at enqueue time if available (idempotency)
-        if row["echo_id"]:
-            echo = db.execute("SELECT * FROM echoes WHERE id = ?", (row["echo_id"],)).fetchone()
-            if echo:
-                echo_id = echo["id"]
-            else:
-                echo_id = db.execute(
-                    """INSERT INTO echoes (feed_id, destination_type, destination_id, template,
-                                           visibility, attach_image, enabled, one_shot, deleted_at, user_id)
-                    VALUES (?, ?, ?, '{{ title }}', ?, ?, 0, 1, ?, ?) RETURNING id""",
-                    (row["feed_id"], row["destination_type"], row["destination_id"],
-                     row["visibility"] or "public", row["attach_image"], now_utc, uid),
-                ).fetchone()["id"]
-                echo = db.execute("SELECT * FROM echoes WHERE id = ?", (echo_id,)).fetchone()
-        else:
-            echo_id = db.execute(
-                """INSERT INTO echoes (feed_id, destination_type, destination_id, template,
-                                       visibility, attach_image, enabled, one_shot, deleted_at, user_id)
-                VALUES (?, ?, ?, '{{ title }}', ?, ?, 0, 1, ?, ?) RETURNING id""",
-                (row["feed_id"], row["destination_type"], row["destination_id"],
-                 row["visibility"] or "public", row["attach_image"], now_utc, uid),
-            ).fetchone()["id"]
-            echo = db.execute("SELECT * FROM echoes WHERE id = ?", (echo_id,)).fetchone()
-            # Persist the echo_id so future operations reuse it
-            db.execute("UPDATE queued_posts SET echo_id = ? WHERE id = ?", (echo_id, post_id))
+        echo_id, echo = resolve_queued_post_echo(row, db=db, now_utc=now_utc)
 
-    item = {
-        "id": row["item_id"],
-        "title": "",
-        "link": "",
-        "summary": "",
-        "content": "",
-        "content_text": "",
-        "content_link": "",
-        "content_html": "",
-        "author": "",
-        "date": "",
-        "image_url": "",
-        "image_alt": row["image_alt"] or "",
-    }
-    if row["feed_item_id"]:
-        with get_db() as db:
-            fi = db.execute("SELECT * FROM feed_items WHERE id = ?", (row["feed_item_id"],)).fetchone()
-            if fi:
-                item.update({
-                    "title": fi["title"] or "",
-                    "link": fi["link"] or "",
-                    "summary": fi["summary"] or "",
-                    "content": fi["content"] or "",
-                    "content_html": (fi["content_html"] if "content_html" in fi.keys() else "") or "",
-                    "categories": categories_from_value(fi["categories"]) if "categories" in fi.keys() else {},
-                    "image_url": fi["image_url"] or "",
-                })
+    item = build_queued_post_item(row)
+    dispatch_fn = process_echo if process_echo is not _SCHEDULER_PROCESS_ECHO else None
 
     try:
-        ok = process_echo(
+        final_status, err_msg, pi_id, post_url = dispatch_queued_post(
             echo,
+            echo_id,
+            row,
             item,
-            feed_name=row["feed_name"] or "",
-            override_content=row["content"],
+            process_echo_fn=dispatch_fn,
         )
     except Exception as exc:
         with get_db() as db:
@@ -2421,13 +2378,6 @@ def queue_post_now(request: Request, post_id: int):
         return {"success": False, "status": "failed", "error": str(exc)}
 
     with get_db() as db:
-        pi = db.execute(
-            "SELECT id, status, post_url, error_message FROM posted_items WHERE echo_id = ? AND item_id = ?",
-            (echo_id, row["item_id"]),
-        ).fetchone()
-        final_status = "sent" if (pi and pi["status"] == "success") else "failed"
-        err_msg = pi["error_message"] if pi else "Unknown dispatch error"
-        pi_id = pi["id"] if pi else None
         db.execute(
             """
             UPDATE queued_posts
@@ -2439,7 +2389,7 @@ def queue_post_now(request: Request, post_id: int):
         )
 
     is_success = (final_status == "sent")
-    return {"success": is_success, "status": final_status, "post_url": pi["post_url"] if pi else None}
+    return {"success": is_success, "status": final_status, "post_url": post_url}
 
 
 @app.post("/api/queue/{post_id}/cancel")

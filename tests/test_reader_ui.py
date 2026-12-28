@@ -1059,5 +1059,552 @@ process.stdout.write(JSON.stringify({
         assert out["s5"]["assignedLocationOff"] == "http://localhost/reader"
 
 
+class TestClientHandlerHardening:
+    def test_mute_undo_compose_lock_body_retry_preview_and_poke_guards(self):
+        import json
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not available for JS handler test")
+
+        app_js_path = Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const appJsPath = process.argv[1];
+
+function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+        add: (...c) => c.forEach((x) => set.add(x)),
+        remove: (...c) => c.forEach((x) => set.delete(x)),
+        contains: (c) => set.has(c),
+        toggle: (c, f) => {
+            if (f === undefined) { if (set.has(c)) { set.delete(c); return false; } set.add(c); return true; }
+            if (f) { set.add(c); return true; }
+            set.delete(c); return false;
+        },
+        toArray: () => Array.from(set),
+    };
+}
+
+function makeEl(tag, opts = {}) {
+    const attrs = Object.assign({}, opts.attrs || {});
+    let _innerHTML = opts.innerHTML || '';
+    const el = {
+        tagName: tag.toUpperCase(),
+        id: opts.id || '',
+        value: opts.value || '',
+        checked: Boolean(opts.checked),
+        disabled: Boolean(opts.disabled),
+        textContent: opts.textContent || '',
+        get innerHTML() {
+            if (_innerHTML) return _innerHTML;
+            return this.children.map((c) => (c.nodeType === 3 ? c.textContent : c.innerHTML || '')).join('');
+        },
+        set innerHTML(v) { _innerHTML = String(v); },
+        type: opts.type || '',
+        href: opts.href || '',
+        style: {},
+        dataset: Object.assign({}, opts.dataset || {}),
+        classList: makeClassList(opts.classes || []),
+        parentElement: null,
+        children: [],
+        removed: false,
+        closed: false,
+        selected: false,
+        focused: false,
+        onclick: null,
+        get className() { return this.classList.toArray().join(' '); },
+        set className(v) {
+            this.classList = makeClassList(String(v || '').split(/\s+/).filter(Boolean));
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        appendChild(child) {
+            if (child && typeof child === 'object') child.parentElement = this;
+            this.children.push(child);
+            return child;
+        },
+        replaceChildren(...nodes) {
+            this.children = [];
+            for (const n of nodes) this.appendChild(n);
+        },
+        remove() {
+            this.removed = true;
+            if (this.parentElement && Array.isArray(this.parentElement.children)) {
+                this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+            }
+        },
+        close() { this.closed = true; },
+        select() { this.selected = true; },
+        focus() { this.focused = true; },
+        querySelector(sel) {
+            return this.querySelectorAll(sel)[0] || null;
+        },
+        querySelectorAll(sel) {
+            const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+            const matchesOne = (node, s) => {
+                if (!node || !node.tagName) return false;
+                if (s.startsWith('.')) return node.classList.contains(s.slice(1));
+                if (s === 'input[name="scope"]:checked') return node.tagName === 'INPUT' && node.getAttribute('name') === 'scope' && node.checked;
+                if (s === 'textarea[name="template"]') return node.tagName === 'TEXTAREA' && node.getAttribute('name') === 'template';
+                if (s === 'select[name="feed_id"]') return node.tagName === 'SELECT' && node.getAttribute('name') === 'feed_id';
+                if (s === 'select[name="destination_type"]') return node.tagName === 'SELECT' && node.getAttribute('name') === 'destination_type';
+                if (s === 'input[name="filter_keywords"]') return node.tagName === 'INPUT' && node.getAttribute('name') === 'filter_keywords';
+                if (s === 'select[name="filter_mode"]') return node.tagName === 'SELECT' && node.getAttribute('name') === 'filter_mode';
+                return node.tagName === s.toUpperCase();
+            };
+            const out = [];
+            const walk = (n) => {
+                for (const c of (n.children || [])) {
+                    if (parts.some((p) => matchesOne(c, p))) out.push(c);
+                    walk(c);
+                }
+            };
+            walk(this);
+            return out;
+        },
+        closest(sel) {
+            let cur = this;
+            while (cur) {
+                if (sel === 'form' && cur.tagName === 'FORM') return cur;
+                if (sel.startsWith('.') && cur.classList && cur.classList.contains(sel.slice(1))) return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        },
+    };
+    return el;
+}
+
+function makeSandbox() {
+    const byId = new Map();
+    const body = makeEl('body');
+    const timers = new Map();
+    let nextTimerId = 1;
+    let reloadCalls = 0;
+    let fetchHandler = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}) });
+
+    const doc = {
+        body,
+        getElementById: (id) => byId.get(id) || null,
+        querySelector: (sel) => doc.querySelectorAll(sel)[0] || null,
+        querySelectorAll: (sel) => {
+            if (sel === '#compose-destinations input[type="checkbox"]:checked') {
+                const container = byId.get('compose-destinations');
+                return container ? container.children.filter((c) => c.checked) : [];
+            }
+            return body.querySelectorAll(sel);
+        },
+        createElement: (tag) => makeEl(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+        addEventListener: () => {},
+    };
+    const sandbox = {
+        window: {
+            scrollY: 0,
+            location: { search: '', href: 'http://test.local/reader' },
+            addEventListener: () => {},
+            matchMedia: () => ({ matches: false }),
+        },
+        document: doc,
+        location: { reload: () => { reloadCalls += 1; } },
+        sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        navigator: { languages: ['en-US'] },
+        URLSearchParams,
+        FormData: class FakeFormData {
+            constructor() { this.entries = []; }
+            append(k, v) { this.entries.push([k, v]); }
+        },
+        fetch: (...args) => fetchHandler(...args),
+        setTimeout: (fn, ms) => {
+            const id = nextTimerId++;
+            timers.set(id, { fn, ms, cleared: false });
+            return id;
+        },
+        clearTimeout: (id) => {
+            const t = timers.get(id);
+            if (t) { t.cleared = true; timers.delete(id); }
+        },
+        console,
+    };
+    sandbox.window.document = doc;
+    sandbox.window.location = sandbox.location;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), sandbox, { filename: 'app.js' });
+    sandbox.readerSyncDrawerViewport = () => {};
+    sandbox.readerToast = () => {};
+    return {
+        sandbox,
+        byId,
+        body,
+        timers,
+        getReloadCalls: () => reloadCalls,
+        setFetch: (fn) => { fetchHandler = fn; },
+    };
+}
+
+function makeDeferred() {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+}
+
+async function runAll() {
+    // 1. Mute undo deferral: timeout reload, undo cancels reload and waits for unmute, second mute replaces prior timer/toast
+    const m1 = makeSandbox();
+    const muteDialog = makeEl('dialog', { id: 'reader-mute-dialog' });
+    const muteForm = makeEl('form');
+    const muteBtn = makeEl('button', { id: 'mute-submit-btn', textContent: 'Mute' });
+    const muteItemId = makeEl('input', { id: 'mute-item-id', value: '7' });
+    const mutePhrase = makeEl('input', { id: 'mute-phrase-input', value: 'sponsored' });
+    const scopeInput = makeEl('input', { attrs: { name: 'scope' }, value: 'feed', checked: true });
+    muteForm.appendChild(scopeInput);
+    muteForm.appendChild(muteBtn);
+    m1.byId.set('reader-mute-dialog', muteDialog);
+    m1.byId.set('mute-submit-btn', muteBtn);
+    m1.byId.set('mute-item-id', muteItemId);
+    m1.byId.set('mute-phrase-input', mutePhrase);
+
+    const unmuteCalls = [];
+    const unmuteDeferreds = [];
+    m1.setFetch(async (url, opts) => {
+        if (url === '/api/reader/7/mute') {
+            return { ok: true, status: 200, json: async () => ({ affected_feed_ids: [1, 2] }) };
+        }
+        if (url === '/api/reader/unmute') {
+            unmuteCalls.push(opts.body.toString());
+            const d = makeDeferred();
+            unmuteDeferreds.push(d);
+            return d.promise;
+        }
+        throw new Error('unexpected url: ' + url);
+    });
+
+    await m1.sandbox.readerSubmitMute(muteForm);
+    const muteImmediateReloads = m1.getReloadCalls();
+    const muteToastsAfterFirst = m1.body.querySelectorAll('.reader-undo-toast').length;
+    const firstTimerCount = m1.timers.size;
+    const firstTimerMs = Array.from(m1.timers.values())[0]?.ms;
+
+    // Second mute before first timer fires batches undo and refreshes timer
+    mutePhrase.value = 'promo';
+    await m1.sandbox.readerSubmitMute(muteForm);
+    const muteToastsAfterSecond = m1.body.querySelectorAll('.reader-undo-toast').length;
+    const timerCountAfterSecond = m1.timers.size;
+
+    // Click Undo on the active toast: cancels timer, waits for all /api/reader/unmute calls, then reloads
+    const activeToast = m1.body.querySelector('.reader-undo-toast');
+    const undoBtn = activeToast.querySelector('button');
+    const undoPromise = undoBtn.onclick();
+    const timersAfterUndoClick = m1.timers.size;
+    const reloadsBeforeUnmuteResolves = m1.getReloadCalls();
+    while (unmuteDeferreds.length < 2) {
+        if (unmuteDeferreds.length === 1) {
+            unmuteDeferreds[0].resolve({ ok: true, status: 200, json: async () => ({}) });
+        }
+        await Promise.resolve();
+    }
+    unmuteDeferreds[1].resolve({ ok: true, status: 200, json: async () => ({}) });
+    await undoPromise;
+    const reloadsAfterUnmuteResolves = m1.getReloadCalls();
+
+    // Also verify natural 6s expiry triggers reload
+    const m2 = makeSandbox();
+    m2.sandbox.readerMuteUndoToast('deal', [3]);
+    const reloadsBeforeExpiry = m2.getReloadCalls();
+    const expiryEntry = Array.from(m2.timers.values())[0];
+    expiryEntry.fn();
+    const reloadsAfterExpiry = m2.getReloadCalls();
+
+    // 2. Compose dual-button busy lock
+    const c = makeSandbox();
+    const composeActions = makeEl('div');
+    const submitBtn = makeEl('button', { id: 'compose-submit-btn', textContent: 'Post now' });
+    const queueBtn = makeEl('button', { id: 'compose-queue-btn', textContent: 'Add to queue' });
+    composeActions.appendChild(queueBtn);
+    composeActions.appendChild(submitBtn);
+    const destWrap = makeEl('div', { id: 'compose-destinations' });
+    destWrap.appendChild(makeEl('input', { value: 'mastodon:1', checked: true }));
+    const composeItemId = makeEl('input', { id: 'compose-item-id', value: '12' });
+    const composeBody = makeEl('textarea', { id: 'compose-body', value: 'Hello world' });
+    const composeResults = makeEl('div', { id: 'compose-results' });
+    c.byId.set('compose-submit-btn', submitBtn);
+    c.byId.set('compose-queue-btn', queueBtn);
+    c.byId.set('compose-destinations', destWrap);
+    c.byId.set('compose-item-id', composeItemId);
+    c.byId.set('compose-body', composeBody);
+    c.byId.set('compose-results', composeResults);
+
+    let composeFetchCount = 0;
+    const composeDef = makeDeferred();
+    c.setFetch(async () => {
+        composeFetchCount += 1;
+        return composeDef.promise;
+    });
+    const pCompose = c.sandbox.readerSubmitCompose(makeEl('form'), false);
+    // Try clicking sibling queue button while Post now is in flight
+    await c.sandbox.readerSubmitCompose(makeEl('form'), true);
+    const composeInFlight = {
+        submitDisabled: submitBtn.disabled,
+        queueDisabled: queueBtn.disabled,
+        submitText: submitBtn.textContent,
+        fetchCount: composeFetchCount,
+    };
+    composeDef.resolve({ ok: false, status: 500, statusText: 'Err', json: async () => ({ detail: 'boom' }) });
+    await pCompose;
+    const composeAfter = {
+        submitDisabled: submitBtn.disabled,
+        queueDisabled: queueBtn.disabled,
+        submitText: submitBtn.textContent,
+    };
+
+    // 3. readerLoadBody inline error + Retry button clears error on success
+    const b = makeSandbox();
+    const details = makeEl('details');
+    const content = makeEl('div', { classes: ['reader-item-content'], dataset: { itemId: '55' } });
+    details.appendChild(content);
+    let bodyAttempt = 0;
+    b.setFetch(async () => {
+        bodyAttempt += 1;
+        if (bodyAttempt === 1) return { ok: false, status: 500, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ content: 'First para\n\nSecond para' }) };
+    });
+    b.sandbox.readerLoadBody(details);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const errBox = content.querySelector('.reader-body-error');
+    const retryBtn = content.querySelector('.reader-body-retry');
+    const bodyAfterFail = {
+        loaded: content.dataset.loaded,
+        isLoading: content.classList.contains('is-loading'),
+        hasError: Boolean(errBox),
+        role: errBox ? errBox.getAttribute('role') : null,
+        retryText: retryBtn ? retryBtn.textContent : null,
+    };
+    retryBtn.onclick();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const bodyAfterRetry = {
+        loaded: content.dataset.loaded,
+        isLoading: content.classList.contains('is-loading'),
+        hasError: Boolean(content.querySelector('.reader-body-error')),
+        paragraphs: content.children.map((p) => p.textContent),
+    };
+
+    // 4. previewTemplate busy lock + out-of-order sequence guard
+    const p = makeSandbox();
+    const pForm = makeEl('form');
+    const pField = makeEl('div', { classes: ['form-field'] });
+    const pTpl = makeEl('textarea', { attrs: { name: 'template' }, value: '{{ title }}' });
+    const pFeed = makeEl('select', { attrs: { name: 'feed_id' }, value: '1' });
+    const pBtn = makeEl('button', { textContent: 'Preview' });
+    pField.appendChild(pTpl);
+    pField.appendChild(pBtn);
+    pForm.appendChild(pFeed);
+    pForm.appendChild(pField);
+
+    const previewDefs = [];
+    p.setFetch(async () => {
+        const d = makeDeferred();
+        previewDefs.push(d);
+        return d.promise;
+    });
+    const prev1 = p.sandbox.previewTemplate(pBtn);
+    // Double-click while disabled is blocked
+    await p.sandbox.previewTemplate(pBtn);
+    const previewLocked = {
+        disabled: pBtn.disabled,
+        text: pBtn.textContent,
+        callsAfterDoubleClick: previewDefs.length,
+    };
+    // Simulate a second overlapping request (e.g. triggered after re-enable or second button)
+    const pBtn2 = makeEl('button', { textContent: 'Preview' });
+    pField.appendChild(pBtn2);
+    const prev2 = p.sandbox.previewTemplate(pBtn2);
+    // Resolve request 2 FIRST, then request 1 SECOND
+    previewDefs[1].resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, items: [{ title: 'Newer Item', rendered: 'NEW' }] }),
+    });
+    await prev2;
+    previewDefs[0].resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, items: [{ title: 'Stale Item', rendered: 'OLD' }] }),
+    });
+    await prev1;
+    const previewBoxHtml = pField.querySelector('.template-preview').innerHTML;
+    const previewAfter = {
+        btn1Disabled: pBtn.disabled,
+        btn1Text: pBtn.textContent,
+        btn2Disabled: pBtn2.disabled,
+        btn2Text: pBtn2.textContent,
+        hasNewer: previewBoxHtml.includes('Newer Item'),
+        hasStale: previewBoxHtml.includes('Stale Item'),
+    };
+
+    // 5. generatePokeUrl busy lock + Regenerate on success + original label on failure
+    const pk = makeSandbox();
+    const pokeWrap = makeEl('div');
+    const pokeInput = makeEl('input', { id: 'poke-url-3', value: '' });
+    const pokeBtn = makeEl('button', { textContent: 'Generate' });
+    pokeWrap.appendChild(pokeInput);
+    pokeWrap.appendChild(pokeBtn);
+    pk.byId.set('poke-url-3', pokeInput);
+
+    let pokeCalls = 0;
+    let pokeDef = makeDeferred();
+    pk.setFetch(async () => {
+        pokeCalls += 1;
+        return pokeDef.promise;
+    });
+    const pokeFailP = pk.sandbox.generatePokeUrl(3, pokeBtn);
+    await pk.sandbox.generatePokeUrl(3, pokeBtn); // blocked while disabled
+    const pokeInFlight = { disabled: pokeBtn.disabled, text: pokeBtn.textContent, calls: pokeCalls };
+    pokeDef.resolve({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+        headers: { get: () => 'application/json' },
+        json: async () => ({ detail: 'db error' }),
+    });
+    await pokeFailP;
+    const pokeAfterFail = { disabled: pokeBtn.disabled, text: pokeBtn.textContent };
+
+    pokeDef = makeDeferred();
+    const pokeOkP = pk.sandbox.generatePokeUrl(3, pokeBtn);
+    pokeDef.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, poke_url: 'https://example.com/poke/abc' }),
+    });
+    await pokeOkP;
+    const pokeAfterOk = { disabled: pokeBtn.disabled, text: pokeBtn.textContent, value: pokeInput.value };
+
+    return {
+        mute: {
+            muteImmediateReloads,
+            muteToastsAfterFirst,
+            firstTimerCount,
+            firstTimerMs,
+            muteToastsAfterSecond,
+            timerCountAfterSecond,
+            timersAfterUndoClick,
+            reloadsBeforeUnmuteResolves,
+            reloadsAfterUnmuteResolves,
+            unmuteCalls,
+            reloadsBeforeExpiry,
+            reloadsAfterExpiry,
+        },
+        compose: { composeInFlight, composeAfter },
+        body: { bodyAfterFail, bodyAfterRetry },
+        preview: { previewLocked, previewAfter },
+        poke: { pokeInFlight, pokeAfterFail, pokeAfterOk },
+    };
+}
+
+runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
+    console.error(e);
+    process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        assert out["mute"] == {
+            "muteImmediateReloads": 0,
+            "muteToastsAfterFirst": 1,
+            "firstTimerCount": 1,
+            "firstTimerMs": 6000,
+            "muteToastsAfterSecond": 1,
+            "timerCountAfterSecond": 1,
+            "timersAfterUndoClick": 0,
+            "reloadsBeforeUnmuteResolves": 0,
+            "reloadsAfterUnmuteResolves": 1,
+            "unmuteCalls": [
+                "phrase=sponsored&feed_ids=1%2C2",
+                "phrase=promo&feed_ids=1%2C2",
+            ],
+            "reloadsBeforeExpiry": 0,
+            "reloadsAfterExpiry": 1,
+        }
+        assert out["compose"] == {
+            "composeInFlight": {
+                "submitDisabled": True,
+                "queueDisabled": True,
+                "submitText": "Posting...",
+                "fetchCount": 1,
+            },
+            "composeAfter": {
+                "submitDisabled": False,
+                "queueDisabled": False,
+                "submitText": "Post now",
+            },
+        }
+        assert out["body"] == {
+            "bodyAfterFail": {
+                "loaded": "0",
+                "isLoading": False,
+                "hasError": True,
+                "role": "alert",
+                "retryText": "Retry",
+            },
+            "bodyAfterRetry": {
+                "loaded": "1",
+                "isLoading": False,
+                "hasError": False,
+                "paragraphs": ["First para", "Second para"],
+            },
+        }
+        assert out["preview"] == {
+            "previewLocked": {
+                "disabled": True,
+                "text": "Previewing...",
+                "callsAfterDoubleClick": 1,
+            },
+            "previewAfter": {
+                "btn1Disabled": False,
+                "btn1Text": "Preview",
+                "btn2Disabled": False,
+                "btn2Text": "Preview",
+                "hasNewer": True,
+                "hasStale": False,
+            },
+        }
+        assert out["poke"] == {
+            "pokeInFlight": {
+                "disabled": True,
+                "text": "Working...",
+                "calls": 1,
+            },
+            "pokeAfterFail": {
+                "disabled": False,
+                "text": "Generate",
+            },
+            "pokeAfterOk": {
+                "disabled": False,
+                "text": "Regenerate",
+                "value": "https://example.com/poke/abc",
+            },
+        }
+
 
 

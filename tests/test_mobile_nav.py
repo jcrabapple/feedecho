@@ -156,5 +156,5 @@ class TestNavTemplate:
         assert "reader-feeds-toggle" in header.group(0)
 
     def test_cache_buster_bumped(self):
-        assert 'style.css?v=73' in BASE_HTML
-        assert 'app.js?v=71' in BASE_HTML
+        assert 'style.css?v=74' in BASE_HTML
+        assert 'app.js?v=72' in BASE_HTML

@@ -2504,16 +2504,6 @@ async def admin_revoke_invite(request: Request):
     return await asyncio.to_thread(_admin_revoke_invite_sync, uid, form)
 
 
-def _count_destinations(db, uid: int) -> int:
-    """Count total connected destinations across all 10 account tables."""
-    total = 0
-    for table in DESTINATION_TABLES:
-        total += db.execute(
-            f"SELECT COUNT(*) AS c FROM {table} WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-    return total
-
-
 @app.get("/feeds", response_class=HTMLResponse)
 def feeds_page(
     request: Request,

@@ -10,6 +10,7 @@ event loop, where one 30-second feed fetch stalls every other request in the
 process. ``tests/test_review_fixes.py`` enforces this.
 """
 
+import asyncio
 import csv
 import io
 import json
@@ -593,17 +594,70 @@ class AuthMiddleware(BaseHTTPMiddleware):
             and plans.trial_pending(row["trial_ends_at"])
         )
 
+    @classmethod
+    def _session_state(
+        cls, request: Request, *, check_pending_card: bool
+    ) -> tuple[int | None, bool]:
+        """Resolve (user_id, pending_card) in a single DB query.
+
+        Honors monkeypatched ``_session_user`` / ``_pending_card`` overrides
+        used in tests while collapsing the normal production path to one
+        ``get_db()`` checkout and one SELECT.
+        """
+        if cls._session_user is not _DEFAULT_SESSION_USER:
+            uid = cls._session_user(request)
+            if uid is None:
+                return None, False
+            pending = cls._pending_card(uid) if check_pending_card else False
+            return uid, pending
+
+        token = request.cookies.get("feedecho_session")
+        claims = security.read_session(token) if token else None
+        if not claims:
+            return None, False
+        with get_db() as db:
+            row = db.execute(
+                "SELECT suspended, session_epoch, plan, trial_ends_at"
+                " FROM users WHERE id = ?",
+                (claims["user_id"],),
+            ).fetchone()
+        if not (
+            row
+            and not row["suspended"]
+            and row["session_epoch"] == claims.get("epoch", 0)
+        ):
+            return None, False
+        uid = claims["user_id"]
+        if not check_pending_card:
+            return uid, False
+        if cls._pending_card is not _DEFAULT_PENDING_CARD:
+            return uid, cls._pending_card(uid)
+        pending = bool(
+            settings.BILLING_ENABLED
+            and row["plan"] == "trial"
+            and plans.trial_pending(row["trial_ends_at"])
+        )
+        return uid, pending
+
     async def _multi(self, request: Request, call_next):
         path = request.url.path
+        cls = type(self)
+        has_cookie = bool(request.cookies.get("feedecho_session"))
+        custom_session = cls._session_user is not _DEFAULT_SESSION_USER
+
         if path in self._MULTI_EXEMPT_PATHS or path.startswith(
             tuple(self._MULTI_EXEMPT_PREFIXES)
         ):
-            if path in self._MULTI_PUBLIC_PAGES:
-                uid = self._session_user(request)
+            if path in self._MULTI_PUBLIC_PAGES and (has_cookie or custom_session):
+                uid, pending = await asyncio.to_thread(
+                    cls._session_state,
+                    request,
+                    check_pending_card=(path == "/"),
+                )
                 if uid is not None:
                     request.state.user_id = uid
                     request.state.authed = True
-                    if path == "/" and self._pending_card(uid):
+                    if path == "/" and pending:
                         # The dashboard is the landing page only for anonymous
                         # viewers; a card-pending user must finish checkout
                         # before seeing the app.
@@ -617,11 +671,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         return RedirectResponse(url=dest, status_code=302)
             return await call_next(request)
 
-        uid = self._session_user(request)
+        uid: int | None = None
+        pending = False
+        if has_cookie or custom_session:
+            uid, pending = await asyncio.to_thread(
+                cls._session_state,
+                request,
+                check_pending_card=(path not in self._PENDING_CARD_ALLOWED),
+            )
         if uid is not None:
             request.state.user_id = uid
             request.state.authed = True
-            if self._pending_card(uid) and path not in self._PENDING_CARD_ALLOWED:
+            if pending:
                 return RedirectResponse(url="/settings#billing", status_code=302)
             return await call_next(request)
 
@@ -640,8 +701,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         )
 
 
+_DEFAULT_SESSION_USER = AuthMiddleware._session_user
+_DEFAULT_PENDING_CARD = AuthMiddleware._pending_card
+
+
 @app.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request):
+def login_page(request: Request):
     return auth.login_page(request)
 
 
@@ -657,7 +722,7 @@ def login_submit(
 
 
 @app.get("/register", response_class=HTMLResponse)
-async def register_page(request: Request):
+def register_page(request: Request):
     return auth.register_page(request)
 
 
@@ -682,17 +747,21 @@ def logout(request: Request):
 
 
 @app.get("/forgot-password", response_class=HTMLResponse)
-async def forgot_page(request: Request):
+def forgot_page(request: Request):
     return auth.forgot_page(request)
 
 
 @app.post("/forgot-password")
-async def forgot_submit(request: Request, email: str = Form("")):
-    return auth.forgot_submit(request, email=email)
+def forgot_submit(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    email: str = Form(""),
+):
+    return auth.forgot_submit(request, email=email, background_tasks=background_tasks)
 
 
 @app.get("/reset-password", response_class=HTMLResponse)
-async def reset_page(request: Request, token: str = ""):
+def reset_page(request: Request, token: str = ""):
     return auth.reset_page(request, token=token)
 
 
@@ -857,8 +926,12 @@ class CSRFOriginMiddleware(BaseHTTPMiddleware):
             # explanation. Error-handling audit finding 1.4
             # (docs/reviews/2026-09-08-error-handling-audit.md).
             if "text/html" in request.headers.get("accept", ""):
-                return render(
-                    "error.html", request, status_code=403, code=403,
+                return await asyncio.to_thread(
+                    render,
+                    "error.html",
+                    request,
+                    status_code=403,
+                    code=403,
                     message="Your request could not be verified. Please try again.",
                 )
             return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
@@ -1582,7 +1655,7 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
 # ── Pages ───────────────────────────────────────────────────────────────────
 
 @app.get("/", response_class=HTMLResponse)
-async def dashboard(request: Request):
+def dashboard(request: Request):
     # Hosted: / is the public landing page for visitors; signed-in users get
     # the dashboard. Single mode has no marketing surface — / is the app.
     if settings.MULTI and not bool(getattr(request.state, "authed", False)):
@@ -1731,7 +1804,7 @@ async def dashboard(request: Request):
 # ── Email verification ────────────────────────────────────────────────────────
 
 @app.get("/verify-email", response_class=HTMLResponse)
-async def verify_email(token: str = "", request: Request = None):
+def verify_email(token: str = "", request: Request = None):
     from auth import _require_multi
     from verification import consume_token
 
@@ -2014,6 +2087,13 @@ def _admin_filter_qs(plan_f, ver_f):
     return ("?" + urlencode(params)) if params else ""
 
 
+def _admin_filter_qs_from_form_data(form) -> str:
+    plan_f, ver_f = _admin_filter_params(
+        form.get("filter_plan"), form.get("filter_verified")
+    )
+    return _admin_filter_qs(plan_f, ver_f)
+
+
 async def _admin_filter_qs_from_form(request):
     """Filter query string to re-apply after an admin action POST.
 
@@ -2024,14 +2104,11 @@ async def _admin_filter_qs_from_form(request):
         form = await request.form()
     except Exception:  # noqa: BLE001 — a broken body must never 500 the redirect
         form = {}
-    plan_f, ver_f = _admin_filter_params(
-        form.get("filter_plan"), form.get("filter_verified")
-    )
-    return _admin_filter_qs(plan_f, ver_f)
+    return _admin_filter_qs_from_form_data(form)
 
 
 @app.get("/admin", response_class=HTMLResponse)
-async def admin_page(request: Request):
+def admin_page(request: Request):
     uid = _require_admin(request)
     plan_f, ver_f = _admin_filter_params(
         request.query_params.get("plan"), request.query_params.get("verified")
@@ -2079,11 +2156,7 @@ _SMTP_FORM_KEYS = (
 )
 
 
-@app.post("/admin/email")
-async def admin_email_save(request: Request):
-    uid = _require_admin(request)
-    form = await request.form()
-
+def _admin_email_save_sync(request: Request, uid: int, form):
     # Validate before storing anything: a bad port or control characters
     # in header fields must fail here, not at send time.
     port_raw = (form.get("smtp_port") or "").strip()
@@ -2133,6 +2206,13 @@ async def admin_email_save(request: Request):
     return RedirectResponse(url="/admin#email", status_code=302)
 
 
+@app.post("/admin/email")
+async def admin_email_save(request: Request):
+    uid = await asyncio.to_thread(_require_admin, request)
+    form = await request.form()
+    return await asyncio.to_thread(_admin_email_save_sync, request, uid, form)
+
+
 @app.post("/admin/email/test")
 def admin_email_test(request: Request):
     uid = _require_admin(request)
@@ -2151,9 +2231,7 @@ def admin_email_test(request: Request):
     )
 
 
-@app.post("/admin/users/{user_id}/suspend")
-async def admin_suspend(user_id: int, request: Request):
-    """Set suspended=1 (atomic target state, idempotent)."""
+def _admin_suspend_sync(user_id: int, request: Request, filter_qs: str):
     uid = _require_admin(request)
     if user_id == uid:
         return render("error.html", request, status_code=400,
@@ -2169,12 +2247,17 @@ async def admin_suspend(user_id: int, request: Request):
             (user_id,),
         )
     logger.info("Admin %s suspended user %s", uid, user_id)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return RedirectResponse(url="/admin" + filter_qs, status_code=302)
 
 
-@app.post("/admin/users/{user_id}/unsuspend")
-async def admin_unsuspend(user_id: int, request: Request):
+@app.post("/admin/users/{user_id}/suspend")
+async def admin_suspend(user_id: int, request: Request):
+    """Set suspended=1 (atomic target state, idempotent)."""
+    filter_qs = await _admin_filter_qs_from_form(request)
+    return await asyncio.to_thread(_admin_suspend_sync, user_id, request, filter_qs)
+
+
+def _admin_unsuspend_sync(user_id: int, request: Request, filter_qs: str):
     uid = _require_admin(request)
     with get_db() as db:
         row = _get_user_or_404(db, user_id)
@@ -2183,12 +2266,16 @@ async def admin_unsuspend(user_id: int, request: Request):
             (user_id,),
         )
     logger.info("Admin %s unsuspended user %s", uid, user_id)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return RedirectResponse(url="/admin" + filter_qs, status_code=302)
 
 
-@app.post("/admin/users/{user_id}/promote")
-async def admin_promote(user_id: int, request: Request):
+@app.post("/admin/users/{user_id}/unsuspend")
+async def admin_unsuspend(user_id: int, request: Request):
+    filter_qs = await _admin_filter_qs_from_form(request)
+    return await asyncio.to_thread(_admin_unsuspend_sync, user_id, request, filter_qs)
+
+
+def _admin_promote_sync(user_id: int, request: Request, filter_qs: str):
     uid = _require_admin(request)
     with get_db() as db:
         row = _get_user_or_404(db, user_id)
@@ -2197,12 +2284,16 @@ async def admin_promote(user_id: int, request: Request):
             (user_id,),
         )
     logger.info("Admin %s promoted user %s", uid, user_id)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return RedirectResponse(url="/admin" + filter_qs, status_code=302)
 
 
-@app.post("/admin/users/{user_id}/demote")
-async def admin_demote(user_id: int, request: Request):
+@app.post("/admin/users/{user_id}/promote")
+async def admin_promote(user_id: int, request: Request):
+    filter_qs = await _admin_filter_qs_from_form(request)
+    return await asyncio.to_thread(_admin_promote_sync, user_id, request, filter_qs)
+
+
+def _admin_demote_sync(user_id: int, request: Request, filter_qs: str):
     uid = _require_admin(request)
     if user_id == uid:
         return render("error.html", request, status_code=400,
@@ -2218,8 +2309,27 @@ async def admin_demote(user_id: int, request: Request):
             (user_id,),
         )
     logger.info("Admin %s demoted user %s", uid, user_id)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return RedirectResponse(url="/admin" + filter_qs, status_code=302)
+
+
+@app.post("/admin/users/{user_id}/demote")
+async def admin_demote(user_id: int, request: Request):
+    filter_qs = await _admin_filter_qs_from_form(request)
+    return await asyncio.to_thread(_admin_demote_sync, user_id, request, filter_qs)
+
+
+def _admin_set_plan_sync(user_id: int, request: Request, uid: int, form):
+    plan = (form.get("plan") or "").strip()
+    if plan not in settings.PLAN_LIMITS:
+        return render("error.html", request, status_code=400,
+                      code=400, message=f"Unknown plan: {plan!r}")
+    with get_db() as db:
+        row = _get_user_or_404(db, user_id)
+        db.execute("UPDATE users SET plan = ? WHERE id = ?", (plan, user_id))
+    logger.info("Admin %s set user %s plan to %s", uid, user_id, plan)
+    return RedirectResponse(
+        url="/admin" + _admin_filter_qs_from_form_data(form), status_code=302
+    )
 
 
 @app.post("/admin/users/{user_id}/plan")
@@ -2232,29 +2342,12 @@ async def admin_set_plan(user_id: int, request: Request):
     moment the plan flips to trial — that is why extend-trial refuses
     non-trial users and why this route is a deliberate admin action.
     """
-    uid = _require_admin(request)
+    uid = await asyncio.to_thread(_require_admin, request)
     form = await request.form()
-    plan = (form.get("plan") or "").strip()
-    if plan not in settings.PLAN_LIMITS:
-        return render("error.html", request, status_code=400,
-                      code=400, message=f"Unknown plan: {plan!r}")
-    with get_db() as db:
-        row = _get_user_or_404(db, user_id)
-        db.execute("UPDATE users SET plan = ? WHERE id = ?", (plan, user_id))
-    logger.info("Admin %s set user %s plan to %s", uid, user_id, plan)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return await asyncio.to_thread(_admin_set_plan_sync, user_id, request, uid, form)
 
 
-@app.post("/admin/users/{user_id}/extend-trial")
-async def admin_extend_trial(user_id: int, request: Request):
-    """Extend (or restart) a user's trial by N days from now.
-
-    Sets plan back to 'trial' and trial_ends_at to now + days, so an expired
-    trial resumes posting the moment the operator grants more time.
-    """
-    uid = _require_admin(request)
-    form = await request.form()
+def _admin_extend_trial_sync(user_id: int, request: Request, uid: int, form):
     try:
         days = int(form.get("days") or 0)
     except ValueError:
@@ -2279,39 +2372,26 @@ async def admin_extend_trial(user_id: int, request: Request):
             (new_end, user_id),
         )
     logger.info("Admin %s extended user %s trial by %d days (to %s)", uid, user_id, days, new_end)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return RedirectResponse(
+        url="/admin" + _admin_filter_qs_from_form_data(form), status_code=302
+    )
 
 
-@app.post("/admin/users/{user_id}/delete")
-async def admin_delete_user(user_id: int, request: Request):
-    """Hard-delete a user account and every row it owns (admin action).
+@app.post("/admin/users/{user_id}/extend-trial")
+async def admin_extend_trial(user_id: int, request: Request):
+    """Extend (or restart) a user's trial by N days from now.
 
-    The spam-cleanup counterpart to Suspend: suspension stops posting but
-    leaves the row, so the same throwaway address can be re-registered and
-    the user list keeps growing. This reuses the self-serve account
-    deletion machinery (D4):
-
-    - `_hard_delete_user` removes every owned row (feeds, echoes,
-      destinations, settings, queued/sent history) plus the user row, with
-      child rows scoped through their parent ids.
-    - The billing hook (`cancel_subscription_for_account_deletion`) runs
-      first via `_account_deletion_hooks` and VETOES (AccountDeletionAbort)
-      when Stripe cannot be reached, so a paying customer is never deleted
-      with a live, still-charging subscription.
-    - Guard: self-delete refusal. That is also the last-admin protection:
-      the caller is an admin, so deleting another admin always leaves at
-      least one admin (themselves); the final admin can only be removed by
-      their own delete, which is refused.
-    - Safety: the form must contain the fixed token DELETE (confirm_text),
-      because an admin-delete is irreversible. The typed-email pattern was
-      tried first (v1.53.0) and is hostile on mobile: autocorrect/autofill
-      mangles random spam addresses, so the confirmation never matched. A
-      fixed token is keyboard-proof; the account identity is shown in the
-      input placeholder and the JS confirm dialog instead.
+    Sets plan back to 'trial' and trial_ends_at to now + days, so an expired
+    trial resumes posting the moment the operator grants more time.
     """
-    uid = _require_admin(request)
+    uid = await asyncio.to_thread(_require_admin, request)
     form = await request.form()
+    return await asyncio.to_thread(
+        _admin_extend_trial_sync, user_id, request, uid, form
+    )
+
+
+def _admin_delete_user_sync(user_id: int, request: Request, uid: int, form):
     confirm_text = (form.get("confirm_text") or "").strip()
     with get_db() as db:
         row = _get_user_or_404(db, user_id, columns="id, email, is_admin")
@@ -2348,15 +2428,46 @@ async def admin_delete_user(user_id: int, request: Request):
     with get_db() as db:
         _hard_delete_user(db, user_id)
     logger.info("Admin %s DELETED user %s (%s) and all their data", uid, user_id, email)
-    return RedirectResponse(url="/admin" + await _admin_filter_qs_from_form(request),
-                            status_code=302)
+    return RedirectResponse(
+        url="/admin" + _admin_filter_qs_from_form_data(form), status_code=302
+    )
 
 
-@app.post("/admin/invites/generate")
-async def admin_generate_invites(request: Request):
-    """Mint 1-50 fresh invite codes."""
-    uid = _require_admin(request)
+@app.post("/admin/users/{user_id}/delete")
+async def admin_delete_user(user_id: int, request: Request):
+    """Hard-delete a user account and every row it owns (admin action).
+
+    The spam-cleanup counterpart to Suspend: suspension stops posting but
+    leaves the row, so the same throwaway address can be re-registered and
+    the user list keeps growing. This reuses the self-serve account
+    deletion machinery (D4):
+
+    - `_hard_delete_user` removes every owned row (feeds, echoes,
+      destinations, settings, queued/sent history) plus the user row, with
+      child rows scoped through their parent ids.
+    - The billing hook (`cancel_subscription_for_account_deletion`) runs
+      first via `_account_deletion_hooks` and VETOES (AccountDeletionAbort)
+      when Stripe cannot be reached, so a paying customer is never deleted
+      with a live, still-charging subscription.
+    - Guard: self-delete refusal. That is also the last-admin protection:
+      the caller is an admin, so deleting another admin always leaves at
+      least one admin (themselves); the final admin can only be removed by
+      their own delete, which is refused.
+    - Safety: the form must contain the fixed token DELETE (confirm_text),
+      because an admin-delete is irreversible. The typed-email pattern was
+      tried first (v1.53.0) and is hostile on mobile: autocorrect/autofill
+      mangles random spam addresses, so the confirmation never matched. A
+      fixed token is keyboard-proof; the account identity is shown in the
+      input placeholder and the JS confirm dialog instead.
+    """
+    uid = await asyncio.to_thread(_require_admin, request)
     form = await request.form()
+    return await asyncio.to_thread(
+        _admin_delete_user_sync, user_id, request, uid, form
+    )
+
+
+def _admin_generate_invites_sync(uid: int, form):
     try:
         count = int(form.get("count") or 1)
     except ValueError:
@@ -2368,17 +2479,29 @@ async def admin_generate_invites(request: Request):
     return RedirectResponse(url="/admin?invites_created=" + str(len(codes)), status_code=302)
 
 
-@app.post("/admin/invites/revoke")
-async def admin_revoke_invite(request: Request):
-    """Revoke an unused invite code (used codes are historical records)."""
-    uid = _require_admin(request)
+@app.post("/admin/invites/generate")
+async def admin_generate_invites(request: Request):
+    """Mint 1-50 fresh invite codes."""
+    uid = await asyncio.to_thread(_require_admin, request)
     form = await request.form()
+    return await asyncio.to_thread(_admin_generate_invites_sync, uid, form)
+
+
+def _admin_revoke_invite_sync(uid: int, form):
     code = (form.get("code") or "").strip()
     with get_db() as db:
         ok = invites.revoke(db, code, uid)
         if ok:
             logger.info("Admin %s revoked an invite code", uid)
     return RedirectResponse(url="/admin", status_code=302)
+
+
+@app.post("/admin/invites/revoke")
+async def admin_revoke_invite(request: Request):
+    """Revoke an unused invite code (used codes are historical records)."""
+    uid = await asyncio.to_thread(_require_admin, request)
+    form = await request.form()
+    return await asyncio.to_thread(_admin_revoke_invite_sync, uid, form)
 
 
 def _count_destinations(db, uid: int) -> int:
@@ -2392,7 +2515,7 @@ def _count_destinations(db, uid: int) -> int:
 
 
 @app.get("/feeds", response_class=HTMLResponse)
-async def feeds_page(
+def feeds_page(
     request: Request,
     add: str = "",
     name: str = "",
@@ -2822,7 +2945,7 @@ def save_queue_settings(
 
 
 @app.get("/accounts", response_class=HTMLResponse)
-async def accounts_page(request: Request):
+def accounts_page(request: Request):
     uid = current_user_id(request)
     (
         mastodon_accounts,
@@ -2983,7 +3106,7 @@ def _render_echoes_error(request: Request, message: str) -> HTMLResponse:
 
 
 @app.get("/echoes", response_class=HTMLResponse)
-async def echoes_page(request: Request, feed: str = "", from_: str = "echoes"):
+def echoes_page(request: Request, feed: str = "", from_: str = "echoes"):
     uid = current_user_id(request)
     with get_db() as db:
         ctx = _echoes_page_context(db, uid)
@@ -3164,7 +3287,7 @@ _HISTORY_ALLOWED_STATUSES = ("success", "failed", "gave_up", "filtered", "queued
 
 
 @app.get("/history", response_class=HTMLResponse)
-async def history_page(
+def history_page(
     request: Request,
     feed: str = "",
     account: str = "",
@@ -3435,7 +3558,7 @@ def _build_search_predicates(q: str) -> tuple[list[str], list]:
 
 
 @app.get("/reader", response_class=HTMLResponse)
-async def reader_page(
+def reader_page(
     request: Request,
     feed: str = "",
     folder: str = "",
@@ -3748,12 +3871,12 @@ async def reader_page(
 
 
 @app.get("/howto", response_class=HTMLResponse)
-async def howto_page(request: Request):
+def howto_page(request: Request):
     return render("howto.html", request)
 
 
 @app.get("/about", response_class=HTMLResponse)
-async def about_page(request: Request):
+def about_page(request: Request):
     from auth import _require_multi
 
     _require_multi()  # hosted-service disclosure; 404 in self-hosted mode
@@ -3761,7 +3884,7 @@ async def about_page(request: Request):
 
 
 @app.get("/terms", response_class=HTMLResponse)
-async def terms_page(request: Request):
+def terms_page(request: Request):
     from auth import _require_multi
 
     # Hosted-service legal page; 404 in self-hosted mode (no contract there).
@@ -3770,7 +3893,7 @@ async def terms_page(request: Request):
 
 
 @app.get("/privacy", response_class=HTMLResponse)
-async def privacy_page(request: Request):
+def privacy_page(request: Request):
     from auth import _require_multi
 
     _require_multi()  # hosted-service legal page; 404 in self-hosted mode
@@ -3778,7 +3901,7 @@ async def privacy_page(request: Request):
 
 
 @app.get("/pricing", response_class=HTMLResponse)
-async def pricing_page(request: Request):
+def pricing_page(request: Request):
     from auth import _require_multi
 
     _require_multi()  # hosted-service page; 404 in self-hosted mode
@@ -3825,7 +3948,7 @@ def _render_settings(request: Request, **extra) -> HTMLResponse:
 
 
 @app.get("/settings", response_class=HTMLResponse)
-async def settings_page(request: Request):
+def settings_page(request: Request):
     return _render_settings(request)
 
 
@@ -3850,16 +3973,7 @@ def export_all(request: Request):
     )
 
 
-@app.post("/api/import")
-async def import_all(request: Request, file: UploadFile = File(...)):
-    """Import feeds, accounts and echoes from an export document.
-
-    Quota overruns (multi mode) and malformed documents render the settings
-    page with an error banner; a valid import renders a success banner with the
-    counts. Nothing is written on error — the import runs in one transaction.
-    """
-    uid = current_user_id(request)
-    raw = await file.read()
+def _import_all_sync(request: Request, uid: int, raw: bytes):
     if len(raw) > 5_000_000:
         return _render_settings(
             request, import_error="Import file is too large (5 MB maximum)."
@@ -3899,6 +4013,19 @@ async def import_all(request: Request, file: UploadFile = File(...)):
             + " skipped (missing feed or account)"
         )
     return _render_settings(request, import_success=", ".join(parts) + ".")
+
+
+@app.post("/api/import")
+async def import_all(request: Request, file: UploadFile = File(...)):
+    """Import feeds, accounts and echoes from an export document.
+
+    Quota overruns (multi mode) and malformed documents render the settings
+    page with an error banner; a valid import renders a success banner with the
+    counts. Nothing is written on error — the import runs in one transaction.
+    """
+    uid = current_user_id(request)
+    raw = await file.read()
+    return await asyncio.to_thread(_import_all_sync, request, uid, raw)
 
 
 # ── Account deletion (D4) ───────────────────────────────────────────────────
@@ -4066,7 +4193,7 @@ async def healthz():
 # ── API: Mastodon Accounts ──────────────────────────────────────────────────
 
 @app.post("/api/accounts")
-async def add_account(
+def add_account(
     request: Request,
     name: str = Form(...),
     username: str = Form(""),
@@ -4116,7 +4243,7 @@ def test_account(request: Request, account_id: int):
 
 
 @app.post("/api/accounts/{account_id}/booster")
-async def toggle_booster(request: Request, account_id: int):
+def toggle_booster(request: Request, account_id: int):
     """Toggle FeedBooster for one Mastodon destination: echoed posts to this
     account get announced by @feedbooster@feedecho.net."""
     uid = current_user_id(request)
@@ -4137,7 +4264,7 @@ async def toggle_booster(request: Request, account_id: int):
 
 
 @app.post("/api/accounts/{account_id}/delete")
-async def delete_account(request: Request, account_id: int):
+def delete_account(request: Request, account_id: int):
     uid = current_user_id(request)
     with get_db() as db:
         if _dependent_echo_count_tx(db, uid, "mastodon", account_id):
@@ -4154,7 +4281,7 @@ async def delete_account(request: Request, account_id: int):
 # ── API: Email Accounts ─────────────────────────────────────────────────────
 
 @app.post("/api/email-accounts")
-async def add_email_account(
+def add_email_account(
     request: Request,
     name: str = Form(...),
     email: str = Form(...),
@@ -4189,7 +4316,7 @@ async def add_email_account(
 
 
 @app.post("/api/email-accounts/{account_id}/delete")
-async def delete_email_account(request: Request, account_id: int):
+def delete_email_account(request: Request, account_id: int):
     uid = current_user_id(request)
     with get_db() as db:
         if _dependent_echo_count_tx(db, uid, "email", account_id):
@@ -5366,7 +5493,7 @@ def _check_and_record_smtp_test(ip: str) -> bool:
 
 
 @app.post("/api/settings/smtp")
-async def save_smtp_settings(
+def save_smtp_settings(
     request: Request,
     smtp_host: str = Form(...),
     smtp_port: int = Form(587),
@@ -5468,7 +5595,7 @@ def test_smtp(
 
 
 @app.post("/api/settings/retry-notify")
-async def save_retry_notify_settings(
+def save_retry_notify_settings(
     request: Request,
     retry_max_attempts: int = Form(5),
     retry_backoff_minutes: int = Form(5),
@@ -5488,7 +5615,7 @@ async def save_retry_notify_settings(
 
 
 @app.post("/api/settings/alt-text")
-async def save_alt_text_settings(
+def save_alt_text_settings(
     request: Request,
     alt_text_ai_enabled: str = Form(""),
     alt_text_ai_base_url: str = Form(""),
@@ -6194,7 +6321,7 @@ def edit_feed(
 
 
 @app.post("/api/feeds/{feed_id}/delete")
-async def delete_feed(request: Request, feed_id: int):
+def delete_feed(request: Request, feed_id: int):
     """Soft-delete a feed. Echoes and post history are preserved.
 
     A hard DELETE would cascade (echoes -> posted_items/digest_items) and wipe
@@ -6329,7 +6456,7 @@ def init_feed(request: Request, feed_id: int):
 
 
 @app.post("/api/feeds/{feed_id}/pause")
-async def pause_feed(request: Request, feed_id: int):
+def pause_feed(request: Request, feed_id: int):
     uid = current_user_id(request)
     with get_db() as db:
         feed = db.execute(
@@ -6439,7 +6566,7 @@ def poke(token: str, response: Response, background_tasks: BackgroundTasks):
 
 
 @app.post("/api/history/{posted_id}/retry")
-async def retry_post(request: Request, posted_id: int):
+def retry_post(request: Request, posted_id: int):
     """Force a failed or gave_up row back to retryable: clears backoff and
     resets the attempt counter so the next feed check reprocesses it."""
     uid = current_user_id(request)
@@ -6461,7 +6588,7 @@ async def retry_post(request: Request, posted_id: int):
 
 
 @app.post("/api/history/{posted_id}/give-up")
-async def give_up_post(request: Request, posted_id: int):
+def give_up_post(request: Request, posted_id: int):
     """Mark a failed row terminal so the feed cursor can advance past it."""
     uid = current_user_id(request)
     with get_db() as db:
@@ -7432,7 +7559,7 @@ def _verify_echo_ownership(
 
 
 @app.post("/api/echoes")
-async def add_echo(
+def add_echo(
     request: Request,
     feed_id: int = Form(...),
     destination_type: str = Form("mastodon"),
@@ -7519,7 +7646,7 @@ async def add_echo(
 
 
 @app.post("/api/echoes/{echo_id}/toggle")
-async def toggle_echo(request: Request, echo_id: int):
+def toggle_echo(request: Request, echo_id: int):
     uid = current_user_id(request)
     with get_db() as db:
         echo = db.execute(
@@ -7549,7 +7676,7 @@ _ECHO_BOOSTER_SELECT = """
 
 
 @app.post("/api/echoes/{echo_id}/booster")
-async def toggle_echo_booster(request: Request, echo_id: int):
+def toggle_echo_booster(request: Request, echo_id: int):
     """Toggle FeedBooster for one echo: this echo's posts to its Mastodon
     destination get announced by @feedbooster@feedecho.net. Refused when the
     destination account itself has Boost on — the account setting already
@@ -7610,7 +7737,7 @@ async def toggle_echo_booster(request: Request, echo_id: int):
 
 
 @app.post("/api/echoes/{echo_id}/edit")
-async def edit_echo(
+def edit_echo(
     request: Request,
     echo_id: int,
     feed_id: int = Form(...),
@@ -7714,7 +7841,7 @@ async def edit_echo(
 
 
 @app.post("/api/echoes/{echo_id}/delete")
-async def delete_echo(request: Request, echo_id: int):
+def delete_echo(request: Request, echo_id: int):
     """Soft-delete an echo so its posted-item history survives.
 
     A hard DELETE cascades to posted_items/digest_items and erases the
@@ -8284,7 +8411,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
             headers=headers,
         )
     if status_code == 404:
-        resp = render("404.html", request, status_code=404)
+        resp = await asyncio.to_thread(render, "404.html", request, status_code=404)
     else:
         if isinstance(exc.detail, str) and exc.detail:
             message = exc.detail
@@ -8293,7 +8420,8 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
                 message = HTTPStatus(status_code).phrase
             except ValueError:
                 message = "Request failed"
-        resp = render(
+        resp = await asyncio.to_thread(
+            render,
             "error.html",
             request,
             status_code=status_code,
@@ -8325,7 +8453,8 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     if not _prefers_html(request):
         resp: Response = JSONResponse({"detail": "Internal server error"}, status_code=500)
     else:
-        resp = render(
+        resp = await asyncio.to_thread(
+            render,
             "error.html",
             request,
             status_code=500,

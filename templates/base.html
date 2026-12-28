@@ -11,7 +11,7 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=70">
+    <link rel="stylesheet" href="/static/css/style.css?v=71">
     <link rel="apple-touch-icon" href="/favicon.svg">
     <script>
     // Set theme before first paint to avoid flash. Three states stored in
@@ -37,7 +37,7 @@
         <a href="/" class="nav-brand">
             <img src="/static/img/logo.svg" alt="" aria-hidden="true" class="nav-icon" width="22" height="22"> FeedEcho
         </a>
-        <div class="nav-links-wrap">
+        <div class="nav-links-wrap" id="nav-links-panel"{% if authed or MULTI %} popover="auto"{% endif %}>
         <div class="nav-links">
             {% if authed %}
             <a href="/" {% if request.url.path == '/' %}aria-current="page" class="active"{% endif %}>Dashboard</a>
@@ -83,6 +83,14 @@
             </details>
         </div>
         {% endif %}
+        {% if authed or MULTI %}
+        <button class="nav-menu-toggle" id="nav-menu-toggle" type="button"
+                popovertarget="nav-links-panel" popovertargetaction="toggle"
+                aria-expanded="false" aria-controls="nav-links-panel">
+            <svg class="icon nav-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            <span class="nav-menu-label">Menu</span>
+        </button>
+        {% endif %}
     </nav>
     <main id="main">
         {% if posting_paused %}
@@ -113,6 +121,6 @@
         {% endif %}
     </footer>
     {% endif %}
-    <script src="/static/js/app.js?v=68"></script>
+    <script src="/static/js/app.js?v=69"></script>
 </body>
 </html>

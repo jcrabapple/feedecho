@@ -1,11 +1,10 @@
-"""Mobile navbar tests (two-row header; wrapped tab rows since v1.69.1).
+"""Mobile navbar & responsive page layout tests.
 
-Pattern: row 1 = brand + theme toggle + avatar account menu; the tabs then
-wrap onto as many full-width rows as needed (44px touch targets) so every
-destination is visible at first paint — the v1.26.3 scroll strip + edge
-fade read as clipped (external review, 2026-09). The account email/logout
-collapse into a zero-JS <details> menu on mobile; desktop keeps the inline
-email + logout. Sticky positioning is retained on desktop and static on mobile.
+Pattern: single-row header on mobile (brand + theme toggle + avatar account
+menu + collapsible Menu toggle button, all >=44px touch targets). The nav links
+collapse into a native popover panel (with graceful JS fallback) displayed as
+a 2-column grid so every destination stays easy to reach without burning 3 rows
+of vertical space at first paint. Desktop keeps the inline navbar unchanged.
 """
 
 import re
@@ -14,6 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STYLE_CSS = (REPO_ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
 BASE_HTML = (REPO_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
+READER_HTML = (REPO_ROOT / "templates" / "reader.html").read_text(encoding="utf-8")
 
 
 def _blocks():
@@ -32,45 +32,35 @@ def _blocks():
 
 def _nav_block() -> str:
     for _, body in _blocks():
-        # The structural nav block is the one carrying the wrap container's
-        # order rule — a bare ".nav-links-wrap" substring could match a
-        # comment in an unrelated media block and bind the tests vacuously.
-        if ".nav-links-wrap" in body and re.search(r"order\s*:\s*4\b", body):
+        if ".nav-menu-toggle" in body and re.search(r"order\s*:\s*4\b", body):
             return body
     raise AssertionError("mobile navbar block not found")
 
 
 class TestMobileNavStructure:
-    def test_two_row_layout_via_order(self):
+    def test_single_row_header_via_order(self):
         block = _nav_block()
         assert re.search(r"\.nav-brand\s*\{[^}]*order: 1", block, re.S)
         assert re.search(r"\.theme-toggle\s*\{[^}]*order: 2", block, re.S)
         assert re.search(r"\.nav-account\s*\{[^}]*order: 3", block, re.S)
-        # the tab strip's row is .nav-links-wrap (a non-scrolling positioning
-        # context for the edge-fade cue); .nav-links itself is the inner
-        # scrolling strip and no longer carries order/flex-basis directly.
-        assert re.search(r"\.nav-links-wrap\s*\{[^}]*order: 4", block, re.S)
-        assert re.search(r"\.nav-links-wrap\s*\{[^}]*flex: 1 1 100%", block, re.S)
+        assert re.search(r"\.nav-menu-toggle\s*\{[^}]*order: 4", block, re.S)
+        navbar_rule = re.search(r"\.navbar\s*\{([^}]*)\}", block).group(1)
+        assert "flex-wrap: nowrap" in navbar_rule
 
-    def test_tabs_wrap_instead_of_scrolling(self):
-        """External review (2026-09): the scroll strip still read as clipped —
-        History/Settings/How To sat behind an undiscoverable swipe. Tabs now
-        wrap to a second row so every destination is visible at first paint."""
+    def test_links_collapse_into_grid_panel(self):
         block = _nav_block()
+        wrap_rule = re.search(r"\.nav-links-wrap\s*\{([^}]*)\}", block).group(1)
+        assert "display: none" in wrap_rule
+        assert ".nav-links-wrap:is(:popover-open, .is-open)" in block
         links_rule = re.search(r"\.nav-links\s*\{([^}]*)\}", block).group(1)
-        assert "flex-wrap: wrap" in links_rule
-        assert "nowrap" not in links_rule
-        assert "overflow-x: auto" not in links_rule
+        assert "display: grid" in links_rule
+        assert "repeat(2," in links_rule
 
     def test_no_scroll_edge_fade_remains(self):
-        """The fade was a cue for hidden scroll content; with wrapping there
-        is no scroll, so the cue (and its always-on false-positive paint,
-        the deferred v1.51.2 LOW) is gone with it. Repo-wide absence: a
-        regression re-adding it in ANY block must fail here."""
         assert ".nav-links-wrap::after" not in STYLE_CSS
 
     def test_billing_anchor_has_mobile_scroll_margin(self):
-        """Mobile navbar is static (not sticky), so #billing needs only modest scroll margin."""
+        """Mobile navbar is non-sticky, so #billing needs only modest scroll margin."""
         for _, body in _blocks():
             if "#billing" in body:
                 assert re.search(
@@ -85,25 +75,43 @@ class TestMobileNavStructure:
         assert "min-height: 44px" in tab_rule
         assert "min-height: 44px" in re.search(r"\.theme-toggle\s*\{[^}]*\}", block, re.S).group(0)
         assert "min-height: 44px" in re.search(r"\.nav-account-menu summary\s*\{[^}]*\}", block, re.S).group(0)
+        base_toggle = re.search(r"\.nav-menu-toggle\s*\{([^}]*)\}", STYLE_CSS).group(1)
+        assert "min-height: 44px" in base_toggle and "min-width: 44px" in base_toggle
 
     def test_email_collapses_to_details_menu_on_mobile(self):
         block = _nav_block()
         assert re.search(r"\.nav-account > \.nav-email[^{]*\{[^}]*display: none", block, re.S)
         assert ".nav-account-menu" in block and ".nav-avatar" in block
 
-    def test_sticky_retained_and_safe_area_padded(self):
-        # .navbar keeps position: sticky at desktop scale (the design keeps it)
+    def test_sticky_retained_on_desktop_and_safe_area_padded(self):
         navbar_rule = re.search(r"\.navbar\s*\{([^}]*)\}", STYLE_CSS).group(1)
         assert "position: sticky" in navbar_rule
         block = _nav_block()
-        assert "position: static" in block
+        assert "position: relative" in block
         assert "safe-area-inset-top" in block
 
-    def test_desktop_hides_the_mobile_menu(self):
-        assert re.search(
-            r"@media \(min-width: 641px\) \{[^}]*\.nav-account-menu\s*\{[^}]*display: none",
-            STYLE_CSS, re.S,
-        ), "the <details> menu must be mobile-only"
+    def test_desktop_hides_mobile_menus_and_keeps_links_inline(self):
+        m = re.search(r"@media \(min-width: 641px\) \{((?:[^{}]|\{[^{}]*\})*)\}", STYLE_CSS, re.S)
+        # Find the min-width:641px block containing nav-menu-toggle
+        found = False
+        for m in re.finditer(r"@media \(min-width: 641px\) \{", STYLE_CSS):
+            start = m.end()
+            depth, i = 1, start
+            while depth and i < len(STYLE_CSS):
+                if STYLE_CSS[i] == "{":
+                    depth += 1
+                elif STYLE_CSS[i] == "}":
+                    depth -= 1
+                i += 1
+            body = STYLE_CSS[start:i - 1]
+            if ".nav-menu-toggle" in body:
+                assert ".nav-account-menu" in body
+                assert "display: none" in body
+                assert ".nav-links-wrap[popover]" in body
+                assert "display: contents" in body
+                found = True
+                break
+        assert found, "desktop media block must hide mobile menu toggle & account details"
 
     def test_400px_shrink_no_longer_breaks_touch_targets(self):
         m = re.search(r"@media \(max-width: 400px\) \{((?:[^{}]|\{[^{}]*\})*?)\}", STYLE_CSS, re.S)
@@ -112,12 +120,23 @@ class TestMobileNavStructure:
             "the 400px font/padding shrink would drop tab targets below 44px"
         )
 
+    def test_odd_last_stat_card_spans_full_width_on_mobile(self):
+        assert ".stats-grid > .stat-card:last-child:nth-child(odd)" in STYLE_CSS
+        assert "grid-column: 1 / -1" in STYLE_CSS
+
 
 class TestNavTemplate:
     def test_theme_toggle_hoisted_out_of_nav_links(self):
         # the toggle must be a direct child of .navbar now (row composition)
         m = re.search(r'</div>\s*<button class="theme-toggle"', BASE_HTML)
         assert m, "theme toggle must sit outside .nav-links for row ordering"
+
+    def test_menu_toggle_controls_nav_links_panel(self):
+        assert 'id="nav-links-panel"' in BASE_HTML
+        assert 'id="nav-menu-toggle"' in BASE_HTML
+        assert 'popovertarget="nav-links-panel"' in BASE_HTML
+        assert 'aria-controls="nav-links-panel"' in BASE_HTML
+        assert 'aria-expanded="false"' in BASE_HTML
 
     def test_details_menu_present_with_avatar(self):
         assert 'class="nav-account-menu"' in BASE_HTML
@@ -130,5 +149,12 @@ class TestNavTemplate:
         # breakpoint means AT/tab order only ever sees one
         assert BASE_HTML.count('action="/logout"') == 2
 
+    def test_reader_feeds_toggle_in_header_row(self):
+        header = re.search(r'<div class="reader-header">.*?</div>', READER_HTML, re.S)
+        assert header, "reader.html should group heading and Feeds toggle in .reader-header"
+        assert "reader-heading" in header.group(0)
+        assert "reader-feeds-toggle" in header.group(0)
+
     def test_cache_buster_bumped(self):
-        assert 'style.css?v=70' in BASE_HTML
+        assert 'style.css?v=71' in BASE_HTML
+        assert 'app.js?v=69' in BASE_HTML

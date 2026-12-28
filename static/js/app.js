@@ -2477,7 +2477,7 @@ function readerDrawerIsMobile() {
 }
 
 function readerSetDrawerChromeInert(isInert) {
-    document.querySelectorAll('.reader-main, .skip-link, .navbar, .site-footer, #reader-new-pill, .reader-undo-toast, .flash').forEach((el) => {
+    document.querySelectorAll('.reader-header, .reader-main, .skip-link, .navbar, .site-footer, #reader-new-pill, .reader-undo-toast, .flash').forEach((el) => {
         el.inert = isInert;
     });
 }
@@ -2799,3 +2799,107 @@ document.addEventListener('DOMContentLoaded', function () {
     if (addName && nameInput && !nameInput.value.trim()) nameInput.value = addName;
     discoverFeed(null);
 });
+
+// ── Mobile navigation menu (native Popover API with graceful fallback) ───────
+(function initMobileNavMenu() {
+    var toggle = document.getElementById('nav-menu-toggle');
+    var panel = document.getElementById('nav-links-panel');
+    if (!toggle || !panel) return;
+
+    var navbar = toggle.closest('.navbar');
+    var accountMenu = navbar ? navbar.querySelector('.nav-account-menu') : null;
+    var hasPopover = typeof HTMLElement !== 'undefined' && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, 'popover');
+    var mq = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 640px)') : null;
+
+    function isMobile() {
+        return mq ? mq.matches : window.innerWidth <= 640;
+    }
+
+    function updatePanelOffset() {
+        if (!navbar) return;
+        var rect = navbar.getBoundingClientRect();
+        panel.style.setProperty('--nav-menu-top', Math.max(0, Math.round(rect.bottom)) + 'px');
+    }
+
+    function closeAccountMenu() {
+        if (accountMenu && accountMenu.open) accountMenu.open = false;
+    }
+
+    function closeNavMenu() {
+        if (hasPopover) {
+            if (panel.matches(':popover-open')) {
+                try { panel.hidePopover(); } catch (e) {}
+            }
+        } else if (panel.classList.contains('is-open')) {
+            panel.classList.remove('is-open');
+            toggle.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    function syncNavMode() {
+        if (isMobile()) {
+            if (hasPopover) {
+                if (!panel.hasAttribute('popover')) panel.setAttribute('popover', 'auto');
+            } else {
+                panel.removeAttribute('popover');
+            }
+            updatePanelOffset();
+        } else {
+            if (hasPopover && panel.matches(':popover-open')) {
+                try { panel.hidePopover(); } catch (e) {}
+            }
+            panel.removeAttribute('popover');
+            panel.classList.remove('is-open');
+            toggle.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    if (hasPopover) {
+        panel.addEventListener('beforetoggle', function (e) {
+            if (e.newState === 'open') {
+                updatePanelOffset();
+                closeAccountMenu();
+            }
+        });
+        panel.addEventListener('toggle', function (e) {
+            var isOpen = e.newState === 'open';
+            toggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        });
+    } else {
+        panel.removeAttribute('popover');
+        toggle.addEventListener('click', function () {
+            if (!isMobile()) return;
+            var opening = !panel.classList.contains('is-open');
+            if (opening) {
+                updatePanelOffset();
+                closeAccountMenu();
+            }
+            panel.classList.toggle('is-open', opening);
+            toggle.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        });
+        document.addEventListener('click', function (e) {
+            if (!panel.classList.contains('is-open')) return;
+            if (navbar && navbar.contains(e.target)) return;
+            closeNavMenu();
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && panel.classList.contains('is-open')) {
+                closeNavMenu();
+                toggle.focus();
+            }
+        });
+    }
+
+    if (accountMenu) {
+        accountMenu.addEventListener('toggle', function () {
+            if (accountMenu.open) closeNavMenu();
+        });
+    }
+
+    if (mq && typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', syncNavMode);
+    } else {
+        window.addEventListener('resize', syncNavMode, { passive: true });
+    }
+    syncNavMode();
+})();

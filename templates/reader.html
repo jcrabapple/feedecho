@@ -42,8 +42,10 @@
       </ul>
     </div>
     {% endif %}
-    <h2>Feeds</h2>
-    <p class="reader-feeds-hint">Only feeds with reading enabled appear here. <a href="/feeds">Enable reading</a> on the Feeds page.</p>
+    <div class="reader-feeds-header">
+      <h2>Feeds</h2>
+      <button type="button" class="btn-sm reader-manage-btn" onclick="readerOpenManageModal()">Manage feeds &amp; folders</button>
+    </div>
     {% if feeds %}
     <div class="reader-feed-groups">
       {% for fol in folders %}
@@ -109,7 +111,10 @@
       {% endif %}
     </div>
     {% else %}
-    <p class="empty-state">No feeds have reading enabled. <a href="/feeds">Turn on reading</a> for a feed to see it here.</p>
+    <div class="empty-state reader-sidebar-empty">
+      <p>No feeds have reading enabled.</p>
+      <button type="button" class="btn-sm reader-manage-btn" onclick="readerOpenManageModal()">Manage feeds &amp; folders</button>
+    </div>
     {% endif %}
   </aside>
 
@@ -205,7 +210,12 @@
         Add an RSS, Atom, or JSON feed and turn on Reading to start browsing articles here.
         {% endif %}
       </p>
-      <a href="/feeds" class="btn-sm btn-primary">{% if total_feeds %}Enable reading on Feeds{% else %}Add a feed{% endif %}</a>
+      <div class="reader-empty-actions">
+        {% if total_feeds %}
+        <button type="button" class="btn-sm" onclick="readerOpenManageModal()">Manage feeds &amp; folders</button>
+        {% endif %}
+        <a href="/feeds" class="btn-sm btn-primary">{% if total_feeds %}Enable reading on Feeds{% else %}Add a feed{% endif %}</a>
+      </div>
     </div>
     {% else %}
     <p class="empty-state">
@@ -378,5 +388,60 @@
       </div>
     </div>
   </form>
+</dialog>
+
+<dialog id="reader-manage-dialog" class="reader-compose reader-manage-dialog" aria-labelledby="reader-manage-title">
+  <div class="compose-header">
+    <h2 id="reader-manage-title" class="compose-title">Manage feeds &amp; folders</h2>
+    <p class="compose-subtitle">Enable reading per feed, assign folders, or organize Reader folders without leaving this page.</p>
+  </div>
+
+  <div class="compose-section">
+    <span class="compose-label">Feeds</span>
+    <div id="reader-manage-feeds-body">
+      <p class="hint" style="margin-bottom: 0;">Loading feeds…</p>
+    </div>
+  </div>
+
+  <div class="compose-section">
+    <span class="compose-label">Folders</span>
+    <form method="post" action="/api/folders" class="inline-form reader-manage-folder-create">
+      <input type="hidden" name="return_to" value="/reader?manage=1">
+      <label for="reader-new-folder-name" class="sr-only">New folder</label>
+      <input type="text" name="name" id="reader-new-folder-name" placeholder="New folder name…" maxlength="60" required>
+      <button type="submit" class="btn-sm btn-primary">Create Folder</button>
+    </form>
+    {% if folders %}
+    <ul class="folder-list reader-manage-folder-list">
+      {% for folder in folders %}
+      <li class="folder-list-item">
+        <span class="folder-list-name"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> {{ folder.name }}</span>
+        <span class="folder-list-actions">
+          <form method="post" action="/api/folders/{{ folder.id }}/rename" class="inline"
+                data-folder-name="{{ folder.name }}"
+                onsubmit="return folderConfirmRename(this)">
+            <input type="hidden" name="name" value="">
+            <input type="hidden" name="return_to" value="/reader?manage=1">
+            <button type="submit" class="btn-sm">Rename</button>
+          </form>
+          <form method="post" action="/api/folders/{{ folder.id }}/delete" class="inline"
+                data-folder-name="{{ folder.name }}"
+                onsubmit="return folderConfirmDelete(this)">
+            <input type="hidden" name="return_to" value="/reader?manage=1">
+            <button type="submit" class="btn-sm btn-danger">Delete</button>
+          </form>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="hint" style="margin-bottom: 0;">No folders yet. Create one above to group feeds in the Reader sidebar.</p>
+    {% endif %}
+  </div>
+
+  <div class="compose-actions">
+    <a href="/feeds" class="btn-sm">Open Feeds page</a>
+    <button type="button" class="btn-sm btn-primary" onclick="readerCloseManageModal()">Done</button>
+  </div>
 </dialog>
 {% endblock %}

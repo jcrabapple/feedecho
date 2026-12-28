@@ -232,6 +232,9 @@ function editFeed(feedId, focusField) {
         });
     }
 
+    const feedsTable = document.getElementById('feeds-table');
+    const altTextStatus = feedsTable?.dataset.altTextStatus || 'Not configured';
+
     // Build chips for muted keywords
     const kwList = muteKeywords.split(',').map(s => s.trim()).filter(Boolean);
     let chipsHtml = '';
@@ -255,11 +258,15 @@ function editFeed(feedId, focusField) {
                 <label class="feed-poll-field">Poll interval (min)
                     <input type="number" name="poll_interval" min="1" max="1440" value="${escapeHTML(pollInterval)}">
                 </label>
-                <label>Folder
-                    <select name="folder_id">
+                <div class="form-field">
+                    <div class="feed-edit-label-head">
+                        <label for="edit-feed-folder-${feedId}">Folder</label>
+                        <a href="/reader?manage=1" class="inline-action-link">Manage folders in Reader</a>
+                    </div>
+                    <select id="edit-feed-folder-${feedId}" name="folder_id">
                         ${folderOptions}
                     </select>
-                </label>
+                </div>
                 <label class="form-full">Mute keywords (comma-separated)
                     <input type="text" id="feed-mute-input-${feedId}" name="mute_keywords" value="${escapeHTML(muteKeywords)}" placeholder="e.g. sponsored, press release">
                     ${chipsHtml}
@@ -269,7 +276,7 @@ function editFeed(feedId, focusField) {
                         <input type="checkbox" name="ai_alt_override" value="1" ${aiAltOverride ? 'checked' : ''}>
                         Prefer AI alt text over the feed&rsquo;s own
                     </label>
-                    <span class="hint">When on, AI-generated alt text replaces the alt text this feed provides for its images. AI alt text must be enabled in Settings.</span>
+                    <span class="hint">When on, AI-generated alt text replaces the alt text this feed provides for its images. Vision API: <strong>${escapeHTML(altTextStatus)}</strong> &mdash; <a href="/settings#ai-alt-text" class="inline-action-link">Configure in Settings</a>.</span>
                 </div>
                 <label class="form-full">Poke URL
                     <div class="poke-row" style="display:flex; gap:0.4rem; align-items:center;">
@@ -830,8 +837,82 @@ function toggleDestFields() {
         const row = cb.closest('.dest-block, .form-row');
         cb.disabled = !row || row.style.display === 'none';
     });
+    updateEchoCadenceSummary();
 }
+
+function _formatCadenceInterval(minutes) {
+    const mins = Number(minutes) || 240;
+    if (mins % 60 === 0 && mins >= 60) {
+        const hrs = mins / 60;
+        return `every ${hrs} hour${hrs === 1 ? '' : 's'} (${mins} min)`;
+    }
+    return `every ${mins} min`;
+}
+
+function updateEchoCadenceSummary() {
+    const box = document.getElementById('echo-cadence-summary');
+    const textEl = document.getElementById('echo-cadence-summary-text');
+    const destSelect = document.getElementById('destination-type');
+    const deliveryMode = document.getElementById('echo-delivery-mode');
+    if (!box || !textEl || !destSelect || !deliveryMode) return;
+
+    const mode = deliveryMode.value;
+    if (mode !== 'queue' && mode !== 'review') {
+        box.hidden = true;
+        return;
+    }
+
+    const destType = destSelect.value;
+    const fieldMap = {
+        mastodon: 'account_id',
+        email: 'email_account_id',
+        bluesky: 'bluesky_account_id',
+        microblog: 'microblog_account_id',
+        matrix: 'matrix_account_id',
+        discord: 'discord_account_id',
+        telegram: 'telegram_account_id',
+        webhook: 'webhook_account_id',
+        github: 'github_account_id',
+        tumblr: 'tumblr_account_id',
+    };
+    const acctSelectName = fieldMap[destType];
+    const form = destSelect.closest('form') || document;
+    const acctSelect = acctSelectName ? form.querySelector(`select[name="${acctSelectName}"]`) : null;
+    const destId = acctSelect ? acctSelect.value : '';
+    const destKey = destId ? `${destType}:${destId}` : '';
+
+    let cadenceMap = {};
+    const dataEl = document.getElementById('queue-cadence-data');
+    if (dataEl && dataEl.textContent) {
+        try { cadenceMap = JSON.parse(dataEl.textContent); } catch (_) { cadenceMap = {}; }
+    }
+    const cfg = (destKey && cadenceMap[destKey]) || { interval_minutes: 240, active_hours: '09:00-21:00' };
+    const intervalText = _formatCadenceInterval(cfg.interval_minutes);
+    const activeHours = (cfg.active_hours || '').trim();
+    let hoursText = '24h (posts any hour)';
+    const winMatch = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(activeHours);
+    if (winMatch) {
+        const tzOffset = new Date().getTimezoneOffset();
+        if (typeof _utcHmToLocal === 'function') {
+            const localStart = _utcHmToLocal(winMatch[1], tzOffset);
+            const localEnd = _utcHmToLocal(winMatch[2], tzOffset);
+            hoursText = `Active hours: ${localStart}\u2013${localEnd} local (${winMatch[1]}\u2013${winMatch[2]} UTC)`;
+        } else {
+            hoursText = `Active hours: ${winMatch[1]}\u2013${winMatch[2]} UTC`;
+        }
+    }
+
+    textEl.textContent = `Queue cadence: ${intervalText} \u00b7 ${hoursText}`;
+    box.hidden = false;
+}
+
 if (document.getElementById('destination-type')) {
+    const echoForm = document.getElementById('destination-type').closest('form');
+    if (echoForm) {
+        echoForm.querySelectorAll('.dest-block select').forEach((sel) => {
+            sel.addEventListener('change', updateEchoCadenceSummary);
+        });
+    }
     toggleDestFields();
 }
 
@@ -2224,6 +2305,17 @@ function initQueuePage() {
         }
         form.addEventListener('submit', syncState);
     });
+
+    const openCadenceFromHash = () => {
+        if (window.location.hash !== '#cadence') return;
+        const panel = document.getElementById('cadence');
+        if (panel && panel.tagName === 'DETAILS') {
+            panel.open = true;
+            panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    };
+    openCadenceFromHash();
+    window.addEventListener('hashchange', openCadenceFromHash);
 }
 initQueuePage();
 
@@ -2873,6 +2965,152 @@ function folderConfirmDelete(form) {
     var name = (form.dataset.folderName || '').trim();
     return confirm('Delete folder \'' + name + '\'? Feeds inside will become uncategorized.');
 }
+
+// ── Reader Manage Feeds & Folders Modal ────────────────────────────────────
+let _readerManageDirty = false;
+
+async function readerOpenManageModal() {
+    const dlg = document.getElementById('reader-manage-dialog');
+    if (!dlg) return;
+    _readerManageDirty = false;
+    if (!dlg.open) dlg.showModal();
+    const container = document.getElementById('reader-manage-feeds-body');
+    if (!container) return;
+    container.innerHTML = '<p class="hint" style="margin-bottom: 0;">Loading feeds&hellip;</p>';
+    try {
+        const resp = await fetch('/api/reader/manage-feeds');
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !Array.isArray(data.feeds)) {
+            container.innerHTML = '';
+            const errP = document.createElement('p');
+            errP.className = 'hint';
+            errP.style.marginBottom = '0';
+            errP.textContent = getActionErrorMessage(resp, data, 'Could not load feeds.');
+            container.appendChild(errP);
+            return;
+        }
+        container.innerHTML = '';
+        if (!data.feeds.length) {
+            container.innerHTML = '<p class="hint" style="margin-bottom: 0;">No feeds yet. <a href="/feeds">Add a feed on the Feeds page</a> to start reading.</p>';
+            return;
+        }
+        const folders = Array.isArray(data.folders) ? data.folders : [];
+        const ul = document.createElement('ul');
+        ul.className = 'reader-manage-feed-list';
+        data.feeds.forEach((f) => {
+            const li = document.createElement('li');
+            li.className = 'reader-manage-feed-item';
+            li.dataset.feedId = String(f.id);
+
+            const label = document.createElement('label');
+            label.className = 'reader-manage-feed-toggle';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = Boolean(f.read_enabled);
+            cb.addEventListener('change', () => readerModalToggleFeed(f.id, cb));
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'reader-manage-feed-name';
+            nameSpan.title = f.url || '';
+            nameSpan.textContent = f.name || '';
+            label.appendChild(cb);
+            label.appendChild(nameSpan);
+
+            const sel = document.createElement('select');
+            sel.className = 'reader-manage-folder-select';
+            sel.setAttribute('aria-label', `Folder for ${f.name || ''}`);
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '';
+            noneOpt.textContent = '(No folder)';
+            sel.appendChild(noneOpt);
+            folders.forEach((fol) => {
+                const opt = document.createElement('option');
+                opt.value = String(fol.id);
+                opt.textContent = fol.name || '';
+                if (f.folder_id === fol.id) opt.selected = true;
+                sel.appendChild(opt);
+            });
+            sel.addEventListener('change', () => readerModalChangeFolder(f.id, sel));
+
+            li.appendChild(label);
+            li.appendChild(sel);
+            ul.appendChild(li);
+        });
+        container.appendChild(ul);
+    } catch (e) {
+        container.innerHTML = '';
+        const errP = document.createElement('p');
+        errP.className = 'hint';
+        errP.style.marginBottom = '0';
+        errP.textContent = 'Request failed: ' + e.message;
+        container.appendChild(errP);
+    }
+}
+
+function readerCloseManageModal() {
+    const dlg = document.getElementById('reader-manage-dialog');
+    if (dlg && dlg.open) dlg.close();
+}
+
+async function readerModalToggleFeed(feedId, checkbox) {
+    if (!checkbox || checkbox.disabled) return;
+    checkbox.disabled = true;
+    try {
+        const resp = await fetch(`/api/feeds/${feedId}/reader-toggle`, { method: 'POST' });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            checkbox.checked = !checkbox.checked;
+            showStatus(checkbox.closest('.reader-manage-feed-item') || checkbox, getActionErrorMessage(resp, data, 'Failed to update reading setting'), 'error');
+            return;
+        }
+        checkbox.checked = Boolean(data.read_enabled);
+        _readerManageDirty = true;
+    } catch (e) {
+        checkbox.checked = !checkbox.checked;
+        showStatus(checkbox.closest('.reader-manage-feed-item') || checkbox, 'Request failed: ' + e.message, 'error');
+    } finally {
+        checkbox.disabled = false;
+    }
+}
+
+async function readerModalChangeFolder(feedId, selectEl) {
+    if (!selectEl || selectEl.disabled) return;
+    selectEl.disabled = true;
+    const body = new URLSearchParams();
+    body.set('folder_id', selectEl.value || '');
+    try {
+        const resp = await fetch(`/api/feeds/${feedId}/folder`, { method: 'POST', body });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            showStatus(selectEl, getActionErrorMessage(resp, data, 'Failed to move feed'), 'error');
+            return;
+        }
+        _readerManageDirty = true;
+    } catch (e) {
+        showStatus(selectEl, 'Request failed: ' + e.message, 'error');
+    } finally {
+        selectEl.disabled = false;
+    }
+}
+
+(function initReaderManageModal() {
+    const dlg = document.getElementById('reader-manage-dialog');
+    if (!dlg) return;
+    dlg.addEventListener('close', () => {
+        if (_readerManageDirty) {
+            _readerManageDirty = false;
+            reloadPreservingScroll();
+        }
+    });
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('manage') === '1') {
+        readerOpenManageModal();
+        if (window.history && history.replaceState) {
+            params.delete('manage');
+            const qs = params.toString();
+            history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+        }
+    }
+})();
 
 // ── Feed discovery (F4): resolve a pasted site URL to its feed URL ─────────
 

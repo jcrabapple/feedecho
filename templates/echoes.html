@@ -369,6 +369,10 @@
                             <option value="review">Review (stage in the queue as a draft for approval)</option>
                         </select>
                         <span class="hint" id="echo-delivery-mode-hint">Digest mode batches items into a single email instead of sending each one immediately. Email destinations only. Auto-queue and Review stage items in the curation queue instead of posting immediately.</span>
+                        <div id="echo-cadence-summary" class="inline-context-callout" hidden>
+                            <span id="echo-cadence-summary-text"></span>
+                            <a href="/queue#cadence" class="inline-action-link">Edit cadence</a>
+                        </div>
                     </div>
                 </div>
 
@@ -380,6 +384,10 @@
                     <div class="check-field" id="attach-image-fields">
                         <input type="checkbox" id="echo-attach-image" name="attach_image" value="true" aria-describedby="echo-attach-image-hint">
                         <label for="echo-attach-image">Attach image</label>
+                        <span class="inline-context-meta" id="echo-ai-alt-status">
+                            <span class="badge {% if alt_text_status and alt_text_status.enabled %}badge-success{% elif alt_text_status and alt_text_status.configured %}badge-warning{% else %}badge-muted{% endif %}">AI alt text: {{ alt_text_status.label if alt_text_status else 'Not configured' }}</span>
+                            <a href="/settings#ai-alt-text" class="inline-action-link">Configure in Settings</a>
+                        </span>
                         <span class="hint" id="echo-attach-image-hint">Attach the feed item's images (alt text is sent automatically where supported — no <code>{% raw %}{{ image_alt }}{% endraw %}</code> placeholder needed). Mastodon, Bluesky, and Tumblr attach up to 4 with alt text; email embeds up to 4 inline in instant mode; Matrix (with alt text), micro.blog, and Discord use the first image. Webhook deliveries always include image_url and image_alt in the payload.</span>
                     </div>
                 </div>
@@ -422,6 +430,13 @@
         </form>
     </div>
 </details>
+{% endif %}
+
+{% if filter_feed %}
+<div class="echo-filter-bar" role="status">
+    <span>Showing echoes for <strong>{{ filter_feed.name }}</strong> ({{ echoes | length }}{% if total_echo_count is defined and total_echo_count != echoes | length %} of {{ total_echo_count }}{% endif %})</span>
+    <a href="/echoes" class="btn-sm">Show all echoes</a>
+</div>
 {% endif %}
 
 {% if echoes %}
@@ -560,6 +575,8 @@
     </tbody>
 </table>
 </div>
+{% elif filter_feed %}
+<p class="empty-state">No echoes for <strong>{{ filter_feed.name }}</strong> yet. Create one above or <a href="/echoes">view all echoes</a>.</p>
 {% elif feeds and has_destination %}
 <p class="empty-state">No echoes yet. Create one above.</p>
 {% endif %}
@@ -614,4 +631,5 @@
     </table>
     </div>
 </script>
+<script id="queue-cadence-data" type="application/json">{{ (queue_cadence_map or {}) | tojson }}</script>
 {% endblock %}

@@ -186,7 +186,18 @@
     <div class="account-section-body">
         <section>
             <h2>Add Email Address</h2>
-            <p class="hint">Route feed items to an email inbox instead of (or in addition to) Mastodon. <a href="/settings">Configure SMTP first.</a></p>
+            <div class="smtp-status-bar" role="status">
+                {% if smtp_configured %}
+                <span class="badge badge-success">SMTP configured</span>
+                <span class="hint" style="margin: 0;">{{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}</span>
+                <a href="/settings#smtp" class="inline-action-link">Manage SMTP settings</a>
+                {% else %}
+                <span class="badge badge-warning">SMTP not configured</span>
+                <span class="hint" style="margin: 0;">Outbound SMTP is required before email echoes can send.</span>
+                <a href="/settings#smtp" class="btn-sm">Configure SMTP</a>
+                {% endif %}
+            </div>
+            <p class="hint">Route feed items to an email inbox instead of (or in addition to) Mastodon.</p>
             <form method="post" action="/api/email-accounts" class="inline-form stacked">
                 <label for="email-acct-name">Name</label>
                 <input type="text" name="name" id="email-acct-name" placeholder="Name" required>

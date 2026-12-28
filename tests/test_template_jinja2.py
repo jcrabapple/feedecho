@@ -4,7 +4,7 @@ import pytest
 from jinja2 import TemplateSyntaxError
 from jinja2.exceptions import SecurityError
 
-from template_engine import render_template, validate_template
+from template_engine import render_template, render_template_rich, validate_template
 
 
 ITEM = {
@@ -276,4 +276,168 @@ class TestSandbox:
         from template_engine import env
 
         assert "lipsum" not in env.globals
+
+    def test_macro_callblock_and_recursive_for_rejected_at_parse(self):
+        macro_tpl = (
+            '{% macro r(n) %}{% if n > 0 %}{{ r(n - 1) }}{% else %}ok{% endif %}'
+            '{% endmacro %}{"macro": "{{ r(10) }}"}'
+        )
+        call_tpl = "{% call foo() %}bar{% endcall %}"
+        rec_for_tpl = (
+            '{% set t = [1, [2, [3, [4]]]] %}{% for x in t recursive %}'
+            '{% if x is iterable %}{{ loop(x) }}{% endif %}{% endfor %}{"rec": true}'
+        )
+        for tpl in (macro_tpl, call_tpl, rec_for_tpl):
+            with pytest.raises(SecurityError):
+                validate_template(tpl)
+            with pytest.raises(SecurityError):
+                render_template(tpl, ITEM)
+            with pytest.raises(SecurityError):
+                render_template_rich(tpl, ITEM)
+
+    @pytest.mark.parametrize(
+        "name,tpl",
+        [
+            (
+                "concat_tilde",
+                '{% set ns = namespace(s="m" * 50000) %}'
+                "{% for _ in range(5) %}{% set ns.s = ns.s ~ ns.s %}{% endfor %}"
+                '{"len": {{ ns.s | length }}}',
+            ),
+            (
+                "concat_plus",
+                '{% set ns = namespace(s="m" * 50000) %}'
+                "{% for _ in range(5) %}{% set ns.s = ns.s + ns.s %}{% endfor %}"
+                '{"len": {{ ns.s | length }}}',
+            ),
+            (
+                "nested_list_repeat",
+                "{% set ns = namespace(c=0) %}"
+                "{% for a in [0] * 30 %}{% for b in [0] * 30 %}"
+                "{% set ns.c = ns.c + 1 %}"
+                "{% endfor %}{% endfor %}"
+                '{"iters": {{ ns.c }}}',
+            ),
+            (
+                "recursive_macro",
+                "{% macro r(n) %}{% if n > 0 %}{{ r(n - 1) }}{% else %}ok{% endif %}"
+                '{% endmacro %}{"macro": "{{ r(10) }}"}',
+            ),
+            (
+                "recursive_for",
+                "{% set t = [1, [2, [3, [4]]]] %}"
+                "{% for x in t recursive %}{% if x is iterable %}{{ loop(x) }}{% endif %}"
+                '{% endfor %}{"rec": true}',
+            ),
+        ],
+    )
+    def test_five_dos_bypass_vectors_blocked(self, name, tpl):
+        import webhook
+
+        with pytest.raises(SecurityError):
+            render_template(tpl, ITEM)
+        with pytest.raises(SecurityError):
+            render_template_rich(tpl, ITEM)
+        with pytest.raises(ValueError, match="SecurityError"):
+            webhook.normalize_body_template(tpl)
+
+    def test_plus_sequence_concat_caps_and_allows_small(self):
+        assert render_template("{{ title + ' - ' + author }}", ITEM) == "A Post Title - Jane Doe"
+        assert render_template("{{ title ~ ' - ' ~ author }}", ITEM) == "A Post Title - Jane Doe"
+        assert render_template("{{ ([1, 2] + [3, 4]) | length }}", ITEM) == "4"
+        assert render_template("{{ ((1, 2) + (3, 4)) | length }}", ITEM) == "4"
+
+        with pytest.raises(SecurityError):
+            render_template("{{ ('a' * 60000) + ('b' * 60000) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ('a' * 60000) ~ ('b' * 60000) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ([0] * 60000) + ([0] * 60000) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ((0,) * 60000) + ((0,) * 60000) }}", ITEM)
+
+    def test_loop_iteration_budget_applies_to_all_iterables_and_preserves_loop_vars(self):
+        # Normal loop with loop.index / loop.length / loop.last keeps working.
+        tpl = (
+            "{% for tag in tags %}{{ loop.index }}/{{ loop.length }}:{{ tag }}"
+            "{% if not loop.last %},{% endif %}{% endfor %}"
+        )
+        assert render_template(tpl, ITEM) == "1/2:python,2/2:web"
+
+        # Filtered for-loop (`if false`) still counts iterations against budget.
+        with pytest.raises(SecurityError):
+            render_template("{% for x in [0] * 600 if false %}{{ x }}{% endfor %}", ITEM)
+
+        # Large context list exceeds per-render loop budget.
+        big_item = dict(ITEM, tags=[f"t{i}" for i in range(600)])
+        with pytest.raises(SecurityError):
+            render_template("{% for t in tags %}{{ t }}{% endfor %}", big_item)
+
+        # Separate renders each get a fresh loop budget.
+        small_loop = "{% for x in [0] * 200 %}{% endfor %}ok"
+        for _ in range(5):
+            assert render_template(small_loop, ITEM) == "ok"
+
+    def test_streaming_output_aborts_early_before_finishing_loop(self):
+        consumed = 0
+
+        def tracked_stream():
+            nonlocal consumed
+            for i in range(100):
+                consumed += 1
+                yield f"chunk{i}"
+
+        item = dict(ITEM, stream=tracked_stream())
+        with pytest.raises(SecurityError):
+            render_template("{% for t in item.stream %}{{ 'x' * 50000 }}{% endfor %}", item)
+        # 21 * 50,000 = 1,050,000 > _MAX_OUTPUT (1,000,000); must stop at 21, not 100.
+        assert consumed == 21
+
+        consumed = 0
+        item_rich = dict(ITEM, stream=tracked_stream())
+        with pytest.raises(SecurityError):
+            render_template_rich(
+                "{% for t in item.stream %}{{ 'x' * 50000 }}{% endfor %}", item_rich
+            )
+        assert consumed == 21
+
+    def test_amplifying_builtin_filters_bounded(self):
+        # Normal usages continue to work.
+        assert render_template("{{ tags | join(', ') }}", ITEM) == "python, web"
+        assert render_template("{{ title | replace('Post', 'Blog') }}", ITEM) == "A Blog Title"
+        assert render_template("{{ 'hi' | center(6) }}", ITEM) == "  hi  "
+        assert render_template("{{ 'a\\nb' | indent(2, true) }}", ITEM) == "  a\n  b"
+        assert render_template("{{ '%s: %d' | format('n', 3) }}", ITEM) == "n: 3"
+        assert render_template("{{ '%s: %d' % ('n', 3) }}", ITEM) == "n: 3"
+        assert render_template("{{ 10 % 3 }}", ITEM) == "1"
+        assert render_template("{{ title | tojson }}", ITEM) == '"A Post Title"'
+
+        # Oversized filter amplifications raise SecurityError.
+        with pytest.raises(SecurityError):
+            render_template("{{ ([0] * 1000) | join('x' * 200) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ('a' * 1000) | replace('a', 'b' * 200) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ('a' * 1000) | replace('', 'b' * 200) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ 'a' | center(200000) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ('a\\n' * 1000) | indent(200, true) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ '%200000s' | format('a') }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ '%*s' | format(200000, 'a') }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ '%200000s' % 'a' }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ ('%(x)s' * 10) % {'x': 'a' * 20000} }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ 'a' | wordwrap(1, wrapstring='x' * 100001) }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ [1] | batch(200000, fill_with=0) | list }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ [1] | slice(200000, fill_with=0) | list }}", ITEM)
+        with pytest.raises(SecurityError):
+            render_template("{{ {'a': 1} | tojson(indent=200000) }}", ITEM)
+
 

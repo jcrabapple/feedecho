@@ -5112,6 +5112,70 @@ _ROTATABLE_ACCOUNT_TABLES = {
     "github": "github_accounts",
 }
 
+_SINGLE_SECRET_ROTATIONS = {
+    "bluesky": {
+        "field": "app_password",
+        "empty_error": "Enter a new Bluesky app password.",
+        "update_sql": (
+            "UPDATE bluesky_accounts"
+            " SET app_password = ?, access_jwt = '', refresh_jwt = '', session_expires_at = ''"
+            " WHERE id = ? AND user_id = ?"
+        ),
+    },
+    "microblog": {
+        "field": "token",
+        "empty_error": "Enter a new Micro.blog app token.",
+        "update_sql": "UPDATE microblog_accounts SET token = ? WHERE id = ? AND user_id = ?",
+    },
+    "matrix": {
+        "field": "access_token",
+        "empty_error": "Enter a new Matrix access token.",
+        "update_sql": "UPDATE matrix_accounts SET access_token = ? WHERE id = ? AND user_id = ?",
+    },
+    "mastodon": {
+        "field": "access_token",
+        "empty_error": "Enter a new Mastodon access token.",
+        "update_sql": "UPDATE accounts SET access_token = ? WHERE id = ? AND user_id = ?",
+    },
+    "telegram": {
+        "field": "bot_token",
+        "empty_error": "Enter a new Telegram bot token.",
+        "normalizer": lambda value: telegram.normalize_bot_token(value),
+        "update_sql": "UPDATE telegram_accounts SET bot_token = ? WHERE id = ? AND user_id = ?",
+    },
+    "github": {
+        "field": "token",
+        "empty_error": "Enter a new GitHub personal access token.",
+        "rejected_literal": "{}",
+        "update_sql": "UPDATE github_accounts SET token = ? WHERE id = ? AND user_id = ?",
+    },
+}
+
+
+def _rotate_single_secret_credential(
+    request: Request,
+    spec: dict,
+    *,
+    account_id: int,
+    uid: int,
+    form_fields: dict[str, str],
+    credential: str,
+):
+    secret = (form_fields[spec["field"]] or credential).strip()
+    rejected_literal = spec.get("rejected_literal")
+    if not secret or (rejected_literal is not None and secret == rejected_literal):
+        return _render_accounts_error(request, spec["empty_error"], status_code=400)
+    normalizer = spec.get("normalizer")
+    if normalizer is not None:
+        try:
+            secret = normalizer(secret)
+        except ValueError as e:
+            return _render_accounts_error(request, str(e), status_code=400)
+    enc = security.encrypt_secret(secret)
+    with get_db() as db:
+        db.execute(spec["update_sql"], (enc, account_id, uid))
+    return None
+
 
 @app.post("/api/accounts/{dest_type}/{account_id}/credentials")
 @app.post("/api/{dest_type}-accounts/{account_id}/credentials")
@@ -5146,56 +5210,23 @@ def rotate_account_credentials(
     if not existing:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    if dest_type == "bluesky":
-        secret = (app_password or credential).strip()
-        if not secret:
-            return _render_accounts_error(
-                request, "Enter a new Bluesky app password.", status_code=400
-            )
-        enc = security.encrypt_secret(secret)
-        with get_db() as db:
-            db.execute(
-                "UPDATE bluesky_accounts"
-                " SET app_password = ?, access_jwt = '', refresh_jwt = '', session_expires_at = ''"
-                " WHERE id = ? AND user_id = ?",
-                (enc, account_id, uid),
-            )
-    elif dest_type == "microblog":
-        secret = (token or credential).strip()
-        if not secret:
-            return _render_accounts_error(
-                request, "Enter a new Micro.blog app token.", status_code=400
-            )
-        enc = security.encrypt_secret(secret)
-        with get_db() as db:
-            db.execute(
-                "UPDATE microblog_accounts SET token = ? WHERE id = ? AND user_id = ?",
-                (enc, account_id, uid),
-            )
-    elif dest_type == "matrix":
-        secret = (access_token or credential).strip()
-        if not secret:
-            return _render_accounts_error(
-                request, "Enter a new Matrix access token.", status_code=400
-            )
-        enc = security.encrypt_secret(secret)
-        with get_db() as db:
-            db.execute(
-                "UPDATE matrix_accounts SET access_token = ? WHERE id = ? AND user_id = ?",
-                (enc, account_id, uid),
-            )
-    elif dest_type == "mastodon":
-        secret = (access_token or credential).strip()
-        if not secret:
-            return _render_accounts_error(
-                request, "Enter a new Mastodon access token.", status_code=400
-            )
-        enc = security.encrypt_secret(secret)
-        with get_db() as db:
-            db.execute(
-                "UPDATE accounts SET access_token = ? WHERE id = ? AND user_id = ?",
-                (enc, account_id, uid),
-            )
+    single_secret_spec = _SINGLE_SECRET_ROTATIONS.get(dest_type)
+    if single_secret_spec is not None:
+        err = _rotate_single_secret_credential(
+            request,
+            single_secret_spec,
+            account_id=account_id,
+            uid=uid,
+            form_fields={
+                "app_password": app_password,
+                "token": token,
+                "access_token": access_token,
+                "bot_token": bot_token,
+            },
+            credential=credential,
+        )
+        if err is not None:
+            return err
     elif dest_type == "discord":
         raw_url = (webhook_url or credential).strip()
         if not raw_url:
@@ -5223,34 +5254,6 @@ def rotate_account_credentials(
                 "UPDATE discord_accounts SET webhook_url = ?, webhook_url_hash = ?"
                 " WHERE id = ? AND user_id = ?",
                 (enc, url_hash, account_id, uid),
-            )
-    elif dest_type == "telegram":
-        raw_tok = (bot_token or credential).strip()
-        if not raw_tok:
-            return _render_accounts_error(
-                request, "Enter a new Telegram bot token.", status_code=400
-            )
-        try:
-            normalized_tok = telegram.normalize_bot_token(raw_tok)
-        except ValueError as e:
-            return _render_accounts_error(request, str(e), status_code=400)
-        enc = security.encrypt_secret(normalized_tok)
-        with get_db() as db:
-            db.execute(
-                "UPDATE telegram_accounts SET bot_token = ? WHERE id = ? AND user_id = ?",
-                (enc, account_id, uid),
-            )
-    elif dest_type == "github":
-        secret = (token or credential).strip()
-        if not secret or secret == "{}":
-            return _render_accounts_error(
-                request, "Enter a new GitHub personal access token.", status_code=400
-            )
-        enc = security.encrypt_secret(secret)
-        with get_db() as db:
-            db.execute(
-                "UPDATE github_accounts SET token = ? WHERE id = ? AND user_id = ?",
-                (enc, account_id, uid),
             )
     elif dest_type == "webhook":
         raw_url = (url or credential).strip()

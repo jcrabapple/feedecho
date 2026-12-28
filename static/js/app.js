@@ -144,9 +144,16 @@ async function retryFeedNow(feedId, btn) {
 }
 
 async function generatePokeUrl(feedId, btn) {
+    if (btn && btn.disabled) return;
     const input = document.getElementById(`poke-url-${feedId}`);
+    const origText = btn ? btn.textContent : '';
+    let succeeded = false;
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Working...';
+    }
     try {
-        const isRegen = input.value !== '';
+        const isRegen = input && input.value !== '';
         const body = new URLSearchParams();
         if (isRegen) body.set('regenerate', '1');
         const resp = await fetch(`/api/feeds/${feedId}/poke-token`, { method: 'POST', body });
@@ -156,15 +163,22 @@ async function generatePokeUrl(feedId, btn) {
             return;
         }
         if (data.success) {
-            input.value = data.poke_url;
-            input.select();
-            if (btn) btn.textContent = 'Regenerate';
+            if (input) {
+                input.value = data.poke_url;
+                if (typeof input.select === 'function') input.select();
+            }
+            succeeded = true;
             showStatus(btn, 'Poke URL generated', 'success');
         } else {
             showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = succeeded ? 'Regenerate' : origText;
+        }
     }
 }
 
@@ -987,7 +1001,12 @@ function toggleMoreTemplateVars(btn) {
     btn.textContent = willOpen ? 'Fewer variables' : 'More variables';
 }
 
+let previewTemplateReqSeq = 0;
+const _previewBoxSeq = new WeakMap();
+const _previewBtnSeq = new WeakMap();
+
 async function previewTemplate(btn) {
+    if (!btn || btn.disabled) return;
     const form = btn.closest('form');
     if (!form) return;
 
@@ -1017,6 +1036,13 @@ async function previewTemplate(btn) {
         box.setAttribute('aria-live', 'polite');
         previewHost.appendChild(box);
     }
+
+    const reqSeq = ++previewTemplateReqSeq;
+    _previewBoxSeq.set(box, reqSeq);
+    _previewBtnSeq.set(btn, reqSeq);
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Previewing...';
     box.innerHTML = '<p class="hint">Rendering against latest feed items...</p>';
 
     const body = new FormData();
@@ -1035,6 +1061,7 @@ async function previewTemplate(btn) {
     try {
         const resp = await fetch('/api/preview', { method: 'POST', body });
         const data = await resp.json();
+        if (_previewBoxSeq.get(box) !== reqSeq) return;
         if (!resp.ok || !data.success) {
             box.innerHTML = `<p class="preview-error">${escapeHTML(data.error || resp.statusText)}</p>`;
             return;
@@ -1097,7 +1124,13 @@ async function previewTemplate(btn) {
 
         box.innerHTML = headerHtml + `<div class="preview-cards">${cardsHtml}</div>`;
     } catch (e) {
+        if (_previewBoxSeq.get(box) !== reqSeq) return;
         box.innerHTML = `<p class="preview-error">${escapeHTML('Request failed: ' + e.message)}</p>`;
+    } finally {
+        if (_previewBtnSeq.get(btn) === reqSeq) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
     }
 }
 
@@ -1753,7 +1786,6 @@ async function readerSubmitMute(form) {
 
         document.getElementById('reader-mute-dialog')?.close();
         readerMuteUndoToast(phrase, data.affected_feed_ids);
-        reloadPreservingScroll();
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {
@@ -1892,8 +1924,11 @@ function readerInsertCommentary() {
 }
 
 async function readerSubmitCompose(form, isEnqueue = false) {
-    const btn = isEnqueue ? document.getElementById('compose-queue-btn') : document.getElementById('compose-submit-btn');
-    if (!btn || btn.disabled) return false;
+    const submitBtn = document.getElementById('compose-submit-btn');
+    const queueBtn = document.getElementById('compose-queue-btn');
+    const btn = isEnqueue ? queueBtn : submitBtn;
+    const siblingBtn = isEnqueue ? submitBtn : queueBtn;
+    if (!btn || btn.disabled || (siblingBtn && siblingBtn.disabled)) return false;
 
     const checkedBoxes = Array.from(document.querySelectorAll('#compose-destinations input[type="checkbox"]:checked'));
     if (!checkedBoxes.length) {
@@ -1929,7 +1964,11 @@ async function readerSubmitCompose(form, isEnqueue = false) {
         enqueue: isEnqueue ? '1' : '0',
     });
 
+    const origText = btn.textContent;
+    const siblingWasDisabled = siblingBtn ? siblingBtn.disabled : false;
     btn.disabled = true;
+    btn.textContent = isEnqueue ? 'Queueing...' : 'Posting...';
+    if (siblingBtn) siblingBtn.disabled = true;
     const resultsContainer = document.getElementById('compose-results');
     resultsContainer.style.display = 'none';
     resultsContainer.innerHTML = '';
@@ -1974,6 +2013,8 @@ async function readerSubmitCompose(form, isEnqueue = false) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {
         btn.disabled = false;
+        btn.textContent = origText;
+        if (siblingBtn) siblingBtn.disabled = siblingWasDisabled;
     }
     return false;
 }
@@ -1988,7 +2029,50 @@ async function queuePostNow(postId, btn) {
         }
         if (data.success) {
             const row = document.getElementById(`queue-row-${postId}`);
+            const tbody = row && row.parentElement && row.parentElement.tagName === 'TBODY'
+                ? row.parentElement
+                : (typeof document.querySelector === 'function'
+                    ? document.querySelector('.queue-page .data-table tbody, .data-table tbody')
+                    : null);
+            const tableWrapper = (row && typeof row.closest === 'function' ? row.closest('.data-table-wrapper') : null)
+                || (typeof document.querySelector === 'function'
+                    ? document.querySelector('.queue-page .data-table-wrapper, .data-table-wrapper')
+                    : null);
             if (row) row.remove();
+            if (tbody || tableWrapper) {
+                const remaining = tbody && typeof tbody.querySelectorAll === 'function'
+                    ? tbody.querySelectorAll('tr').length
+                    : 0;
+                const countPill = typeof document.querySelector === 'function'
+                    ? document.querySelector('.queue-page .count-pill, .count-pill')
+                    : null;
+                if (remaining > 0) {
+                    if (countPill) countPill.textContent = String(remaining);
+                } else {
+                    if (countPill) countPill.remove();
+                    if (tableWrapper) {
+                        const empty = document.createElement('p');
+                        empty.className = 'empty-state';
+                        empty.appendChild(document.createTextNode('No posts scheduled in the queue. Turn on auto-queue in '));
+                        const echoesLink = document.createElement('a');
+                        echoesLink.href = '/echoes';
+                        echoesLink.textContent = 'Echoes';
+                        empty.appendChild(echoesLink);
+                        empty.appendChild(document.createTextNode(' or open '));
+                        const readerLink = document.createElement('a');
+                        readerLink.href = '/reader';
+                        readerLink.textContent = 'Reader';
+                        empty.appendChild(readerLink);
+                        empty.appendChild(document.createTextNode(' to compose and queue posts.'));
+                        if (typeof tableWrapper.replaceWith === 'function') {
+                            tableWrapper.replaceWith(empty);
+                        } else if (tableWrapper.parentElement) {
+                            tableWrapper.parentElement.insertBefore(empty, tableWrapper);
+                            tableWrapper.remove();
+                        }
+                    }
+                }
+            }
             readerToast('Post dispatched successfully' + (data.post_url ? ' — view in History' : ''));
         } else {
             showStatus(btn, getActionErrorMessage(resp, data, 'Post failed'), 'error');
@@ -2382,7 +2466,18 @@ function readerUndoToast(ids) {
     setTimeout(() => { toast.remove(); sessionStorage.removeItem('feedecho-reader-undo'); }, 5000);
 }
 
+let _readerMuteToastEl = null;
+let _readerMuteReloadTimer = null;
+
 function readerMuteUndoToast(phrase, feedIds) {
+    if (_readerMuteReloadTimer !== null) {
+        clearTimeout(_readerMuteReloadTimer);
+        _readerMuteReloadTimer = null;
+    }
+    if (_readerMuteToastEl) {
+        _readerMuteToastEl.remove();
+        _readerMuteToastEl = null;
+    }
     const toast = document.createElement('div');
     toast.className = 'reader-undo-toast';
     toast.setAttribute('role', 'status');
@@ -2390,22 +2485,38 @@ function readerMuteUndoToast(phrase, feedIds) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Undo';
+    let undone = false;
     btn.onclick = async () => {
+        if (undone || btn.disabled) return;
+        undone = true;
+        btn.disabled = true;
+        if (_readerMuteReloadTimer !== null) {
+            clearTimeout(_readerMuteReloadTimer);
+            _readerMuteReloadTimer = null;
+        }
+        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
         toast.remove();
         try {
             await fetch('/api/reader/unmute', {
                 method: 'POST',
                 body: new URLSearchParams({ phrase, feed_ids: (feedIds || []).join(',') }),
             });
-            reloadPreservingScroll();
         } catch (e) {
+            // Reload below reflects current server state.
+        } finally {
             reloadPreservingScroll();
         }
     };
     toast.appendChild(btn);
     document.body.appendChild(toast);
+    _readerMuteToastEl = toast;
     readerSyncDrawerViewport();
-    setTimeout(() => { toast.remove(); }, 6000);
+    _readerMuteReloadTimer = setTimeout(() => {
+        _readerMuteReloadTimer = null;
+        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
+        toast.remove();
+        if (!undone) reloadPreservingScroll();
+    }, 6000);
 }
 
 async function readerUndo(ids) {
@@ -2566,6 +2677,8 @@ function readerLoadBody(details) {
     if (!content || content.dataset.loaded === '1') return;
     const itemId = content.dataset.itemId;
     if (!itemId) return;
+    const prevErr = content.querySelector('.reader-body-error');
+    if (prevErr) prevErr.remove();
     content.dataset.loaded = '1';
     content.classList.add('is-loading');
     // Announce the body arrival: scoped to this one item (set live only while
@@ -2574,7 +2687,28 @@ function readerLoadBody(details) {
     fetch(`/api/reader/${itemId}/body`)
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((d) => { readerRenderPlainParagraphs(content, d.content || ''); content.classList.remove('is-loading'); })
-        .catch(() => { content.dataset.loaded = '0'; content.classList.remove('is-loading'); });
+        .catch(() => {
+            content.dataset.loaded = '0';
+            content.classList.remove('is-loading');
+            const staleErr = content.querySelector('.reader-body-error');
+            if (staleErr) staleErr.remove();
+            const errBox = document.createElement('div');
+            errBox.className = 'action-status action-status-error reader-body-error';
+            errBox.setAttribute('role', 'alert');
+            const msg = document.createElement('span');
+            msg.textContent = 'Could not load full article body. ';
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'btn-sm reader-body-retry';
+            retryBtn.textContent = 'Retry';
+            retryBtn.onclick = () => {
+                errBox.remove();
+                readerLoadBody(details);
+            };
+            errBox.appendChild(msg);
+            errBox.appendChild(retryBtn);
+            content.appendChild(errBox);
+        });
 }
 
 document.addEventListener('toggle', (e) => {
@@ -2814,11 +2948,19 @@ async function readerLoadMore(btn) {
 // (server re-validates; this keeps irreversible admin deletes two-step).
 function adminConfirmDelete(form) {
     var email = (form.dataset.email || '').trim();
-    var typed = ((form.querySelector('[name="confirm_text"]') || {}).value || '').trim().toUpperCase();
+    var input = form.querySelector('[name="confirm_text"]');
+    var typed = ((input || {}).value || '').trim().toUpperCase();
     if (typed !== 'DELETE') {
-        // Wrong or empty token: nothing is submitted; the confirm dialog is
-        // the only feedback channel allowed here (UX pin: no alert()).
-        return confirm('Type DELETE (in capitals) in the box to delete ' + email + '. Nothing will be deleted yet.');
+        var submitBtn = form.querySelector('button[type="submit"], button');
+        showStatus(
+            submitBtn,
+            'Type DELETE to confirm deleting ' + (email || 'this user') + '.',
+            'error'
+        );
+        if (input && typeof input.focus === 'function') {
+            input.focus();
+        }
+        return false;
     }
     return confirm('Permanently delete ' + email + ' and ALL their data (feeds, echoes, destinations, post history)? This cannot be undone.');
 }

@@ -80,6 +80,12 @@
         <span class="stat-value">{{ stats.total_posts }}</span>
         <span class="stat-label">Posts Sent</span>
     </a>
+    {% if stats.failing_feeds > 0 %}
+    <a href="/feeds?health=error" class="stat-card stat-warning">
+        <span class="stat-value">{{ stats.failing_feeds }}</span>
+        <span class="stat-label">Failing Feeds</span>
+    </a>
+    {% endif %}
     {% if stats.failed_posts > 0 %}
     <a href="/history?status=failed" class="stat-card stat-warning">
         <span class="stat-value">{{ stats.failed_posts }}</span>
@@ -87,6 +93,28 @@
     </a>
     {% endif %}
 </div>
+
+{% if stats.failing_feeds > 0 %}
+<div class="alert alert-warning alert-next-step dashboard-health-banner" role="status">
+    <span>
+        <strong>{{ stats.failing_feeds }} feed{{ '' if stats.failing_feeds == 1 else 's' }} failing to fetch.</strong>
+        Scheduled polling is backing off until the feed recovers.
+    </span>
+    <a href="/feeds?health=error" class="alert-action-link">View failing feeds &rarr;</a>
+</div>
+{% endif %}
+{% if stats.failed_posts > 0 %}
+<div class="alert alert-warning alert-next-step dashboard-health-banner" role="status">
+    <span>
+        <strong>{{ stats.failed_posts }} failed deliver{{ 'y' if stats.failed_posts == 1 else 'ies' }}.</strong>
+        Check destination credentials or review recent errors.
+    </span>
+    <span class="dashboard-health-links">
+        <a href="/accounts" class="alert-action-link">Reconnect credentials &rarr;</a>
+        <a href="/history?status=failed" class="alert-action-link">View history &rarr;</a>
+    </span>
+</div>
+{% endif %}
 
 {% if stats.echoes == 0 %}
 {% set step1_done = stats.feeds > 0 %}

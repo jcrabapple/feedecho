@@ -140,6 +140,7 @@ from scheduler import (
 _SCHEDULER_PROCESS_ECHO = process_echo
 from oauth import get_authorize_url, exchange_code, verify_state
 from email_sender import get_smtp_settings, test_smtp_connection
+from notify import alerted_feed_ids
 from utils import is_valid_email, truncate_chars
 from utils import categories_from_value
 
@@ -1784,6 +1785,7 @@ def dashboard(request: Request):
                 + tumblr_accounts
             ),
             "feeds": len(feeds),
+            "failing_feeds": sum(1 for f in feeds if f["last_error"]),
             "echoes": len(echoes),
             "active_echoes": sum(1 for e in echoes if e["enabled"]),
             "total_posts": db.execute(
@@ -2504,31 +2506,62 @@ async def admin_revoke_invite(request: Request):
     return await asyncio.to_thread(_admin_revoke_invite_sync, uid, form)
 
 
+def _format_retry_eta(next_check_after) -> str:
+    """Human-readable relative time until the next automatic feed retry."""
+    dt = as_utc_naive(next_check_after)
+    if dt is None:
+        return ""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    delta_seconds = int((dt - now).total_seconds())
+    if delta_seconds <= 60:
+        return "on next poll"
+    minutes = (delta_seconds + 59) // 60
+    if minutes < 60:
+        return f"in {minutes} min"
+    hours = round(minutes / 60)
+    if hours <= 1:
+        return "in 1 hour"
+    return f"in {hours} hours"
+
+
 @app.get("/feeds", response_class=HTMLResponse)
 def feeds_page(
     request: Request,
     add: str = "",
     name: str = "",
+    health: str = "",
 ):
     uid = current_user_id(request)
     added_feed_id = _filter_int(request.query_params.get("feed_id", ""))
+    health_filter = "error" if (health or "").strip().lower() == "error" else "all"
     with get_db() as db:
         folders = db.execute(
              "SELECT * FROM folders WHERE user_id = ? ORDER BY position, name",
              (uid,),
         ).fetchall()
-        feeds = db.execute(
+        all_feeds = db.execute(
             "SELECT * FROM feeds WHERE deleted_at IS NULL AND user_id = ? ORDER BY name",
             (uid,),
         ).fetchall()
         feed_echoes = {}
-        for f in feeds:
+        for f in all_feeds:
             feed_echoes[f["id"]] = db.execute(
                 "SELECT COUNT(*) as c FROM echoes WHERE feed_id = ? AND deleted_at IS NULL AND user_id = ?",
                 (f["id"], uid),
             ).fetchone()["c"]
         has_destination = _count_destinations(db, uid) > 0
-    added_feed = next((f for f in feeds if f["id"] == added_feed_id), None) if added_feed_id else None
+    failing_feeds = [f for f in all_feeds if f["last_error"]]
+    failing_feed_count = len(failing_feeds)
+    total_feed_count = len(all_feeds)
+    feeds = failing_feeds if health_filter == "error" else all_feeds
+    alerted_feeds = alerted_feed_ids(uid) if failing_feed_count else set()
+    any_feed_alerted = any(f["id"] in alerted_feeds for f in failing_feeds)
+    feed_retry_labels = {
+        f["id"]: _format_retry_eta(f["next_check_after"])
+        for f in failing_feeds
+        if f["next_check_after"]
+    }
+    added_feed = next((f for f in all_feeds if f["id"] == added_feed_id), None) if added_feed_id else None
     return render(
         "feeds.html",
         request,
@@ -2539,6 +2572,12 @@ def feeds_page(
         add_name=name or "",
         has_destination=has_destination,
         added_feed=added_feed,
+        health_filter=health_filter,
+        total_feed_count=total_feed_count,
+        failing_feed_count=failing_feed_count,
+        alerted_feeds=alerted_feeds,
+        any_feed_alerted=any_feed_alerted,
+        feed_retry_labels=feed_retry_labels,
     )
 
 
@@ -3836,10 +3875,16 @@ def reader_page(
             resp.headers["X-Next-Cursor"] = next_cursor
         return resp
 
+    selected_feed = (
+        next((f for f in feeds if f["id"] == feed_id), None)
+        if feed_id is not None
+        else None
+    )
     return render(
         "reader.html",
         request,
         feeds=feeds,
+        selected_feed=selected_feed,
         total_feeds=total_feeds,
         folders=folders,
         items=items,
@@ -6293,7 +6338,9 @@ def edit_feed(
                 UPDATE feeds
                    SET name = ?, url = ?, poll_interval = ?, mute_keywords = ?,
                        folder_id = ?, ai_alt_override = ?, last_item_id = NULL,
-                       etag = NULL, last_modified = NULL
+                       etag = NULL, last_modified = NULL,
+                       last_error = NULL, consecutive_errors = 0,
+                       next_check_after = NULL, last_error_at = NULL
                  WHERE id = ? AND deleted_at IS NULL AND user_id = ?
                 """,
                 (name, url, poll_interval, mute_keywords, final_folder_id, ai_alt_override_flag, feed_id, uid),
@@ -6475,7 +6522,14 @@ def fetch_now(request: Request, feed_id: int):
     if not feed:
         raise HTTPException(status_code=404, detail="Feed not found")
     try:
-        check_feed(feed_id)
+        check_feed(feed_id, force=True)
+        with get_db() as db:
+            updated = db.execute(
+                "SELECT last_error FROM feeds WHERE id = ? AND user_id = ?",
+                (feed_id, uid),
+            ).fetchone()
+        if updated and updated["last_error"]:
+            return {"success": False, "error": updated["last_error"]}
         return {"success": True, "message": "Feed checked"}
     except SSRFError as e:
         return {"success": False, "error": str(e)}

@@ -69,7 +69,7 @@
                 <span class="reader-feed-avatar" aria-hidden="true">{{ f.name[:1] | upper }}</span>
                 <span class="reader-feed-name">{{ f.name }}</span>
                 <span class="reader-feed-meta">
-                  {% if f.last_error %}<span class="reader-feed-error" title="Last fetch failed: {{ f.last_error }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
+                  {% if f.last_error %}<span class="reader-feed-error" role="img" aria-label="Fetch error: {{ f.last_error }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
                   {% if f.echo_count %}<span class="reader-feed-echo" title="{{ f.echo_count }} active echo{{ 's' if f.echo_count != 1 else '' }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></span>{% endif %}
                   {% if f.unread %}<span class="reader-feed-unread">{{ f.unread }}</span>{% endif %}
                 </span>
@@ -97,7 +97,7 @@
               <span class="reader-feed-avatar" aria-hidden="true">{{ f.name[:1] | upper }}</span>
               <span class="reader-feed-name">{{ f.name }}</span>
               <span class="reader-feed-meta">
-                {% if f.last_error %}<span class="reader-feed-error" title="Last fetch failed: {{ f.last_error }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
+                {% if f.last_error %}<span class="reader-feed-error" role="img" aria-label="Fetch error: {{ f.last_error }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
                 {% if f.echo_count %}<span class="reader-feed-echo" title="{{ f.echo_count }} active echo{{ 's' if f.echo_count != 1 else '' }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></span>{% endif %}
                 {% if f.unread %}<span class="reader-feed-unread">{{ f.unread }}</span>{% endif %}
               </span>
@@ -149,6 +149,21 @@
         <button class="btn-sm reader-shortcuts-btn" type="button" onclick="readerShowShortcuts()" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
       </div>
     </div>
+
+    {% if selected_feed and selected_feed.last_error %}
+    <div class="alert alert-warning alert-next-step reader-feed-error-banner" role="status">
+      <div class="reader-feed-error-banner-text">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>
+          <strong>{{ selected_feed.name }} is failing to fetch:</strong> {{ selected_feed.last_error }}
+          {% if selected_feed.consecutive_errors and selected_feed.consecutive_errors > 1 %}
+          ({{ selected_feed.consecutive_errors }} consecutive failures)
+          {% endif %}
+        </span>
+      </div>
+      <a href="/feeds?health=error" class="alert-action-link">Manage on Feeds &rarr;</a>
+    </div>
+    {% endif %}
 
     {% if active_saved_search %}
     <div class="reader-saved-banner">

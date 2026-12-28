@@ -24,6 +24,25 @@
                 <input type="password" name="confirm" id="register-confirm" placeholder="Repeat your password" required
                        autocomplete="new-password" class="auth-input">
             </div>
+            <fieldset class="billing-interval-fieldset">
+                <legend>Billing plan after 14-day free trial</legend>
+                <div class="billing-interval-options">
+                    <label class="billing-interval-option">
+                        <input type="radio" name="interval" value="monthly" {{ 'checked' if (interval or 'monthly') != 'yearly' else '' }}>
+                        <span class="billing-interval-option-body">
+                            <span class="billing-interval-name">Monthly</span>
+                            <span class="billing-interval-price">$4/month</span>
+                        </span>
+                    </label>
+                    <label class="billing-interval-option">
+                        <input type="radio" name="interval" value="yearly" {{ 'checked' if interval == 'yearly' else '' }}>
+                        <span class="billing-interval-option-body">
+                            <span class="billing-interval-name">Yearly <span class="billing-interval-save">Save $8</span></span>
+                            <span class="billing-interval-price">$40/year</span>
+                        </span>
+                    </label>
+                </div>
+            </fieldset>
             {% if invites_required %}
             <div class="form-row">
                 <label for="register-invite">Invite code</label>

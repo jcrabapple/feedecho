@@ -141,7 +141,7 @@ _SCHEDULER_PROCESS_ECHO = process_echo
 from oauth import get_authorize_url, exchange_code, verify_state
 from email_sender import get_smtp_settings, test_smtp_connection
 from notify import alerted_feed_ids
-from utils import is_valid_email, truncate_chars
+from utils import is_valid_email, truncate_chars, utc_now_str
 from utils import categories_from_value
 
 import logging_setup
@@ -406,6 +406,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Legal pages are for people deciding whether to sign up.
         "/terms",
         "/privacy",
+        # Public documentation page linked from the footer.
+        "/howto",
         # Hosted landing page: public for visitors, dashboard for authed
         # (the route branches on authed).
         "/",
@@ -419,6 +421,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     # subscription.created event, which clears the sentinel).
     _PENDING_CARD_ALLOWED = {
         "/settings",
+        "/settings/change-password",
         "/api/billing/checkout",
         "/api/billing/portal",
         "/settings/delete-account",
@@ -434,7 +437,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     # cannot get in, where anonymous chrome is the honest answer.
     _MULTI_PUBLIC_PAGES = {
         "/login", "/register", "/about", "/verify-email", "/terms", "/privacy",
-        "/pricing", "/"
+        "/pricing", "/howto", "/"
     }
 
     async def dispatch(self, request: Request, call_next):
@@ -662,7 +665,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         # The dashboard is the landing page only for anonymous
                         # viewers; a card-pending user must finish checkout
                         # before seeing the app.
-                        return RedirectResponse(url="/settings#billing", status_code=302)
+                        dest = (
+                            "/settings?verified=1#billing"
+                            if request.query_params.get("verified")
+                            else "/settings#billing"
+                        )
+                        return RedirectResponse(url=dest, status_code=302)
                     if path in ("/login", "/register") and request.method == "GET":
                         dest = (
                             auth.safe_next_url(request.query_params.get("next", ""))
@@ -1324,10 +1332,7 @@ def _bootstrap_admin() -> None:
     if not settings.MULTI or not settings.ADMIN_EMAIL:
         return
     with get_db() as db:
-        row = db.execute(
-            "SELECT id, is_admin FROM users WHERE LOWER(email) = LOWER(?)",
-            (settings.ADMIN_EMAIL,),
-        ).fetchone()
+        row = auth.find_user_by_email(db, settings.ADMIN_EMAIL, "id, is_admin")
         if row is None:
             logger.warning(
                 "FEEDECHO_ADMIN_EMAIL matches no registered user yet"
@@ -4021,7 +4026,10 @@ def _render_settings(request: Request, active_tab: str | None = None, **extra) -
         if query_tab in valid_tabs:
             resolved_tab = query_tab
         elif show_billing_tab and (
-            request.query_params.get("billing") or extra.get("delete_error")
+            request.query_params.get("billing")
+            or extra.get("delete_error")
+            or extra.get("password_error")
+            or request.query_params.get("status") == "password-changed"
         ):
             resolved_tab = "billing"
         elif extra.get("import_success") or extra.get("import_error"):
@@ -4244,6 +4252,113 @@ def _hard_delete_user(db, uid: int) -> None:
     db.execute("DELETE FROM users WHERE id = ?", (uid,))
     # Clean up the in-process saved-search count cache for this deleted user
     _saved_search_counts_cache.invalidate(uid)
+    _clear_password_change_failures(uid)
+
+
+_password_change_attempts: dict[int, list[float]] = {}
+_password_change_lock = threading.Lock()
+_MAX_PASSWORD_CHANGE_ATTEMPTS = 5
+_PASSWORD_CHANGE_WINDOW_SECONDS = 10 * 60
+
+
+def _reserve_password_change_attempt(uid: int) -> float | None:
+    """Atomically reserve a password-change attempt slot for `uid`.
+
+    Returns the monotonic timestamp reserved (for rollback on success), or
+    ``None`` when `uid` has already exhausted attempts in the active window.
+    """
+    now = time.monotonic()
+    with _password_change_lock:
+        bucket = [
+            t
+            for t in _password_change_attempts.get(uid, [])
+            if now - t < _PASSWORD_CHANGE_WINDOW_SECONDS
+        ]
+        if len(bucket) >= _MAX_PASSWORD_CHANGE_ATTEMPTS:
+            _password_change_attempts[uid] = bucket
+            return None
+        bucket.append(now)
+        _password_change_attempts[uid] = bucket
+        return now
+
+
+def _clear_password_change_failures(uid: int) -> None:
+    with _password_change_lock:
+        _password_change_attempts.pop(uid, None)
+
+
+@app.post("/settings/change-password")
+def change_password_submit(
+    request: Request,
+    current_password: str = Form(""),
+    new_password: str = Form(""),
+    confirm_password: str = Form(""),
+):
+    from auth import (
+        _MAX_PASSWORD_LENGTH,
+        _MIN_PASSWORD_LENGTH,
+        _require_multi,
+        _set_session_cookie,
+    )
+
+    _require_multi()
+    uid = current_user_id(request)
+    if _reserve_password_change_attempt(uid) is None:
+        return _render_settings(
+            request,
+            password_error="Too many attempts. Try again later.",
+        )
+    with get_db() as db:
+        user = db.execute(
+            "SELECT email, password_hash, session_epoch FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+    if not user or not security.verify_password(current_password, user["password_hash"]):
+        return _render_settings(
+            request,
+            password_error="Current password is incorrect.",
+        )
+    _clear_password_change_failures(uid)
+
+    errors: list[str] = []
+    if len(new_password) < _MIN_PASSWORD_LENGTH:
+        errors.append(
+            f"New password must be at least {_MIN_PASSWORD_LENGTH} characters."
+        )
+    if len(new_password) > _MAX_PASSWORD_LENGTH:
+        errors.append(
+            f"New password must be at most {_MAX_PASSWORD_LENGTH} characters."
+        )
+    if new_password != confirm_password:
+        errors.append("New passwords do not match.")
+    if errors:
+        return _render_settings(request, password_error=" ".join(errors))
+
+    new_hash = security.hash_password(new_password)
+    with get_db() as db:
+        db.execute(
+            "UPDATE users SET password_hash = ?,"
+            " session_epoch = session_epoch + 1 WHERE id = ?",
+            (new_hash, uid),
+        )
+        # Invalidate any live password-reset links issued before the change.
+        db.execute(
+            "UPDATE email_tokens SET consumed_at = ?"
+            " WHERE user_id = ? AND purpose = 'reset' AND consumed_at IS NULL",
+            (utc_now_str(), uid),
+        )
+        row = db.execute(
+            "SELECT session_epoch FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+    new_epoch = row["session_epoch"] if row else (user["session_epoch"] + 1)
+    logger.info("User %s changed their password", uid)
+    response = RedirectResponse(
+        url="/settings?status=password-changed#account-password",
+        status_code=303,
+    )
+    _set_session_cookie(response, uid, user["email"], request, new_epoch)
+    return response
 
 
 @app.post("/settings/delete-account")
@@ -4278,8 +4393,7 @@ def delete_account_submit(request: Request, password: str = Form("")):
         _hard_delete_user(db, uid)
     logger.info("User %s (%s) deleted their account", uid, email)
     response = RedirectResponse(url="/login?deleted=1", status_code=303)
-    response.delete_cookie(auth.COOKIE_NAME)
-    response.delete_cookie(auth.AUTH_COOKIE_NAME)
+    auth.clear_session_cookies(response, request)
     return response
 
 

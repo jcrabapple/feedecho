@@ -76,6 +76,8 @@ class TestLegalPagesMulti:
         assert r.status_code == 200
         assert "Privacy Policy" in r.text
         assert "scrypt" in r.text  # the data-practices table is real content
+        assert "export your configuration from Settings at any time." in r.text
+        assert "export your configuration from the dashboard" not in r.text
 
     def test_terms_render_when_signed_in(self, multi_env):
         c = _client(UID, "u@example.com")

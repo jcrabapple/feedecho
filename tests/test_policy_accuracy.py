@@ -311,7 +311,10 @@ class TestDisclosureBatch:
 
     def test_privacy_revoke_list_covers_all_platforms(self, multi_client):
         page = multi_client.get("/privacy").text
-        assert "Discord, or Telegram settings" in page
+        assert (
+            "Mastodon, Bluesky, micro.blog, Tumblr, Matrix, Discord, Telegram, or GitHub settings"
+            in page
+        )
 
     def test_privacy_sell_rent_wording_points_at_disclosures(self, multi_client):
         page = multi_client.get("/privacy").text

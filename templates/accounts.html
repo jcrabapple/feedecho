@@ -397,7 +397,7 @@
             <tr data-provider="matrix">
                 <td data-label="Provider"><span class="badge badge-muted">Matrix</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
-                <td data-label="Target"><code>{{ account.room_id }}</code>{% if account.matrix_user_id %}<br><small><code>{{ account.matrix_user_id }}</code> · {{ account.homeserver }}</small>{% else %}<br><small>{{ account.homeserver }}</small>{% endif %}</td>
+                <td data-label="Target"><span class="cell-stack"><code>{{ account.room_id }}</code>{% if account.matrix_user_id %}<br><small><code>{{ account.matrix_user_id }}</code> · {{ account.homeserver }}</small>{% else %}<br><small>{{ account.homeserver }}</small>{% endif %}</span></td>
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('matrix', {{ account.id }}, btn))">Test</button>
@@ -443,7 +443,7 @@
             <tr data-provider="webhook">
                 <td data-label="Provider"><span class="badge badge-muted">Webhook</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
-                <td data-label="Target"><code>{{ account.url_display }}</code>{% if account.header_names or account.has_body %}<br><small>{% if account.header_names %}Headers: {{ account.header_names }}{% endif %}{% if account.header_names and account.has_body %} · {% endif %}{% if account.has_body %}Custom body{% endif %}</small>{% endif %}</td>
+                <td data-label="Target"><span class="cell-stack"><code>{{ account.url_display }}</code>{% if account.header_names or account.has_body %}<br><small>{% if account.header_names %}Headers: {{ account.header_names }}{% endif %}{% if account.header_names and account.has_body %} · {% endif %}{% if account.has_body %}Custom body{% endif %}</small>{% endif %}</span></td>
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('webhook', {{ account.id }}, btn))">Test</button>

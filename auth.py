@@ -294,9 +294,24 @@ def _absolute_link(path: str) -> str:
     return f"{base}{path}"
 
 
+_VALID_BILLING_INTERVALS = ("monthly", "yearly")
+
+
+def normalize_billing_interval(interval: str | None) -> str:
+    """Validate billing interval against the allowlist, falling back to monthly."""
+    value = (interval or "").strip().lower()
+    return value if value in _VALID_BILLING_INTERVALS else "monthly"
+
+
 def register_page(request: Request):
     _require_multi()
-    return _render_auth(request, "register.html", invites_required=invites.invites_required())
+    interval = normalize_billing_interval(request.query_params.get("interval"))
+    return _render_auth(
+        request,
+        "register.html",
+        invites_required=invites.invites_required(),
+        interval=interval,
+    )
 
 
 def _normalize_email(email: str) -> str:
@@ -340,12 +355,14 @@ def register_submit(
     password: str = Form(...),
     confirm: str = Form(...),
     invite_code: str = Form(""),
+    interval: str = Form("monthly"),
     cf_turnstile_response: str = Form("", alias="cf-turnstile-response"),
 ):
     _require_multi()
     raw_email = email.strip().lower()
     email = _normalize_email(raw_email)
     invite_code = (invite_code or "").strip()
+    interval = normalize_billing_interval(interval)
     if settings.turnstile_enabled() and not _verify_turnstile(
         cf_turnstile_response, _client_ip(request)
     ):
@@ -355,6 +372,7 @@ def register_submit(
             error="Please complete the verification challenge.",
             email=email,
             invite_code=invite_code,
+            interval=interval,
             invites_required=invites.invites_required(),
         )
     errors: list[str] = []
@@ -373,7 +391,8 @@ def register_submit(
     if errors:
         return _render_auth(
             request, "register.html", error=" ".join(errors), email=email,
-            invite_code=invite_code, invites_required=invites.invites_required(),
+            invite_code=invite_code, interval=interval,
+            invites_required=invites.invites_required(),
         )
 
     ip = _client_ip(request)
@@ -384,6 +403,7 @@ def register_submit(
             error="Too many signup attempts from this address. Try again later.",
             email=email,
             invite_code=invite_code,
+            interval=interval,
             invites_required=invites.invites_required(),
         )
     if _register_global_capped():
@@ -396,6 +416,7 @@ def register_submit(
             error="Signups are temporarily paused. Please try again later.",
             email=email,
             invite_code=invite_code,
+            interval=interval,
             invites_required=invites.invites_required(),
         )
 
@@ -411,6 +432,7 @@ def register_submit(
                     error="An account with that email already exists.",
                     email=email,
                     invite_code=invite_code,
+                    interval=interval,
                     invites_required=invites.invites_required(),
                 )
 
@@ -424,6 +446,7 @@ def register_submit(
                     error="That invite code is not valid.",
                     email=email,
                     invite_code=invite_code,
+                    interval=interval,
                     invites_required=True,
                 )
 
@@ -455,6 +478,7 @@ def register_submit(
                         error="An account with that email already exists.",
                         email=email,
                         invite_code=invite_code,
+                        interval=interval,
                         invites_required=invites.invites_required(),
                     )
                 raise
@@ -485,6 +509,7 @@ def register_submit(
             error="That invite code is not valid.",
             email=email,
             invite_code=invite_code,
+            interval=interval,
             invites_required=True,
         )
 
@@ -519,7 +544,7 @@ def register_submit(
     # Card-gated trial: send a freshly registered user straight into Stripe
     # Checkout to collect the card (the billing GET checkout route). Without
     # billing, the original landing redirect is unchanged.
-    url = "/api/billing/checkout?interval=monthly" if settings.BILLING_ENABLED else "/"
+    url = f"/api/billing/checkout?interval={interval}" if settings.BILLING_ENABLED else "/"
     response = RedirectResponse(url=url, status_code=302)
     _set_session_cookie(response, user["id"], email, request)
     return response

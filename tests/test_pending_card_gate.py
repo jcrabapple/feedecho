@@ -95,3 +95,75 @@ def test_no_billing_sentinel_not_gated(monkeypatch, tmp_path):
     # value in the column and must never be locked out of their own instance.
     c = _client(monkeypatch, tmp_path, billing=False, trial_ends_at=plans.TRIAL_PENDING)
     assert c.get("/").status_code == 200
+
+
+def test_pending_user_settings_promotes_billing_and_hides_blocked_cards(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path, billing=True, trial_ends_at=plans.TRIAL_PENDING)
+    r = c.get("/settings")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="billing"' in html
+    assert "SMTP Configuration" not in html
+    assert "Retries &amp; Failure Notifications" not in html
+    assert "AI Alt Text" not in html
+    assert "Backup &amp; Migration" not in html
+    assert "Delete account" in html
+    assert html.index('id="billing"') < html.index("Delete account")
+    assert 'value="yearly"' in html
+    assert 'value="monthly"' in html
+    assert "$40/year" in html
+    assert "$4/month" in html
+
+
+def test_active_trialing_user_settings_keeps_all_cards_in_normal_order(monkeypatch, tmp_path):
+    c = _client(
+        monkeypatch, tmp_path, billing=True, trial_ends_at="2030-01-01 00:00:00"
+    )
+    with database.get_db() as db:
+        database._add_column_if_missing(db, "users", "subscription_status", "TEXT")
+        db.execute(
+            "UPDATE users SET subscription_status = 'trialing' WHERE id = ?",
+            (USER_ID,),
+        )
+    r = c.get("/settings")
+    assert r.status_code == 200
+    html = r.text
+    for heading in (
+        "SMTP Configuration",
+        "Retries &amp; Failure Notifications",
+        "AI Alt Text",
+        "Backup &amp; Migration",
+        'id="billing"',
+        "Delete account",
+    ):
+        assert heading in html
+    assert html.index("SMTP Configuration") < html.index('id="billing"') < html.index("Delete account")
+
+
+def test_paid_user_settings_keeps_all_cards_in_normal_order(monkeypatch, tmp_path):
+    c = _client(
+        monkeypatch, tmp_path, billing=True, trial_ends_at=None, plan="paid"
+    )
+    r = c.get("/settings")
+    assert r.status_code == 200
+    html = r.text
+    for heading in (
+        "SMTP Configuration",
+        "Retries &amp; Failure Notifications",
+        "AI Alt Text",
+        "Backup &amp; Migration",
+        'id="billing"',
+        "Delete account",
+    ):
+        assert heading in html
+    assert html.index("SMTP Configuration") < html.index('id="billing"') < html.index("Delete account")
+
+
+def test_no_billing_sentinel_settings_keeps_all_cards(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path, billing=False, trial_ends_at=plans.TRIAL_PENDING)
+    r = c.get("/settings")
+    assert r.status_code == 200
+    html = r.text
+    assert "SMTP Configuration" in html
+    assert "Backup &amp; Migration" in html
+    assert 'id="billing"' not in html

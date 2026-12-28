@@ -4,7 +4,11 @@
 <div class="auth-container">
     <div class="auth-card">
         <h1>Create your account</h1>
+        {% if billing_enabled %}
         <p class="auth-subtitle">14-day free trial — card required, but nothing is charged until the trial ends.</p>
+        {% else %}
+        <p class="auth-subtitle">14-day free trial — no card is required.</p>
+        {% endif %}
         {% if error %}
         <div class="alert alert-error" role="alert">{{ error }}</div>
         {% endif %}

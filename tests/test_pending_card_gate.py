@@ -167,3 +167,22 @@ def test_no_billing_sentinel_settings_keeps_all_cards(monkeypatch, tmp_path):
     assert "SMTP Configuration" in html
     assert "Backup &amp; Migration" in html
     assert 'id="billing"' not in html
+    # With billing off, the user is not gated, so full nav stays intact.
+    nav = html.split('<div class="nav-links">', 1)[1].split("</div>", 1)[0]
+    assert 'href="/feeds"' in nav
+    assert 'href="/settings"' in nav
+
+
+def test_pending_user_nav_shows_only_reachable_links(monkeypatch, tmp_path):
+    import re
+
+    c = _client(monkeypatch, tmp_path, billing=True, trial_ends_at=plans.TRIAL_PENDING)
+    r = c.get("/settings")
+    assert r.status_code == 200
+    nav = r.text.split('<div class="nav-links">', 1)[1].split("</div>", 1)[0]
+    hrefs = re.findall(r'href="([^"]+)"', nav)
+    assert hrefs == ["/settings", "/howto"]
+    for href in hrefs:
+        resp = c.get(href, follow_redirects=False)
+        assert resp.status_code == 200, href
+

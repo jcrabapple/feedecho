@@ -545,7 +545,7 @@ class TestQueueTriageBrowser:
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            txt = page.eval("document.querySelector('#queue-row-1 .queue-content-cell p')?.textContent || ''")
+            txt = page.eval("document.querySelector('#queue-row-1 td[data-label=\"Content\"] p')?.textContent || ''")
             if txt == "Edited Bluesky draft without time":
                 break
             time.sleep(0.05)

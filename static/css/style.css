@@ -3908,7 +3908,6 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 }
 .queue-edit-dialog .compose-actions .btn-sm { margin: 0; }
 @media (max-width: 640px) {
-    .queue-page .data-table td.action-cell::before { display: block; }
     .queue-cadence-field { flex: 1 1 100%; }
     .queue-cadence-field input[type="number"],
     .queue-cadence-field input[type="time"],
@@ -3992,11 +3991,15 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 }
 .account-rotate-form button { align-self: flex-start; min-height: 40px; margin: 0.15rem 0 0; }
 
-.history-account-cell {
+.cell-stack {
     display: inline-block;
     min-width: 0;
     max-width: 100%;
     overflow-wrap: break-word;
+}
+.data-table td.cell-prose {
+    max-width: 320px;
+    overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {
@@ -4005,10 +4008,11 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     .account-rotate { display: block; margin-top: 0.25rem; }
     .account-rotate > summary.btn-sm { min-height: 44px; min-width: 44px; }
     .account-rotate-form { max-width: 100%; }
-    .history-account-cell {
+    .cell-stack {
         display: flex;
         flex-direction: column;
         align-items: flex-end;
+        gap: 0.2rem;
         flex: 1 1 auto;
         min-width: 0;
         max-width: 100%;
@@ -4016,7 +4020,24 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
         word-break: break-word;
         text-align: right;
     }
-    .history-account-cell small { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+    .cell-stack br { display: none; }
+    .cell-stack small { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+    .data-table td.cell-prose {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.25rem;
+        max-width: none;
+        width: 100%;
+        text-align: left;
+    }
+    .data-table td.cell-prose::before { padding-top: 0; }
+    .data-table td.cell-prose > p,
+    .data-table td.cell-prose > small {
+        width: 100%;
+        text-align: left;
+        overflow-wrap: anywhere;
+    }
     .data-table td.cell-empty { display: none; }
 }
 

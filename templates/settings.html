@@ -19,10 +19,10 @@
 <div class="flash flash-ok" role="status">Settings saved.</div>
 {% endif %}
 {% if import_success %}
-<div class="alert alert-success" role="status">{{ import_success }}</div>
+<div class="flash flash-ok" role="status">{{ import_success }}</div>
 {% endif %}
 {% if import_error %}
-<div class="alert alert-warning" role="status">{{ import_error }}</div>
+<div class="flash flash-warn" role="status">{{ import_error }}</div>
 {% endif %}
 
 {% if pending_card_focus %}
@@ -45,7 +45,7 @@
     {% elif request.query_params.get('billing') == 'upgrade-failed' %}
     <div class="flash flash-warn" role="status">We couldn't start your subscription. Please try again or contact <a href="mailto:support@feedecho.net">support@feedecho.net</a>.</div>
     {% endif %}
-    <div class="alert alert-warning" role="status">
+    <div class="flash flash-warn" role="status">
         Your 14-day free trial hasn't started yet. Add a card to begin. Nothing is charged until the trial ends.
     </div>
     <div class="billing-plan-selector">
@@ -55,17 +55,17 @@
         </div>
         <div class="billing-plan-summary">
             <p class="billing-plan-price" id="settings-plan-price">$40/year</p>
-            <p class="hint" style="margin-bottom: 0;">Up to 50 feeds, 50 connected accounts, 5-minute checks, RSS reader included</p>
+            <p class="hint mb-0">Up to 50 feeds, 50 connected accounts, 5-minute checks, RSS reader included</p>
         </div>
     </div>
     <div class="card-divider billing-actions">
-        <form method="post" action="/api/billing/checkout" class="inline-form" style="margin: 0;">
+        <form method="post" action="/api/billing/checkout" class="inline-form m-0">
             <input type="hidden" name="interval" value="yearly" id="settings-primary-interval">
-            <button type="submit" class="btn-landing-primary" id="settings-primary-trial-btn">Start 14-day trial — $40/year</button>
+            <button type="submit" class="btn btn-lg btn-primary" id="settings-primary-trial-btn">Start 14-day trial — $40/year</button>
         </form>
-        <form method="post" action="/api/billing/checkout" class="inline-form" style="margin: 0;">
+        <form method="post" action="/api/billing/checkout" class="inline-form m-0">
             <input type="hidden" name="interval" value="monthly" id="settings-secondary-interval">
-            <button type="submit" class="btn-landing-secondary" id="settings-secondary-trial-btn">Choose $4/month instead</button>
+            <button type="submit" class="btn btn-lg btn-secondary" id="settings-secondary-trial-btn">Choose $4/month instead</button>
         </form>
     </div>
 </section>
@@ -79,9 +79,9 @@
     </div>
 
     {% if smtp_configured %}
-    <div class="alert alert-success" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}).</div>
+    <div class="flash flash-ok" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}).</div>
     {% else %}
-    <div class="alert alert-warning" role="status">SMTP not configured. Email echoes will fail until this is set up.</div>
+    <div class="flash flash-warn" role="status">SMTP not configured. Email echoes will fail until this is set up.</div>
     {% endif %}
 
     <form method="post" action="/api/settings/smtp" class="echo-form">
@@ -124,13 +124,13 @@
             </div>
         </div>
         <div class="form-footer form-footer--start">
-            <button type="submit">Save SMTP Settings</button>
+            <button type="submit" class="btn btn-primary">Save SMTP Settings</button>
         </div>
     </form>
 
     <div class="card-divider">
-        <form method="post" action="/api/settings/smtp/test" class="inline-form" style="margin-bottom: 0; max-width: 38rem;" onsubmit="testSmtp(this, event); return false;">
-            <label for="smtp-test-email" style="width: 100%; font-size: 0.78rem; font-weight: 600; color: var(--text-muted);">Test recipient (optional, defaults to From Email)</label>
+        <form method="post" action="/api/settings/smtp/test" class="inline-form inline-form--wide mb-0" onsubmit="testSmtp(this, event); return false;">
+            <label for="smtp-test-email" class="inline-form-label">Test recipient (optional, defaults to From Email)</label>
             <input type="email" name="test_email" id="smtp-test-email" placeholder="email@example.com">
             <button type="submit" class="btn-sm">Send Test Email</button>
         </form>
@@ -176,7 +176,7 @@
             </div>
         </div>
         <div class="form-footer form-footer--start">
-            <button type="submit">Save Retry &amp; Notification Settings</button>
+            <button type="submit" class="btn btn-primary">Save Retry &amp; Notification Settings</button>
         </div>
     </form>
 </section>
@@ -190,9 +190,9 @@
     </div>
 
     {% if alt_text_configured %}
-    <div class="alert alert-success" role="status">Vision API configured ({{ alt_text_settings.alt_text_ai_base_url }}, model: {{ alt_text_settings.alt_text_ai_model }}).</div>
+    <div class="flash flash-ok" role="status">Vision API configured ({{ alt_text_settings.alt_text_ai_base_url }}, model: {{ alt_text_settings.alt_text_ai_model }}).</div>
     {% else %}
-    <div class="alert alert-warning" role="status">Vision API not configured. Image attachments will be uploaded without alt text.</div>
+    <div class="flash flash-warn" role="status">Vision API not configured. Image attachments will be uploaded without alt text.</div>
     {% endif %}
 
     <form method="post" action="/api/settings/alt-text" class="echo-form">
@@ -221,8 +221,8 @@
             </div>
         </div>
         <div class="form-footer form-footer--start">
-            <button type="submit">Save Alt Text Settings</button>
-            <button type="button" class="btn-sm" onclick="testAltText(this)" style="margin: 0;">Test Vision API</button>
+            <button type="submit" class="btn btn-primary">Save Alt Text Settings</button>
+            <button type="button" class="btn-sm m-0" onclick="testAltText(this)">Test Vision API</button>
         </div>
     </form>
 </section>
@@ -235,7 +235,7 @@
         </div>
     </div>
 
-    <p style="margin-bottom: 0;"><a class="btn-sm" href="/api/export" download>Download backup</a></p>
+    <p class="mb-0"><a class="btn-sm" href="/api/export" download>Download backup</a></p>
 
     <div class="card-divider">
         <form method="post" action="/api/import" enctype="multipart/form-data" class="echo-form">
@@ -245,7 +245,7 @@
                 </label>
             </div>
             <div class="form-footer form-footer--start">
-                <button type="submit">Import</button>
+                <button type="submit" class="btn btn-primary">Import</button>
             </div>
         </form>
     </div>
@@ -281,30 +281,32 @@
     {% endif %}
     {% if subscription_status == 'trialing' %}
     <div class="form-footer form-footer--start">
-        <form method="post" action="/api/billing/portal" class="inline-form" style="margin: 0;">
+        <form method="post" action="/api/billing/portal" class="inline-form m-0">
             <button type="submit" class="btn-sm">Manage subscription</button>
         </form>
-        <form method="post" action="/api/billing/upgrade-now" class="inline-form" style="margin: 0;"
-              onsubmit="return confirm('Skip the rest of your trial and start your subscription now? You will be charged immediately.');">
-            <button type="submit">Start my subscription now</button>
+        <form method="post" action="/api/billing/upgrade-now" class="inline-form m-0"
+              data-confirm="Skip the rest of your trial and start your subscription now? You will be charged immediately."
+              data-confirm-title="Start subscription now?"
+              data-confirm-label="Start subscription">
+            <button type="submit" class="btn btn-primary">Start my subscription now</button>
         </form>
     </div>
     {% else %}
     <div class="form-footer form-footer--start">
-        <form method="post" action="/api/billing/checkout" class="inline-form" style="margin: 0;">
+        <form method="post" action="/api/billing/checkout" class="inline-form m-0">
             <input type="hidden" name="interval" value="monthly">
-            <button type="submit">Subscribe — $4/month</button>
+            <button type="submit" class="btn btn-primary">Subscribe — $4/month</button>
         </form>
-        <form method="post" action="/api/billing/checkout" class="inline-form" style="margin: 0;">
+        <form method="post" action="/api/billing/checkout" class="inline-form m-0">
             <input type="hidden" name="interval" value="yearly">
-            <button type="submit">Subscribe — $40/year</button>
+            <button type="submit" class="btn btn-primary">Subscribe — $40/year</button>
         </form>
     </div>
     {% endif %}
     {% elif plan == 'paid' %}
-    <div class="alert alert-success" role="status">You're on the paid plan.</div>
-    <form method="post" action="/api/billing/portal" class="inline-form" style="margin-bottom: 0;">
-        <button type="submit">Manage subscription</button>
+    <div class="flash flash-ok" role="status">You're on the paid plan.</div>
+    <form method="post" action="/api/billing/portal" class="inline-form mb-0">
+        <button type="submit" class="btn btn-primary">Manage subscription</button>
     </form>
     {% endif %}
 </section>
@@ -320,7 +322,7 @@
         </div>
     </div>
     {% if delete_error %}
-    <div class="alert alert-error" role="alert">{{ delete_error }}</div>
+    <div class="flash flash-error" role="alert">{{ delete_error }}</div>
     {% endif %}
     <form method="post" action="/settings/delete-account" class="echo-form">
         <div class="form-row">
@@ -329,7 +331,7 @@
             </label>
         </div>
         <div class="form-footer form-footer--start">
-            <button type="submit" class="btn-danger">Delete my account</button>
+            <button type="submit" class="btn btn-danger">Delete my account</button>
         </div>
     </form>
 </section>

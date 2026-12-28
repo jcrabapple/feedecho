@@ -121,6 +121,22 @@
         {% endif %}
     </footer>
     {% endif %}
+    <dialog id="fe-dialog" class="fe-dialog" aria-labelledby="fe-dialog-title" aria-describedby="fe-dialog-message">
+        <form method="dialog" id="fe-dialog-form" novalidate>
+            <h2 id="fe-dialog-title" class="fe-dialog-title"></h2>
+            <p id="fe-dialog-message" class="fe-dialog-message"></p>
+            <div id="fe-dialog-input-wrap" class="fe-dialog-field" hidden>
+                <label id="fe-dialog-input-label" for="fe-dialog-input" class="fe-dialog-label"></label>
+                <input type="text" id="fe-dialog-input" class="fe-dialog-input" autocomplete="off">
+                <p id="fe-dialog-helper" class="fe-dialog-helper" hidden></p>
+                <p id="fe-dialog-error" class="fe-dialog-error" role="alert" hidden></p>
+            </div>
+            <div class="fe-dialog-actions">
+                <button type="button" id="fe-dialog-cancel" class="btn btn-secondary">Cancel</button>
+                <button type="submit" id="fe-dialog-confirm" class="btn btn-primary">Confirm</button>
+            </div>
+        </form>
+    </dialog>
     <script src="/static/js/app.js?v=70"></script>
 </body>
 </html>

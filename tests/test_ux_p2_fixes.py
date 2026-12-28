@@ -174,7 +174,7 @@ class TestNavCurrent:
 class TestSettingsPage:
     def test_persistent_banners_use_status_not_alert(self):
         page = _tpl("settings.html")
-        banners = re.findall(r'<div class="alert alert-warning" role="(\w+)">', page)
+        banners = re.findall(r'<div class="flash flash-warn" role="(\w+)">', page)
         assert banners, "expected config-state banners"
         assert "alert" not in banners, "static state banners must not be role=alert"
 
@@ -221,7 +221,7 @@ class TestAdminPage:
         demote_form = re.search(r'<form[^>]*action="/admin/users/\{\{ u\.id \}\}/demote"[^>]*>', page)
         assert demote_form and "adminConfirmRemoveAdmin(this)" in demote_form.group(0)
         revoke_form = re.search(r'<form[^>]*action="/admin/invites/revoke"[^>]*>', page)
-        assert revoke_form and "confirm(" in revoke_form.group(0)
+        assert revoke_form and "data-confirm=" in revoke_form.group(0)
         # privilege/billing actions confirm too (impeccable critique P3)
         promote_form = re.search(r'<form[^>]*action="/admin/users/\{\{ u\.id \}\}/promote"[^>]*>', page)
         assert promote_form and "adminConfirmMakeAdmin(this)" in promote_form.group(0)
@@ -231,7 +231,7 @@ class TestAdminPage:
         assert extend_form and "adminConfirmExtendTrial(this)" in extend_form.group(0)
         # reversible actions stay one-click
         unsuspend_form = re.search(r'<form[^>]*action="/admin/users/\{\{ u\.id \}\}/unsuspend"[^>]*>', page)
-        assert unsuspend_form and "confirm(" not in unsuspend_form.group(0)
+        assert unsuspend_form and "data-confirm=" not in unsuspend_form.group(0) and "confirm(" not in unsuspend_form.group(0)
 
     def test_symmetric_role_labels(self):
         page = _tpl("admin.html")
@@ -275,7 +275,7 @@ class TestAccountsStatusCleanup:
 
     def test_account_delete_confirms_blast_radius(self):
         page = _tpl("accounts.html")
-        confirms = re.findall(r"confirm\('([^']*)'\)", page)
+        confirms = re.findall(r'data-confirm="([^"]*)"', page)
         assert confirms, "delete confirms expected"
         for text in confirms:
             if "echo" in text.lower() or "stop working" in text.lower():

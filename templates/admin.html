@@ -213,7 +213,7 @@
     {% endif %}
     <form method="post" action="/admin/invites/generate" class="inline-form">
         <label class="sr-only" for="invite-count">How many</label>
-        <input type="number" name="count" id="invite-count" min="1" max="50" value="5" style="width: 5rem;">
+        <input type="number" name="count" id="invite-count" min="1" max="50" value="5" class="input-narrow">
         <button type="submit" class="btn-sm">Generate codes</button>
     </form>
     {% if invite_codes %}
@@ -242,7 +242,10 @@
                 <td data-label="Actions">
                     {% if not c.used_by and not c.revoked %}
                     <form method="post" action="/admin/invites/revoke" class="inline"
-                          onsubmit="return confirm('Revoke this invite code? An unused code cannot be used again afterwards.')">
+                          data-confirm="An unused code cannot be used again afterwards."
+                          data-confirm-title="Revoke this invite code?"
+                          data-confirm-label="Revoke"
+                          data-confirm-danger="1">
                         <input type="hidden" name="code" value="{{ c.code }}">
                         <button type="submit" class="btn-sm btn-danger">Revoke</button>
                     </form>
@@ -266,9 +269,9 @@
         </div>
     </div>
     {% if smtp.configured %}
-    <div class="alert alert-success" role="status">System SMTP is configured ({{ smtp.get('smtp_host') }}:{{ smtp.get('smtp_port') }}).</div>
+    <div class="flash flash-ok" role="status">System SMTP is configured ({{ smtp.get('smtp_host') }}:{{ smtp.get('smtp_port') }}).</div>
     {% else %}
-    <div class="alert alert-warning" role="status">System SMTP is not configured yet — verification and password reset emails will fail until it is.</div>
+    <div class="flash flash-warn" role="status">System SMTP is not configured yet — verification and password reset emails will fail until it is.</div>
     {% endif %}
     <form method="post" action="/admin/email" class="echo-form settings-form">
         <div class="form-row">
@@ -292,11 +295,11 @@
             <label class="checkbox-label"><input type="checkbox" name="smtp_use_tls" value="1" {% if smtp.get('smtp_use_tls', '1') == '1' %}checked{% endif %}> Use TLS (STARTTLS, or implicit TLS on port 465)</label>
         </div>
         <div class="form-footer form-footer--start">
-            <button type="submit">Save email settings</button>
+            <button type="submit" class="btn btn-primary">Save email settings</button>
         </div>
     </form>
     <div class="card-divider">
-        <form method="post" action="/admin/email/test" class="inline-form" style="margin-bottom: 0;">
+        <form method="post" action="/admin/email/test" class="inline-form mb-0">
             <button type="submit" class="btn-sm">Send test email to myself</button>
         </form>
     </div>

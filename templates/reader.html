@@ -4,9 +4,17 @@
 {% macro star_icon(filled) -%}
 <svg class="icon" viewBox="0 0 24 24" {% if filled %}fill="currentColor"{% else %}fill="none"{% endif %} stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>
 {%- endmacro %}
-<div class="reader-header">
-  <h1 class="reader-heading">Reader</h1>
-  <button class="btn-sm reader-feeds-toggle" type="button" onclick="readerToggleFeeds()" title="Show feeds" aria-expanded="false" aria-controls="reader-feeds-sidebar">☰ Feeds</button>
+<div class="page-header reader-header">
+  <div class="page-header-text">
+    <div class="page-header-title">
+      <h1 class="reader-heading">Reader</h1>
+      {% if feeds %}<span class="count-pill">{{ feeds | length }}</span>{% endif %}
+    </div>
+    <p class="page-header-subtitle">Read and organize items from your subscribed feeds.</p>
+  </div>
+  <div class="page-header-actions">
+    <button class="btn-sm reader-feeds-toggle" type="button" onclick="readerToggleFeeds()" title="Show feeds" aria-expanded="false" aria-controls="reader-feeds-sidebar">☰ Feeds</button>
+  </div>
 </div>
 
 <div class="reader" data-max-item-id="{{ max_item_id }}" data-view="{{ view }}">
@@ -14,13 +22,13 @@
   <aside class="reader-feeds" id="reader-feeds-sidebar" aria-label="Feeds">
     <button class="reader-feeds-close" type="button" onclick="readerToggleFeeds(false)" aria-label="Close feeds">×</button>
     {% if saved_searches %}
-    <div class="reader-saved-searches" style="margin-bottom: 1.25rem;">
-      <h2 style="font-size: 0.95rem; margin-bottom: 0.4rem;">Saved Searches</h2>
+    <div class="reader-saved-searches">
+      <h2>Saved Searches</h2>
       <ul class="reader-feed-list">
         {% for s in saved_searches %}
         <li class="reader-feed reader-saved-search-item {% if current_saved_search == s.id | string %}active{% endif %}" data-saved-search-id="{{ s.id }}">
           <a class="reader-feed-link" href="/reader?saved={{ s.id }}{% if fulltext %}&fulltext=1{% endif %}"{% if current_saved_search == s.id | string %} aria-current="page"{% endif %}>
-            <span class="reader-feed-avatar" aria-hidden="true" style="background:var(--primary-wash); color:var(--primary);"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+            <span class="reader-feed-avatar reader-search-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
             <span class="reader-feed-name" title="{{ s.query }}">{{ s.name }}</span>
             <span class="reader-feed-meta">
               {% if saved_search_counts and saved_search_counts[s.id] %}
@@ -87,7 +95,7 @@
       <div class="reader-folder-group" data-folder-id="uncategorized">
         {% if folders %}
         <div class="reader-folder-header">
-          <span class="reader-folder-name" style="padding-left: 0.5rem; font-size: 0.78rem; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Uncategorized</span>
+          <span class="reader-folder-name reader-folder-uncat">Uncategorized</span>
         </div>
         {% endif %}
         <ul class="reader-feed-list">
@@ -151,7 +159,7 @@
     </div>
 
     {% if selected_feed and selected_feed.last_error %}
-    <div class="alert alert-warning alert-next-step reader-feed-error-banner" role="status">
+    <div class="flash flash-warn flash-next-step reader-feed-error-banner" role="status">
       <div class="reader-feed-error-banner-text">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <span>
@@ -161,7 +169,7 @@
           {% endif %}
         </span>
       </div>
-      <a href="/feeds?health=error" class="alert-action-link">Manage on Feeds &rarr;</a>
+      <a href="/feeds?health=error" class="flash-action-link">Manage on Feeds &rarr;</a>
     </div>
     {% endif %}
 
@@ -191,7 +199,7 @@
     </ul>
     {% if next_cursor %}
     <div class="reader-load-more-wrap">
-      <a class="action-btn reader-load-more" href="/reader?view={{ view }}{% if current_feed %}&feed={{ current_feed }}{% endif %}{% if current_folder %}&folder={{ current_folder }}{% endif %}{% if current_saved_search %}&saved={{ current_saved_search }}{% endif %}{% if q %}&q={{ q | urlencode }}{% endif %}{% if fulltext %}&fulltext=1{% endif %}&after={{ next_cursor }}" onclick="readerLoadMore(this); return false" data-next-cursor="{{ next_cursor }}">Load more</a>
+      <a class="btn btn-sm action-btn reader-load-more" href="/reader?view={{ view }}{% if current_feed %}&feed={{ current_feed }}{% endif %}{% if current_folder %}&folder={{ current_folder }}{% endif %}{% if current_saved_search %}&saved={{ current_saved_search }}{% endif %}{% if q %}&q={{ q | urlencode }}{% endif %}{% if fulltext %}&fulltext=1{% endif %}&after={{ next_cursor }}" onclick="readerLoadMore(this); return false" data-next-cursor="{{ next_cursor }}">Load more</a>
     </div>
     {% endif %}
     {% else %}
@@ -272,7 +280,7 @@
         <label for="compose-body" class="compose-label">Post body</label>
         <button type="button" class="btn-sm" onclick="readerToggleCommentary()" id="compose-comment-toggle">+ Add commentary</button>
       </div>
-      <div id="compose-comment-wrap" style="display: none; margin-bottom: 0.5rem;">
+      <div id="compose-comment-wrap" class="compose-comment-wrap" style="display: none;">
         <input type="text" id="compose-commentary" placeholder="Your thoughts or note to prepend…" class="compose-comment-input">
         <button type="button" class="btn-sm" onclick="readerInsertCommentary()">Insert</button>
       </div>
@@ -317,7 +325,7 @@
         <input type="text" name="phrase" id="mute-phrase-input" maxlength="60" required placeholder="e.g. sponsored, deal">
       </label>
     </div>
-    <div class="form-row" style="margin-top: 0.5rem;">
+    <div class="form-row mt-sm">
       <label class="checkbox-label">
         <input type="radio" name="scope" value="feed" checked> This feed only
       </label>
@@ -325,7 +333,7 @@
         <input type="radio" name="scope" value="all"> All read-enabled feeds
       </label>
     </div>
-    <div class="compose-actions" style="margin-top: 1rem;">
+    <div class="compose-actions mt-lg">
       <button type="button" class="btn-sm" onclick="document.getElementById('reader-mute-dialog').close()">Cancel</button>
       <button type="submit" class="btn-sm btn-primary" id="mute-submit-btn">Mute</button>
     </div>
@@ -344,7 +352,7 @@
         <input type="text" name="query" id="save-search-query-input" class="manage-search-readonly" required readonly>
       </label>
     </div>
-    <div class="compose-actions" style="margin-top: 1rem;">
+    <div class="compose-actions mt-lg">
       <button type="button" class="btn-sm" onclick="document.getElementById('reader-save-search-dialog').close()">Cancel</button>
       <button type="submit" class="btn-sm btn-primary" id="save-search-submit-btn">Save search</button>
     </div>
@@ -365,14 +373,14 @@
       </label>
     </div>
     <div id="manage-search-error" class="action-status action-status-error" role="alert" hidden></div>
-    <div class="compose-actions" style="margin-top: 1rem;">
+    <div class="compose-actions mt-lg">
       <button type="button" class="btn-sm btn-danger manage-search-delete-btn" id="manage-search-delete-btn" onclick="readerPromptDeleteSearch()">Delete…</button>
       <button type="button" class="btn-sm" onclick="document.getElementById('reader-manage-search-dialog').close()">Cancel</button>
       <button type="submit" class="btn-sm btn-primary" id="manage-search-rename-btn">Rename</button>
     </div>
     <div id="manage-search-delete-confirm" class="manage-search-confirm" hidden>
       <p class="manage-search-confirm-text">Delete saved search <strong id="manage-search-confirm-name"></strong>?</p>
-      <div class="compose-actions" style="margin-top: 0.5rem;">
+      <div class="compose-actions mt-sm">
         <button type="button" class="btn-sm" id="manage-search-delete-cancel-btn" onclick="readerCancelDeleteSearch()">Keep search</button>
         <button type="button" class="btn-sm btn-danger" id="manage-search-delete-confirm-btn" onclick="readerConfirmDeleteSearch(this)">Confirm delete</button>
       </div>

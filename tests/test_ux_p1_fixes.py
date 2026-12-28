@@ -350,6 +350,7 @@ context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context, { filename: 'app.js' });
 context.readerToast = (msg) => { toastMessages.push(msg); };
+context.feConfirm = async () => true;
 
 async function run() {
     if (scenario === 'withbusy_forwards_btn') {

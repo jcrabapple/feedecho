@@ -150,8 +150,8 @@ class TestNavTemplate:
         assert BASE_HTML.count('action="/logout"') == 2
 
     def test_reader_feeds_toggle_in_header_row(self):
-        header = re.search(r'<div class="reader-header">.*?</div>', READER_HTML, re.S)
-        assert header, "reader.html should group heading and Feeds toggle in .reader-header"
+        header = re.search(r'<div class="page-header reader-header">.*?<div class="reader"', READER_HTML, re.S)
+        assert header, "reader.html should group heading and Feeds toggle in .page-header.reader-header"
         assert "reader-heading" in header.group(0)
         assert "reader-feeds-toggle" in header.group(0)
 

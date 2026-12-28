@@ -95,23 +95,23 @@
 </div>
 
 {% if stats.failing_feeds > 0 %}
-<div class="alert alert-warning alert-next-step dashboard-health-banner" role="status">
+<div class="flash flash-warn flash-next-step dashboard-health-banner" role="status">
     <span>
         <strong>{{ stats.failing_feeds }} feed{{ '' if stats.failing_feeds == 1 else 's' }} failing to fetch.</strong>
         Scheduled polling is backing off until the feed recovers.
     </span>
-    <a href="/feeds?health=error" class="alert-action-link">View failing feeds &rarr;</a>
+    <a href="/feeds?health=error" class="flash-action-link">View failing feeds &rarr;</a>
 </div>
 {% endif %}
 {% if stats.failed_posts > 0 %}
-<div class="alert alert-warning alert-next-step dashboard-health-banner" role="status">
+<div class="flash flash-warn flash-next-step dashboard-health-banner" role="status">
     <span>
         <strong>{{ stats.failed_posts }} failed deliver{{ 'y' if stats.failed_posts == 1 else 'ies' }}.</strong>
         Check destination credentials or review recent errors.
     </span>
     <span class="dashboard-health-links">
-        <a href="/accounts" class="alert-action-link">Reconnect credentials &rarr;</a>
-        <a href="/history?status=failed" class="alert-action-link">View history &rarr;</a>
+        <a href="/accounts" class="flash-action-link">Reconnect credentials &rarr;</a>
+        <a href="/history?status=failed" class="flash-action-link">View history &rarr;</a>
     </span>
 </div>
 {% endif %}

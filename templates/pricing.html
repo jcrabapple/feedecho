@@ -25,16 +25,16 @@
             <li>Every destination type</li>
         </ul>
         {% if not authed %}
-        <a href="/register?interval=monthly" class="btn btn-landing-secondary" data-pricing-register-cta>Start your trial</a>
+        <a href="/register?interval=monthly" class="btn btn-lg btn-secondary" data-pricing-register-cta>Start your trial</a>
         {% elif subscription_status == 'trialing' or plan == 'paid' %}
-        <a href="/" class="btn btn-landing-secondary">Go to dashboard</a>
+        <a href="/" class="btn btn-lg btn-secondary">Go to dashboard</a>
         {% elif plan == 'trial' and billing_enabled %}
         <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
             <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
-            <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Start your trial{% else %}Subscribe now{% endif %}</button>
+            <button type="submit" class="btn btn-lg btn-secondary">{% if trial_pending %}Start your trial{% else %}Subscribe now{% endif %}</button>
         </form>
         {% else %}
-        <a href="/" class="btn btn-landing-secondary">Go to dashboard</a>
+        <a href="/" class="btn btn-lg btn-secondary">Go to dashboard</a>
         {% endif %}
     </div>
 
@@ -52,33 +52,33 @@
             <li>Every destination type</li>
         </ul>
         {% if not authed %}
-        <a href="/register?interval=monthly" class="btn btn-landing-primary" data-pricing-register-cta>Start your trial</a>
+        <a href="/register?interval=monthly" class="btn btn-lg btn-primary" data-pricing-register-cta>Start your trial</a>
         <noscript>
             <p class="hint pricing-noscript-alt">Prefer annual billing? <a href="/register?interval=yearly">Start your trial at $40/year</a>.</p>
         </noscript>
         {% elif subscription_status == 'trialing' or plan == 'paid' %}
             {% if billing_enabled %}
             <form method="post" action="/api/billing/portal" class="pricing-cta-form">
-                <button type="submit" class="btn btn-landing-primary">Manage subscription</button>
+                <button type="submit" class="btn btn-lg btn-primary">Manage subscription</button>
             </form>
             {% else %}
-            <a href="/settings" class="btn btn-landing-primary">Open settings</a>
+            <a href="/settings" class="btn btn-lg btn-primary">Open settings</a>
             {% endif %}
         {% elif plan == 'trial' and billing_enabled %}
         <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
             <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
-            <button type="submit" class="btn btn-landing-primary" id="pricing-checkout-btn"
+            <button type="submit" class="btn btn-lg btn-primary" id="pricing-checkout-btn"
                     data-monthly-label="{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}"
                     data-yearly-label="{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}">{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}</button>
         </form>
         <noscript>
             <form method="post" action="/api/billing/checkout" class="pricing-cta-form pricing-noscript-form">
                 <input type="hidden" name="interval" value="yearly">
-                <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
+                <button type="submit" class="btn btn-lg btn-secondary">{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
             </form>
         </noscript>
         {% else %}
-        <a href="/" class="btn btn-landing-primary">Go to dashboard</a>
+        <a href="/" class="btn btn-lg btn-primary">Go to dashboard</a>
         {% endif %}
     </div>
 </section>

@@ -227,7 +227,7 @@ class TestPageRenders:
         assert client.post("/api/echoes", data=_echo_form("review"), follow_redirects=False).status_code == 303
         page = client.get("/echoes")
         assert page.status_code == 200
-        assert "REVIEW" in page.text
+        assert "Review" in page.text
         assert "content:" in page.text
 
     def test_howto_renders(self, queue_env):

@@ -34,23 +34,23 @@
       {% endif %}
       <div class="reader-item-actions">
         {% if item.link | safe_url %}
-        <a class="action-btn action-btn--primary" href="{{ item.link | safe_url }}" target="_blank" rel="noopener">Open original ↗</a>
+        <a class="btn btn-sm btn-primary action-btn action-btn--primary" href="{{ item.link | safe_url }}" target="_blank" rel="noopener">Open original ↗</a>
         {% endif %}
         <span class="action-group">
-          <button class="action-btn" type="button" onclick="readerToggleRead({{ item.id }}, this)">{% if item.is_read %}Mark unread{% else %}Mark read{% endif %}</button>
-          <button class="action-btn action-btn--star{% if item.starred %} is-starred{% endif %}" type="button"
+          <button class="btn btn-sm action-btn" type="button" onclick="readerToggleRead({{ item.id }}, this)">{% if item.is_read %}Mark unread{% else %}Mark read{% endif %}</button>
+          <button class="btn btn-sm action-btn action-btn--star{% if item.starred %} is-starred{% endif %}" type="button"
                   onclick="readerToggleStar({{ item.id }}, this)" aria-pressed="{{ 'true' if item.starred else 'false' }}" aria-label="Star">
             <span class="action-btn__star" aria-hidden="true">{{ star_icon(item.starred) }}</span>
           </button>
         </span>
         <span class="action-group action-group--echo">
-          <button class="action-btn reader-mute-btn" type="button" data-item-id="{{ item.id }}" data-item-title="{{ (item.title or '') | e }}" onclick="readerOpenMute({{ item.id }}, this.dataset.itemTitle)">Mute…</button>
-          <a class="action-btn" href="/echoes?feed={{ item.feed_id }}&from_=reader">New echo rule</a>
+          <button class="btn btn-sm action-btn reader-mute-btn" type="button" data-item-id="{{ item.id }}" data-item-title="{{ (item.title or '') | e }}" onclick="readerOpenMute({{ item.id }}, this.dataset.itemTitle)">Mute…</button>
+          <a class="btn btn-sm action-btn" href="/echoes?feed={{ item.feed_id }}&from_=reader">New echo rule</a>
           {% if item.n_sent or item.n_queued or item.n_filtered or item.n_failed %}
-          <a class="action-btn" href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}">Delivery history</a>
+          <a class="btn btn-sm action-btn" href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}">Delivery history</a>
           {% endif %}
           {% if has_shout_destinations or shout_destinations %}
-          <button class="action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose</button>
+          <button class="btn btn-sm action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose</button>
           {% endif %}
         </span>
       </div>

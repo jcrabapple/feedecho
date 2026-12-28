@@ -205,6 +205,12 @@
 
 <dialog id="reader-shortcuts" class="reader-shortcuts">
   <h2>Keyboard shortcuts</h2>
+  <p class="reader-shortcuts-toggle">
+    <label class="checkbox-label">
+      <input type="checkbox" id="reader-shortcuts-enabled" checked onchange="readerToggleShortcuts(this.checked)">
+      <span>Enable single-key shortcuts</span>
+    </label>
+  </p>
   <table>
     <tr><td><kbd>j</kbd> / <kbd>k</kbd></td><td>Next / previous item</td></tr>
     <tr><td><kbd>o</kbd> / <kbd>Enter</kbd></td><td>Expand / collapse</td></tr>

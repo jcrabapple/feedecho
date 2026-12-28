@@ -12,10 +12,12 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import weakref
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import settings
 from settings import DB_PATH
@@ -156,18 +158,88 @@ def _pg_connect():
     return conn
 
 
-_pg_pool_entry: tuple[tuple[str, int, int, int], object] | None = None
+_PG_KEEPALIVE_DEFAULTS = {
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+_PG_POOL_MAX_IDLE_SECONDS = 300
+_PG_POOL_MAX_LIFETIME_SECONDS = 3600
+
+_pg_conn_last_used_lock = threading.Lock()
+_pg_conn_last_used: weakref.WeakKeyDictionary[object, float] = weakref.WeakKeyDictionary()
+
+_pg_pool_entry: tuple[tuple[str, int, int, int, int], object] | None = None
 _pg_pool_lock = threading.Lock()
 
 
-def _pg_pool_config() -> tuple[str, int, int, int]:
+def _mark_pg_conn_used(conn) -> None:
+    now = time.monotonic()
+    with _pg_conn_last_used_lock:
+        _pg_conn_last_used[conn] = now
+
+
+def _get_pg_conn_last_used(conn) -> float | None:
+    with _pg_conn_last_used_lock:
+        return _pg_conn_last_used.get(conn)
+
+
+def _clear_pg_conn_last_used(conn) -> None:
+    with _pg_conn_last_used_lock:
+        _pg_conn_last_used.pop(conn, None)
+
+
+def _pg_conninfo_keys(url: str, psycopg_mod=None) -> set[str]:
+    """Return libpq parameter names already present in a PostgreSQL conninfo/URL."""
+    conninfo_mod = getattr(psycopg_mod, "conninfo", None)
+    conninfo_to_dict = getattr(conninfo_mod, "conninfo_to_dict", None)
+    if callable(conninfo_to_dict):
+        try:
+            return set(conninfo_to_dict(url).keys())
+        except Exception as exc:
+            _logger.debug("Falling back from conninfo_to_dict for PG URL: %s", exc)
+    if "://" in url:
+        return set(parse_qs(urlsplit(url).query, keep_blank_values=True).keys())
+    return set(re.findall(r"(?:^|\s)([a-zA-Z_][a-zA-Z0-9_]*)=", url))
+
+
+def _make_pg_check_callback(psycopg_mod, psycopg_pool_mod, idle_threshold: int):
+    error_cls = getattr(psycopg_mod, "OperationalError", ConnectionError)
+
+    def _check_pg_connection(conn) -> None:
+        if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+            _clear_pg_conn_last_used(conn)
+            raise error_cls("PostgreSQL connection is closed or broken")
+        if idle_threshold > 0:
+            last_used = _get_pg_conn_last_used(conn)
+            if last_used is not None and (time.monotonic() - last_used) < idle_threshold:
+                return
+        try:
+            psycopg_pool_mod.ConnectionPool.check_connection(conn)
+        except Exception:
+            _clear_pg_conn_last_used(conn)
+            raise
+        _mark_pg_conn_used(conn)
+
+    return _check_pg_connection
+
+
+def _pg_pool_config() -> tuple[str, int, int, int, int]:
     min_size = max(1, int(settings.DB_POOL_MIN))
     max_size = max(min_size, int(settings.DB_POOL_MAX))
     timeout = max(1, int(settings.DB_POOL_TIMEOUT))
-    return (settings.DATABASE_URL, min_size, max_size, timeout)
+    check_idle_seconds = max(0, int(settings.DB_POOL_CHECK_IDLE_SECONDS))
+    return (settings.DATABASE_URL, min_size, max_size, timeout, check_idle_seconds)
 
 
-def _create_pg_pool(url: str, min_size: int, max_size: int, timeout: int):
+def _create_pg_pool(
+    url: str,
+    min_size: int,
+    max_size: int,
+    timeout: int,
+    check_idle_seconds: int | None = None,
+):
     try:
         import psycopg
         import psycopg_pool
@@ -176,20 +248,34 @@ def _create_pg_pool(url: str, min_size: int, max_size: int, timeout: int):
             "PostgreSQL mode requires the psycopg and psycopg_pool packages: "
             "pip install 'feedecho[postgres]'"
         ) from exc
+    if check_idle_seconds is None:
+        check_idle_seconds = max(0, int(settings.DB_POOL_CHECK_IDLE_SECONDS))
+    else:
+        check_idle_seconds = max(0, int(check_idle_seconds))
+
+    existing_keys = _pg_conninfo_keys(url, psycopg)
+    conn_kwargs = {
+        "row_factory": psycopg.rows.dict_row,
+        # Pin the session timezone to UTC at the handshake itself (not via a
+        # post-connect SET, which runs inside psycopg3's implicit transaction
+        # and reverts to the server default on any ROLLBACK).
+        "options": "-c timezone=UTC",
+    }
+    for key, default in _PG_KEEPALIVE_DEFAULTS.items():
+        if key not in existing_keys:
+            conn_kwargs[key] = default
+
     return psycopg_pool.ConnectionPool(
         conninfo=url,
         min_size=min_size,
         max_size=max_size,
         timeout=timeout,
+        max_idle=_PG_POOL_MAX_IDLE_SECONDS,
+        max_lifetime=_PG_POOL_MAX_LIFETIME_SECONDS,
         open=True,
-        check=psycopg_pool.ConnectionPool.check_connection,
-        kwargs={
-            "row_factory": psycopg.rows.dict_row,
-            # Pin the session timezone to UTC at the handshake itself (not via a
-            # post-connect SET, which runs inside psycopg3's implicit transaction
-            # and reverts to the server default on any ROLLBACK).
-            "options": "-c timezone=UTC",
-        },
+        configure=_mark_pg_conn_used,
+        check=_make_pg_check_callback(psycopg, psycopg_pool, check_idle_seconds),
+        kwargs=conn_kwargs,
     )
 
 
@@ -335,6 +421,8 @@ def get_db():
         pool = _get_pg_pool()
         with pool.connection() as conn:
             yield _PgConnection(conn)
+            if not getattr(conn, "closed", False) and not getattr(conn, "broken", False):
+                _mark_pg_conn_used(conn)
         return
 
     state = _get_sqlite_state()

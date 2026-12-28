@@ -2190,25 +2190,68 @@ function readerMove(dir) {
     next.querySelector('summary')?.focus({ preventScroll: true });
 }
 
+const READER_SHORTCUTS_STORAGE_KEY = 'feedecho-reader-shortcuts';
+const READER_INTERACTIVE_SELECTOR = 'a[href], button, summary, input, textarea, select, audio, video, [contenteditable], [role="button"], [role="link"], [role="tab"]';
+let readerShortcutsMemoryPref = null;
+
+function readerShortcutsEnabled() {
+    try {
+        const stored = localStorage.getItem(READER_SHORTCUTS_STORAGE_KEY);
+        if (stored === '0') return false;
+        if (stored === '1') return true;
+    } catch (e) {
+        if (readerShortcutsMemoryPref !== null) return readerShortcutsMemoryPref;
+    }
+    return true;
+}
+
+function readerApplyShortcuts() {
+    const enabled = readerShortcutsEnabled();
+    const cb = document.getElementById('reader-shortcuts-enabled');
+    if (cb) cb.checked = enabled;
+    return enabled;
+}
+
+function readerToggleShortcuts(enabled) {
+    const next = typeof enabled === 'boolean' ? enabled : !readerShortcutsEnabled();
+    readerShortcutsMemoryPref = next;
+    try {
+        localStorage.setItem(READER_SHORTCUTS_STORAGE_KEY, next ? '1' : '0');
+    } catch (e) { /* storage unavailable or blocked */ }
+    readerApplyShortcuts();
+}
+
 function readerShowShortcuts() {
     const d = document.getElementById('reader-shortcuts');
     if (!d) return;
+    readerApplyShortcuts();
     if (d.open) d.close(); else d.showModal();
 }
 
 document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.defaultPrevented) return;
     if (!document.querySelector('.reader-entry')) return;
     if (document.querySelector('dialog[open]')) return;
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
     if (readerDrawerIsMobile() && aside && aside.classList.contains('open')) return;
-    const tag = (e.target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+    const target = e.target;
+    const tag = ((target && target.tagName) || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === '?') { e.preventDefault(); readerShowShortcuts(); return; }
     const k = e.key.toLowerCase();
+    if (k === 'enter') {
+        const targetEl = target && target.nodeType === 1 ? target : (target && target.parentElement) || null;
+        if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest(READER_INTERACTIVE_SELECTOR)) return;
+        const cur = readerCurrent(); if (!cur) return;
+        const d = cur.querySelector('details.reader-item');
+        if (d) { e.preventDefault(); d.open = !d.open; }
+        return;
+    }
+    if (!readerShortcutsEnabled()) return;
+    if (e.key === '?') { e.preventDefault(); readerShowShortcuts(); return; }
     if (k === 'j') { readerMove(1); }
     else if (k === 'k') { readerMove(-1); }
-    else if (k === 'o' || k === 'enter') {
+    else if (k === 'o') {
         const cur = readerCurrent(); if (!cur) return;
         const d = cur.querySelector('details.reader-item');
         if (d) { e.preventDefault(); d.open = !d.open; }
@@ -2670,6 +2713,7 @@ async function readerLoadMore(btn) {
     if (!document.querySelector('.reader')) return;
     readerApplyDensity();
     readerApplyAutoRead();
+    readerApplyShortcuts();
     readerApplyFolderCollapses();
     readerSyncDrawerViewport();
     readerStartPolling();

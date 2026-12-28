@@ -317,4 +317,414 @@ class TestReaderAccessibility:
         assert "aria-pressed" in fn_match.group(1)
         assert "aria-label" not in fn_match.group(1)
 
+    def test_shortcuts_dialog_renders_persistent_toggle(self, single_env):
+        import re
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all"}).text
+
+        dialog_match = re.search(
+            r'<dialog\b[^>]*id="reader-shortcuts"[^>]*>(.*?)</dialog>',
+            html,
+            re.DOTALL,
+        )
+        assert dialog_match is not None
+        dialog_html = dialog_match.group(1)
+        assert 'id="reader-shortcuts-enabled"' in dialog_html
+        assert 'type="checkbox"' in dialog_html
+        assert "Enable single-key shortcuts" in dialog_html
+        assert "readerToggleShortcuts(this.checked)" in dialog_html
+
+    def test_reader_keyboard_guards_and_shortcut_toggle_behavior(self):
+        import json
+        import pathlib
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node is not available in PATH")
+
+        app_js_path = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "static"
+            / "js"
+            / "app.js"
+        )
+
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function runScenario(storageThrows) {
+    const listeners = {};
+    const store = new Map();
+    let blockStorage = false;
+    const localStorage = {
+        getItem(k) {
+            if (blockStorage) throw new Error('blocked');
+            return store.has(k) ? store.get(k) : null;
+        },
+        setItem(k, v) {
+            if (blockStorage) throw new Error('blocked');
+            store.set(k, String(v));
+        },
+        removeItem(k) {
+            if (blockStorage) throw new Error('blocked');
+            store.delete(k);
+        },
+    };
+    const sessionStorage = {
+        getItem() { return null; },
+        setItem() {},
+        removeItem() {},
+    };
+
+    function makeNode(tag, opts = {}) {
+        const classes = new Set(opts.classes || []);
+        const attrs = Object.assign({}, opts.attrs || {});
+        const node = {
+            nodeType: 1,
+            tagName: tag.toUpperCase(),
+            id: opts.id || '',
+            open: Boolean(opts.open),
+            checked: Boolean(opts.checked),
+            isContentEditable: Boolean(opts.isContentEditable),
+            dataset: Object.assign({}, opts.dataset || {}),
+            parentElement: opts.parentElement || null,
+            classList: {
+                contains: (c) => classes.has(c),
+                add: (c) => classes.add(c),
+                remove: (c) => classes.delete(c),
+                toggle: (c, force) => {
+                    if (typeof force === 'boolean') {
+                        if (force) classes.add(c); else classes.delete(c);
+                    } else if (classes.has(c)) classes.delete(c);
+                    else classes.add(c);
+                },
+            },
+            getAttribute: (k) => (k in attrs ? attrs[k] : null),
+            setAttribute: (k, v) => { attrs[k] = String(v); },
+            removeAttribute: (k) => { delete attrs[k]; },
+            scrollIntoView() { node._scrolled = (node._scrolled || 0) + 1; },
+            focus() { node._focused = (node._focused || 0) + 1; },
+            click() { node._clicked = (node._clicked || 0) + 1; },
+            showModal() { node.open = true; },
+            close() { node.open = false; },
+            matches(sel) {
+                return sel.split(',').map((s) => s.trim()).some((part) => {
+                    if (part === 'a[href]') return node.tagName === 'A' && 'href' in attrs;
+                    if (part === '[contenteditable]') return node.isContentEditable || 'contenteditable' in attrs;
+                    const roleMatch = part.match(/^\[role="([^"]+)"\]$/);
+                    if (roleMatch) return attrs.role === roleMatch[1];
+                    return node.tagName === part.toUpperCase();
+                });
+            },
+            closest(sel) {
+                let cur = node;
+                while (cur) {
+                    if (cur.matches && cur.matches(sel)) return cur;
+                    cur = cur.parentElement;
+                }
+                return null;
+            },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+        };
+        return node;
+    }
+
+    function makeEntry(id) {
+        const details = makeNode('details', { classes: ['reader-item', 'unread'] });
+        const summary = makeNode('summary');
+        const readBtn = makeNode('button', { attrs: { onclick: `readerToggleRead(${id}, this)` } });
+        const starBtn = makeNode('button', { attrs: { onclick: `readerToggleStar(${id}, this)` } });
+        const entry = makeNode('li', { classes: ['reader-entry'], dataset: { itemId: String(id), feedId: '1' } });
+        entry.querySelector = (sel) => {
+            if (sel === 'details.reader-item') return details;
+            if (sel === 'summary') return summary;
+            if (sel === 'button[onclick*="readerToggleRead"]') return readBtn;
+            if (sel === 'button[onclick*="readerToggleStar"]') return starBtn;
+            return null;
+        };
+        return { entry, details, summary, readBtn, starBtn };
+    }
+
+    const e1 = makeEntry(1);
+    const e2 = makeEntry(2);
+    const entries = [e1.entry, e2.entry];
+    const readerContainer = makeNode('div', { classes: ['reader'], dataset: { maxItemId: '0', view: 'all' } });
+    const shortcutsDialog = makeNode('dialog', { id: 'reader-shortcuts', open: false });
+    const composeDialog = makeNode('dialog', { id: 'reader-compose', open: false });
+    const shortcutsCheckbox = makeNode('input', { id: 'reader-shortcuts-enabled', checked: true });
+    const body = makeNode('body');
+
+    const document = {
+        body,
+        documentElement: { getAttribute: () => 'dark', setAttribute: () => {} },
+        addEventListener(type, fn) {
+            if (!listeners[type]) listeners[type] = [];
+            listeners[type].push(fn);
+        },
+        getElementById(id) {
+            if (id === 'reader-shortcuts') return shortcutsDialog;
+            if (id === 'reader-compose') return composeDialog;
+            if (id === 'reader-shortcuts-enabled') return shortcutsCheckbox;
+            return null;
+        },
+        querySelector(sel) {
+            if (sel === '.reader') return readerContainer;
+            if (sel === '.reader-entry') return entries[0];
+            if (sel === '.reader-entry.reader-current') {
+                return entries.find((e) => e.classList.contains('reader-current')) || null;
+            }
+            if (sel === 'dialog[open]') {
+                if (shortcutsDialog.open) return shortcutsDialog;
+                if (composeDialog.open) return composeDialog;
+                return null;
+            }
+            return null;
+        },
+        querySelectorAll(sel) {
+            if (sel === '.reader-entry') return entries;
+            return [];
+        },
+    };
+
+    const windowObj = {
+        document,
+        localStorage,
+        sessionStorage,
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        addEventListener() {},
+        location: { search: '', href: 'http://localhost/reader', origin: 'http://localhost' },
+    };
+
+    const sandbox = {
+        window: windowObj,
+        document,
+        navigator: { languages: ['en-US'] },
+        location: windowObj.location,
+        localStorage,
+        sessionStorage,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        setInterval: () => 0,
+        clearInterval: () => {},
+        requestAnimationFrame: (fn) => fn(),
+        fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox);
+
+    function dispatchKey(key, target, extra = {}) {
+        const ev = Object.assign({
+            key,
+            target: target || body,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            shiftKey: false,
+            isComposing: false,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+        }, extra);
+        for (const fn of (listeners.keydown || [])) fn(ev);
+        return ev;
+    }
+
+    if (storageThrows) {
+        blockStorage = true;
+        const defaultEnabled = sandbox.readerShortcutsEnabled();
+        sandbox.readerApplyShortcuts();
+        const checkedInitially = shortcutsCheckbox.checked;
+        sandbox.readerToggleShortcuts(false);
+        const disabledInMemory = sandbox.readerShortcutsEnabled();
+        const checkedAfterDisable = shortcutsCheckbox.checked;
+        return { defaultEnabled, checkedInitially, disabledInMemory, checkedAfterDisable };
+    }
+
+    // 1. Enter on interactive controls must NOT preventDefault or toggle details
+    const link = makeNode('a', { attrs: { href: 'https://example.com' } });
+    const btn = makeNode('button');
+    const summarySpan = makeNode('span', { parentElement: e1.summary });
+    const roleBtn = makeNode('div', { attrs: { role: 'button' } });
+    const roleLink = makeNode('span', { attrs: { role: 'link' } });
+    const roleTab = makeNode('div', { attrs: { role: 'tab' } });
+    const audio = makeNode('audio');
+    const video = makeNode('video');
+
+    const interactiveResults = {};
+    for (const [name, target] of Object.entries({
+        link,
+        btn,
+        summary: e1.summary,
+        summarySpan,
+        roleBtn,
+        roleLink,
+        roleTab,
+        audio,
+        video,
+    })) {
+        e1.details.open = false;
+        const ev = dispatchKey('Enter', target);
+        interactiveResults[name] = { prevented: ev.defaultPrevented, opened: e1.details.open };
+    }
+
+    // 2. Enter on non-interactive body DOES toggle details
+    e1.details.open = false;
+    const bodyEnter = dispatchKey('Enter', body);
+    const bodyEnterResult = { prevented: bodyEnter.defaultPrevented, opened: e1.details.open };
+
+    // 3. isComposing and defaultPrevented return early
+    e1.details.open = false;
+    const composingEv = dispatchKey('Enter', body, { isComposing: true });
+    const composingResult = { prevented: composingEv.defaultPrevented, opened: e1.details.open };
+    const prePreventedEv = dispatchKey('o', body, { defaultPrevented: true });
+    const prePreventedResult = { opened: e1.details.open };
+
+    // 4. Open dialog blocks Enter and single-key shortcuts
+    e1.details.open = false;
+    composeDialog.open = true;
+    const dialogEnter = dispatchKey('Enter', body);
+    const dialogJ = dispatchKey('j', body);
+    const dialogO = dispatchKey('o', body);
+    const dialogQ = dispatchKey('?', body);
+    const dialogBlocked = {
+        enterPrevented: dialogEnter.defaultPrevented,
+        detailsOpened: e1.details.open,
+        shortcutsOpened: shortcutsDialog.open,
+        movedToFirst: e1.entry.classList.contains('reader-current'),
+    };
+    composeDialog.open = false;
+
+    // 5. Enabled single-key shortcuts work
+    dispatchKey('j', body);
+    const movedFirst = e1.entry.classList.contains('reader-current');
+    dispatchKey('j', body);
+    const movedSecond = e2.entry.classList.contains('reader-current');
+    dispatchKey('k', body);
+    const movedBackFirst = e1.entry.classList.contains('reader-current');
+    dispatchKey('o', body);
+    const oOpened = e1.details.open;
+    dispatchKey('m', body);
+    const mClicked = e1.readBtn._clicked || 0;
+    dispatchKey('s', body);
+    const sClicked = e1.starBtn._clicked || 0;
+    dispatchKey('?', body);
+    const qOpened = shortcutsDialog.open;
+    shortcutsDialog.close();
+
+    // 6. Disabling shortcuts persists '0', syncs checkbox, and skips j/k/o/m/s/?
+    sandbox.readerToggleShortcuts(false);
+    const storedDisabled = store.get('feedecho-reader-shortcuts');
+    const checkboxAfterDisable = shortcutsCheckbox.checked;
+    e1.details.open = false;
+    const prevM = e1.readBtn._clicked || 0;
+    const prevS = e1.starBtn._clicked || 0;
+    dispatchKey('j', body);
+    dispatchKey('k', body);
+    dispatchKey('o', body);
+    dispatchKey('m', body);
+    dispatchKey('s', body);
+    dispatchKey('?', body);
+    const disabledEffects = {
+        stillOnFirst: e1.entry.classList.contains('reader-current'),
+        detailsOpened: e1.details.open,
+        mDelta: (e1.readBtn._clicked || 0) - prevM,
+        sDelta: (e1.starBtn._clicked || 0) - prevS,
+        dialogOpened: shortcutsDialog.open,
+    };
+
+    // 7. readerShowShortcuts syncs checkbox from localStorage and re-enabling restores shortcuts
+    shortcutsCheckbox.checked = true; // stale UI state
+    sandbox.readerShowShortcuts();
+    const syncedOnShow = shortcutsCheckbox.checked;
+    shortcutsDialog.close();
+    sandbox.readerToggleShortcuts(true);
+    const storedEnabled = store.get('feedecho-reader-shortcuts');
+    dispatchKey('o', body);
+    const reenabledO = e1.details.open;
+
+    return {
+        interactiveResults,
+        bodyEnterResult,
+        composingResult,
+        prePreventedResult,
+        dialogBlocked,
+        enabledShortcuts: { movedFirst, movedSecond, movedBackFirst, oOpened, mClicked, sClicked, qOpened },
+        storedDisabled,
+        checkboxAfterDisable,
+        disabledEffects,
+        syncedOnShow,
+        storedEnabled,
+        reenabledO,
+    };
+}
+
+process.stdout.write(JSON.stringify({
+    normal: runScenario(false),
+    storageBlocked: runScenario(true),
+}));
+"""
+
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        normal = out["normal"]
+        for name, res in normal["interactiveResults"].items():
+            assert res == {"prevented": False, "opened": False}, f"{name}: {res}"
+
+        assert normal["bodyEnterResult"] == {"prevented": True, "opened": True}
+        assert normal["composingResult"] == {"prevented": False, "opened": False}
+        assert normal["prePreventedResult"] == {"opened": False}
+        assert normal["dialogBlocked"] == {
+            "enterPrevented": False,
+            "detailsOpened": False,
+            "shortcutsOpened": False,
+            "movedToFirst": False,
+        }
+        assert normal["enabledShortcuts"] == {
+            "movedFirst": True,
+            "movedSecond": True,
+            "movedBackFirst": True,
+            "oOpened": True,
+            "mClicked": 1,
+            "sClicked": 1,
+            "qOpened": True,
+        }
+        assert normal["storedDisabled"] == "0"
+        assert normal["checkboxAfterDisable"] is False
+        assert normal["disabledEffects"] == {
+            "stillOnFirst": True,
+            "detailsOpened": False,
+            "mDelta": 0,
+            "sDelta": 0,
+            "dialogOpened": False,
+        }
+        assert normal["syncedOnShow"] is False
+        assert normal["storedEnabled"] == "1"
+        assert normal["reenabledO"] is True
+
+        blocked = out["storageBlocked"]
+        assert blocked == {
+            "defaultEnabled": True,
+            "checkedInitially": True,
+            "disabledInMemory": False,
+            "checkedAfterDisable": False,
+        }
+
+
 

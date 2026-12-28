@@ -553,15 +553,35 @@ class TestPostgresPoolLifecycleMocked:
         from contextlib import contextmanager
         import types
 
+        class FakeOperationalError(Exception):
+            pass
+
         class FakeConn:
             def __init__(self):
                 self.commits = 0
                 self.rollbacks = 0
                 self.closed = False
+                self.broken = False
+                self.fail_ping = False
                 self.queries = []
+                self._autocommit = False
+                self.autocommit_toggles = 0
+
+            @property
+            def autocommit(self):
+                return self._autocommit
+
+            @autocommit.setter
+            def autocommit(self, value):
+                if value != self._autocommit:
+                    self._autocommit = value
+                    self.autocommit_toggles += 1
 
             def execute(self, sql, params=()):
                 self.queries.append((sql, params))
+                if sql == "" and self.fail_ping:
+                    self.broken = True
+                    raise FakeOperationalError("stale connection")
                 return self
 
             def fetchone(self):
@@ -586,23 +606,50 @@ class TestPostgresPoolLifecycleMocked:
                     self.rollback()
                 return False
 
+        ping_log = []
+
         class FakeConnectionPool:
             @staticmethod
             def check_connection(conn):
-                return None
+                ping_log.append(conn)
+                if conn.autocommit:
+                    conn.execute("")
+                else:
+                    conn.autocommit = True
+                    try:
+                        conn.execute("")
+                    finally:
+                        conn.autocommit = False
 
             def __init__(self, conninfo, **kwargs):
                 self.conninfo = conninfo
                 self.kwargs = kwargs
                 self.closed = False
-                self.conn = FakeConn()
                 self.borrow_count = 0
+                self.replaced_count = 0
+                self.ping_log = ping_log
+                self.conn = self._new_conn()
                 created_pools.append(self)
+
+            def _new_conn(self):
+                conn = FakeConn()
+                configure = self.kwargs.get("configure")
+                if configure is not None:
+                    configure(conn)
+                return conn
 
             @contextmanager
             def connection(self):
                 assert not self.closed
                 self.borrow_count += 1
+                check = self.kwargs.get("check")
+                if check is not None:
+                    try:
+                        check(self.conn)
+                    except Exception:
+                        self.conn.close()
+                        self.conn = self._new_conn()
+                        self.replaced_count += 1
                 with self.conn:
                     yield self.conn
 
@@ -610,7 +657,8 @@ class TestPostgresPoolLifecycleMocked:
                 self.closed = True
 
         fake_psycopg = types.SimpleNamespace(
-            rows=types.SimpleNamespace(dict_row=object())
+            rows=types.SimpleNamespace(dict_row=object()),
+            OperationalError=FakeOperationalError,
         )
         fake_psycopg_pool = types.SimpleNamespace(ConnectionPool=FakeConnectionPool)
         return fake_psycopg, fake_psycopg_pool
@@ -629,6 +677,7 @@ class TestPostgresPoolLifecycleMocked:
         monkeypatch.setattr(settings, "DB_POOL_MIN", 3)
         monkeypatch.setattr(settings, "DB_POOL_MAX", 12)
         monkeypatch.setattr(settings, "DB_POOL_TIMEOUT", 25)
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 30)
         database.close_db_pool()
 
         try:
@@ -643,13 +692,24 @@ class TestPostgresPoolLifecycleMocked:
             assert pool1.kwargs["min_size"] == 3
             assert pool1.kwargs["max_size"] == 12
             assert pool1.kwargs["timeout"] == 25
+            assert pool1.kwargs["max_idle"] == 300
+            assert pool1.kwargs["max_lifetime"] == 3600
             assert pool1.kwargs["open"] is True
-            assert pool1.kwargs["check"] is fake_psycopg_pool.ConnectionPool.check_connection
+            assert "reset" not in pool1.kwargs
+            assert pool1.kwargs["configure"] is database._mark_pg_conn_used
+            assert callable(pool1.kwargs["check"])
+            assert pool1.kwargs["check"] is not fake_psycopg_pool.ConnectionPool.check_connection
             assert pool1.kwargs["kwargs"] == {
                 "row_factory": fake_psycopg.rows.dict_row,
                 "options": "-c timezone=UTC",
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
             }
             assert pool1.borrow_count == 2
+            assert pool1.ping_log == []
+            assert pool1.conn.autocommit_toggles == 0
             assert pool1.conn.commits == 2
             assert pool1.conn.rollbacks == 0
             assert pool1.conn.closed is False
@@ -674,6 +734,331 @@ class TestPostgresPoolLifecycleMocked:
             # close_db_pool() closes the active pool cleanly.
             database.close_db_pool()
             assert pool2.closed is True
+        finally:
+            database.close_db_pool()
+
+    def test_pg_pool_skips_pings_on_warm_checkouts(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        now = [1000.0]
+        monkeypatch.setattr(database.time, "monotonic", lambda: now[0])
+
+        created_pools = []
+        fake_psycopg, fake_psycopg_pool = self._make_fake_pool_module(created_pools)
+        monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", fake_psycopg_pool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db")
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 30)
+        database.close_db_pool()
+
+        try:
+            for i in range(4):
+                now[0] += 0.05
+                with database.get_db() as db:
+                    db.execute("SELECT ?", (i,))
+
+            pool = created_pools[0]
+            assert pool.borrow_count == 4
+            assert pool.ping_log == []
+            assert pool.conn.autocommit_toggles == 0
+            assert [sql for sql, _ in pool.conn.queries] == [
+                "SELECT %s",
+                "SELECT %s",
+                "SELECT %s",
+                "SELECT %s",
+            ]
+        finally:
+            database.close_db_pool()
+
+    def test_pg_pool_pings_after_idle_threshold_and_replaces_stale_conn(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        now = [2000.0]
+        monkeypatch.setattr(database.time, "monotonic", lambda: now[0])
+
+        created_pools = []
+        fake_psycopg, fake_psycopg_pool = self._make_fake_pool_module(created_pools)
+        monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", fake_psycopg_pool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db")
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 30)
+        database.close_db_pool()
+
+        try:
+            with database.get_db() as db:
+                db.execute("SELECT 1")
+            pool = created_pools[0]
+            orig_conn = pool.conn
+            assert len(pool.ping_log) == 0
+
+            # Advance clock past idle threshold: healthy connection is pinged once.
+            now[0] += 31.0
+            with database.get_db() as db:
+                db.execute("SELECT 2")
+            assert len(pool.ping_log) == 1
+            assert pool.conn is orig_conn
+            assert orig_conn.autocommit_toggles == 2
+
+            # Subsequent warm checkout skips the ping.
+            now[0] += 1.0
+            with database.get_db() as db:
+                db.execute("SELECT 3")
+            assert len(pool.ping_log) == 1
+
+            # Advance past idle threshold with a dead connection: ping fails and
+            # pool replaces the connection before application SQL runs.
+            now[0] += 35.0
+            orig_conn.fail_ping = True
+            with database.get_db() as db:
+                db.execute("SELECT 4")
+            assert len(pool.ping_log) == 2
+            assert pool.replaced_count == 1
+            assert orig_conn.closed is True
+            assert pool.conn is not orig_conn
+            assert pool.conn.queries == [("SELECT 4", ())]
+        finally:
+            database.close_db_pool()
+
+    def test_pg_pool_rejects_closed_or_broken_conn_within_idle_window(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        now = [3000.0]
+        monkeypatch.setattr(database.time, "monotonic", lambda: now[0])
+
+        created_pools = []
+        fake_psycopg, fake_psycopg_pool = self._make_fake_pool_module(created_pools)
+        monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", fake_psycopg_pool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db")
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 30)
+        database.close_db_pool()
+
+        try:
+            with database.get_db() as db:
+                db.execute("SELECT 1")
+            pool = created_pools[0]
+            first_conn = pool.conn
+
+            # Broken socket detected within idle window -> replaced without ping.
+            first_conn.broken = True
+            with database.get_db() as db:
+                db.execute("SELECT 2")
+            assert pool.replaced_count == 1
+            assert pool.conn is not first_conn
+            assert pool.ping_log == []
+
+            # Closed socket detected within idle window -> replaced without ping.
+            second_conn = pool.conn
+            second_conn.closed = True
+            with database.get_db() as db:
+                db.execute("SELECT 3")
+            assert pool.replaced_count == 2
+            assert pool.conn is not second_conn
+            assert pool.ping_log == []
+        finally:
+            database.close_db_pool()
+
+    def test_pg_pool_check_idle_seconds_zero_pings_every_checkout(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        now = [4000.0]
+        monkeypatch.setattr(database.time, "monotonic", lambda: now[0])
+
+        created_pools = []
+        fake_psycopg, fake_psycopg_pool = self._make_fake_pool_module(created_pools)
+        monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", fake_psycopg_pool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db")
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 0)
+        database.close_db_pool()
+
+        try:
+            for _ in range(4):
+                with database.get_db() as db:
+                    db.execute("SELECT 1")
+
+            pool = created_pools[0]
+            assert len(pool.ping_log) == 4
+            assert pool.conn.autocommit_toggles == 8
+        finally:
+            database.close_db_pool()
+
+    def test_pg_pool_preserves_explicit_keepalives_in_database_url(self, monkeypatch):
+        import sys
+        import database
+        import settings
+
+        created_pools = []
+        fake_psycopg, fake_psycopg_pool = self._make_fake_pool_module(created_pools)
+        monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", fake_psycopg_pool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 30)
+        database.close_db_pool()
+
+        try:
+            monkeypatch.setattr(
+                settings,
+                "DATABASE_URL",
+                "postgresql://u:p@host/db?keepalives=0&keepalives_idle=60",
+            )
+            with database.get_db():
+                pass
+            pool_uri = created_pools[0]
+            assert "keepalives" not in pool_uri.kwargs["kwargs"]
+            assert "keepalives_idle" not in pool_uri.kwargs["kwargs"]
+            assert pool_uri.kwargs["kwargs"]["keepalives_interval"] == 10
+            assert pool_uri.kwargs["kwargs"]["keepalives_count"] == 3
+
+            monkeypatch.setattr(
+                settings,
+                "DATABASE_URL",
+                "host=localhost dbname=feedecho keepalives_interval=15 keepalives_count=5",
+            )
+            with database.get_db():
+                pass
+            pool_kv = created_pools[1]
+            assert pool_kv.kwargs["kwargs"]["keepalives"] == 1
+            assert pool_kv.kwargs["kwargs"]["keepalives_idle"] == 30
+            assert "keepalives_interval" not in pool_kv.kwargs["kwargs"]
+            assert "keepalives_count" not in pool_kv.kwargs["kwargs"]
+        finally:
+            database.close_db_pool()
+
+    def test_pg_pool_real_psycopg_pool_idle_gating_and_no_reset(self, monkeypatch):
+        psycopg = pytest.importorskip("psycopg")
+        psycopg_pool = pytest.importorskip("psycopg_pool")
+        import database
+        import settings
+
+        now = [5000.0]
+        monkeypatch.setattr(database.time, "monotonic", lambda: now[0])
+
+        created_conns = []
+
+        class StubPgConn:
+            def __init__(self):
+                self.transaction_status = psycopg.pq.TransactionStatus.IDLE
+
+        class StubConnection:
+            def __init__(self):
+                self.closed = False
+                self.broken = False
+                self.fail_ping = False
+                self._autocommit = False
+                self.autocommit_toggles = 0
+                self.ping_count = 0
+                self.queries = []
+                self.pgconn = StubPgConn()
+                self._pool = None
+                self._expire_at = 0.0
+                created_conns.append(self)
+
+            @classmethod
+            def connect(cls, conninfo="", **kwargs):
+                return cls()
+
+            @property
+            def autocommit(self):
+                return self._autocommit
+
+            @autocommit.setter
+            def autocommit(self, value):
+                if value != self._autocommit:
+                    self._autocommit = value
+                    self.autocommit_toggles += 1
+
+            def execute(self, sql, params=()):
+                self.queries.append((sql, params))
+                if sql == "":
+                    self.ping_count += 1
+                    if self.fail_ping:
+                        self.broken = True
+                        self.close()
+                        raise psycopg.OperationalError("simulated dead socket")
+                return self
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                self.closed = True
+                self.pgconn.transaction_status = psycopg.pq.TransactionStatus.UNKNOWN
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                if exc_type is None:
+                    self.commit()
+                else:
+                    self.rollback()
+                return False
+
+        orig_pool_cls = psycopg_pool.ConnectionPool
+
+        class StubConnectionPool(orig_pool_cls):
+            def __init__(self, *args, **kwargs):
+                kwargs["connection_class"] = StubConnection
+                super().__init__(*args, **kwargs)
+
+        monkeypatch.setattr(psycopg_pool, "ConnectionPool", StubConnectionPool)
+        monkeypatch.setattr(settings, "MULTI", True)
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@host/db")
+        monkeypatch.setattr(settings, "DB_POOL_MIN", 1)
+        monkeypatch.setattr(settings, "DB_POOL_MAX", 1)
+        monkeypatch.setattr(settings, "DB_POOL_TIMEOUT", 5)
+        monkeypatch.setattr(settings, "DB_POOL_CHECK_IDLE_SECONDS", 30)
+        database.close_db_pool()
+
+        try:
+            pool = database._get_pg_pool()
+            assert pool._reset is None
+            assert pool.max_idle == 300
+            assert pool.max_lifetime == 3600
+
+            for i in range(4):
+                now[0] += 0.01
+                with database.get_db() as db:
+                    db.execute("SELECT ?", (i,))
+
+            assert len(created_conns) == 1
+            conn1 = created_conns[0]
+            assert conn1.ping_count == 0
+            assert conn1.autocommit_toggles == 0
+
+            # Advance past idle threshold -> triggers check_connection ping.
+            now[0] += 35.0
+            with database.get_db() as db:
+                db.execute("SELECT 99")
+            assert conn1.ping_count == 1
+            assert conn1.autocommit_toggles == 2
+
+            # Advance past idle threshold with broken ping -> pool replaces connection.
+            now[0] += 35.0
+            conn1.fail_ping = True
+            with database.get_db() as db:
+                db.execute("SELECT 100")
+            assert conn1.closed is True
+            assert len(created_conns) == 2
+            conn2 = created_conns[1]
+            assert conn2.ping_count == 0
+            assert conn2.queries == [("SELECT 100", ())]
         finally:
             database.close_db_pool()
 

@@ -95,26 +95,35 @@ class TestEnvPassthrough:
         assert s.DB_POOL_MIN == 2
         assert s.DB_POOL_MAX == 20
         assert s.DB_POOL_TIMEOUT == 30
+        assert s.DB_POOL_CHECK_IDLE_SECONDS == 30
 
     def test_db_pool_custom_overrides(self, monkeypatch):
         _clean_env(monkeypatch)
         monkeypatch.setenv("FEEDECHO_DB_POOL_MIN", "4")
         monkeypatch.setenv("FEEDECHO_DB_POOL_MAX", "20")
         monkeypatch.setenv("FEEDECHO_DB_POOL_TIMEOUT", "45")
+        monkeypatch.setenv("FEEDECHO_DB_POOL_CHECK_IDLE_SECONDS", "60")
         s = _reload_settings()
         assert s.DB_POOL_MIN == 4
         assert s.DB_POOL_MAX == 20
         assert s.DB_POOL_TIMEOUT == 45
+        assert s.DB_POOL_CHECK_IDLE_SECONDS == 60
+
+        monkeypatch.setenv("FEEDECHO_DB_POOL_CHECK_IDLE_SECONDS", "0")
+        s = _reload_settings()
+        assert s.DB_POOL_CHECK_IDLE_SECONDS == 0
 
     def test_db_pool_clamps_invalid_bounds(self, monkeypatch):
         _clean_env(monkeypatch)
         monkeypatch.setenv("FEEDECHO_DB_POOL_MIN", "8")
         monkeypatch.setenv("FEEDECHO_DB_POOL_MAX", "3")
         monkeypatch.setenv("FEEDECHO_DB_POOL_TIMEOUT", "0")
+        monkeypatch.setenv("FEEDECHO_DB_POOL_CHECK_IDLE_SECONDS", "-5")
         s = _reload_settings()
         assert s.DB_POOL_MIN == 8
         assert s.DB_POOL_MAX == 8
         assert s.DB_POOL_TIMEOUT == 1
+        assert s.DB_POOL_CHECK_IDLE_SECONDS == 0
 
     def test_poll_concurrency_default(self, monkeypatch):
         _clean_env(monkeypatch)

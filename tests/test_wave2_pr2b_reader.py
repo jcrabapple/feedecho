@@ -1343,3 +1343,60 @@ class TestReaderBrowserPr2b:
             )
             for key, info in contrasts.items():
                 assert info["ratio"] >= 4.5, f"{theme} {key} contrast < 4.5: {info}"
+
+    def test_mobile_drawer_close_no_overlap_across_viewports(self, pr2b_browser):
+        page = pr2b_browser["page"]
+        base = pr2b_browser["base_url"]
+        page.set_cookie(base, "feedecho_session", pr2b_browser["cookies"]["reader"])
+
+        for width, height in ((320, 568), (390, 844), (720, 900)):
+            page.goto(f"{base}/reader", width, height, theme="dark")
+            metrics = page.eval(
+                """(() => {
+                    document.querySelector('.reader-feeds-toggle').click();
+                    const aside = document.getElementById('reader-feeds-sidebar');
+                    const closeBtn = aside.querySelector('.reader-feeds-close');
+                    const hint = aside.querySelector('.reader-feeds-hint');
+                    const headings = Array.from(aside.querySelectorAll('h2'));
+                    const saved = aside.querySelector('.reader-saved-searches');
+                    const rect = (el) => {
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                    };
+                    const overlap = (a, b) => {
+                        if (!a || !b) return { w: 0, h: 0 };
+                        const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                        const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                        return { w, h };
+                    };
+                    const closeRect = rect(closeBtn);
+                    const hintRect = rect(hint);
+                    return {
+                        closePosition: getComputedStyle(closeBtn).position,
+                        closeRect,
+                        hintRect,
+                        hintOverlap: overlap(closeRect, hintRect),
+                        headingOverlaps: headings.map((h) => overlap(closeRect, rect(h))),
+                        savedOverlap: overlap(closeRect, rect(saved)),
+                        scrollW: document.documentElement.scrollWidth,
+                    };
+                })()"""
+            )
+            assert metrics["closePosition"] == "static", f"{width}px: {metrics}"
+            assert metrics["closeRect"]["width"] >= 44 and metrics["closeRect"]["height"] >= 44, (
+                f"{width}px close button < 44x44: {metrics['closeRect']}"
+            )
+            assert metrics["hintRect"] is not None, f"{width}px missing .reader-feeds-hint"
+            assert metrics["hintOverlap"]["w"] == 0 or metrics["hintOverlap"]["h"] == 0, (
+                f"{width}px .reader-feeds-close overlaps .reader-feeds-hint: {metrics}"
+            )
+            for ov in metrics["headingOverlaps"]:
+                assert ov["w"] == 0 or ov["h"] == 0, (
+                    f"{width}px .reader-feeds-close overlaps drawer heading: {metrics}"
+                )
+            assert metrics["savedOverlap"]["w"] == 0 or metrics["savedOverlap"]["h"] == 0, (
+                f"{width}px .reader-feeds-close overlaps .reader-saved-searches: {metrics}"
+            )
+            assert metrics["scrollW"] <= width, f"{width}px horizontal overflow: {metrics['scrollW']}"
+

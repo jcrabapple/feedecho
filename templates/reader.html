@@ -4,12 +4,16 @@
 {% macro star_icon(filled) -%}
 <svg class="icon" viewBox="0 0 24 24" {% if filled %}fill="currentColor"{% else %}fill="none"{% endif %} stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>
 {%- endmacro %}
+{% set reader_empty = not feeds and not q and not active_saved_search %}
 <div class="reader-header">
   <h1 class="reader-heading">Reader</h1>
+  {% if not reader_empty or saved_searches %}
   <button class="btn-sm reader-feeds-toggle" type="button" onclick="readerToggleFeeds()" title="Show feeds" aria-expanded="false" aria-controls="reader-feeds-sidebar">☰ Feeds</button>
+  {% endif %}
 </div>
 
-<div class="reader" data-max-item-id="{{ max_item_id }}" data-view="{{ view }}">
+<div class="reader{% if reader_empty and not saved_searches %} reader--empty{% endif %}" data-max-item-id="{{ max_item_id }}" data-view="{{ view }}">
+  {% if not reader_empty or saved_searches %}
   <div class="reader-drawer-backdrop" id="reader-drawer-backdrop" hidden onclick="readerToggleFeeds(false)"></div>
   <aside class="reader-feeds" id="reader-feeds-sidebar" aria-label="Feeds">
     <button class="reader-feeds-close" type="button" onclick="readerToggleFeeds(false)" aria-label="Close feeds">×</button>
@@ -42,6 +46,7 @@
       </ul>
     </div>
     {% endif %}
+    {% if not reader_empty %}
     <h2>Feeds</h2>
     <p class="reader-feeds-hint">Only feeds with reading enabled appear here. <a href="/feeds">Enable reading</a> on the Feeds page.</p>
     {% if feeds %}
@@ -111,9 +116,12 @@
     {% else %}
     <p class="empty-state">No feeds have reading enabled. <a href="/feeds">Turn on reading</a> for a feed to see it here.</p>
     {% endif %}
+    {% endif %}
   </aside>
+  {% endif %}
 
   <section class="reader-main" aria-label="Items">
+    {% if not reader_empty %}
     <div class="reader-toolbar">
       <nav class="reader-tabs" aria-label="Filter">
         <a class="reader-tab {% if not q and view == 'unread' %}active{% endif %}"{% if not q and view == 'unread' %} aria-current="page"{% endif %} href="/reader?view=unread{% if current_feed %}&feed={{ current_feed }}{% endif %}{% if current_folder %}&folder={{ current_folder }}{% endif %}{% if fulltext %}&fulltext=1{% endif %}">Unread</a>
@@ -149,6 +157,7 @@
         <button class="btn-sm reader-shortcuts-btn" type="button" onclick="readerShowShortcuts()" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
       </div>
     </div>
+    {% endif %}
 
     {% if selected_feed and selected_feed.last_error %}
     <div class="alert alert-warning alert-next-step reader-feed-error-banner" role="status">

@@ -345,14 +345,50 @@ class TestStarterTemplatePresets:
 class TestReaderActionableEmptyState:
     def test_reader_empty_state_zero_feeds(self, single_client):
         html = single_client.get("/reader").text
+        assert "reader-empty-state" in html
+        assert "reader--empty" in html
         assert "No feeds enabled for reading yet" in html
         assert "Add an RSS, Atom, or JSON feed and turn on Reading" in html
         assert 'href="/feeds" class="btn-sm btn-primary">Add a feed</a>' in html
+        assert "reader-toolbar" not in html
+        assert "reader-feeds-hint" not in html
+        assert "reader-feeds-toggle" not in html
+        assert 'id="reader-feeds-sidebar"' not in html
+        assert "No feeds have reading enabled." not in html
 
     def test_reader_empty_state_feeds_without_reading_enabled(self, single_client):
         _add_feed_db()
         html = single_client.get("/reader").text
+        assert "reader-empty-state" in html
+        assert "reader--empty" in html
         assert "No feeds enabled for reading yet" in html
         assert "You have 1 feed, but reading is turned off." in html
         assert "Click Read on a feed to browse its articles here." in html
         assert 'href="/feeds" class="btn-sm btn-primary">Enable reading on Feeds</a>' in html
+        assert "reader-toolbar" not in html
+        assert "reader-feeds-hint" not in html
+        assert "reader-feeds-toggle" not in html
+        assert 'id="reader-feeds-sidebar"' not in html
+        assert "No feeds have reading enabled." not in html
+
+    def test_reader_empty_with_query_keeps_toolbar(self, single_client):
+        html = single_client.get("/reader?q=python").text
+        assert "reader-toolbar" in html
+        assert "reader-search-clear" in html
+        assert "reader--empty" not in html
+
+    def test_reader_empty_with_saved_searches_keeps_sidebar_without_duplicate_copy(self, single_client):
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO saved_searches (user_id, name, query) VALUES (1, 'Python', 'python')"
+            )
+        html = single_client.get("/reader").text
+        assert 'id="reader-feeds-sidebar"' in html
+        assert "reader-saved-searches" in html
+        assert "reader-feeds-toggle" in html
+        assert "reader-empty-state" in html
+        assert "reader--empty" not in html
+        assert "reader-toolbar" not in html
+        assert "reader-feeds-hint" not in html
+        assert "No feeds have reading enabled." not in html
+

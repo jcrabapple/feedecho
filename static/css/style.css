@@ -2948,6 +2948,7 @@ details.account-section > summary:hover { background: var(--surface-light); }
 
 /* ---------- Reader ---------- */
 .reader { display: grid; grid-template-columns: 268px 1fr; gap: 1.35rem; align-items: start; }
+.reader.reader--empty { grid-template-columns: 1fr; }
 .reader-feeds {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -3150,7 +3151,11 @@ details.account-section > summary:hover { background: var(--surface-light); }
     }
     .reader-drawer-backdrop[hidden] { display: none; }
     .reader-feeds-toggle { display: inline-flex; flex-shrink: 0; }
-    .reader-feeds-close { display: inline-flex; }
+    .reader-feeds-close {
+        position: static;
+        display: flex;
+        margin: -0.5rem -0.5rem 0.25rem auto;
+    }
     .reader-toolbar { gap: 0.6rem; }
     .reader-tabs { display: flex; width: 100%; }
     .reader-tab { flex: 1 1 0; justify-content: center; padding: 0.35rem 0.45rem; text-align: center; }
@@ -3162,10 +3167,6 @@ details.account-section > summary:hover { background: var(--surface-light); }
         visibility: hidden;
         transform: translateX(-100%);
         transition: transform 0.2s ease, visibility 0s linear 0.2s;
-    }
-    .reader-feeds > h2:first-of-type,
-    .reader-saved-searches > h2 {
-        padding-right: 2.75rem;
     }
     .reader-feeds.open {
         transform: translateX(0);

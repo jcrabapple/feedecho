@@ -1057,5 +1057,177 @@ class TestQueueBrowserPr2a:
                 assert info["ratio"] >= 4.5, f"{theme} {key} contrast < 4.5: {info}"
 
 
+class TestQueuePostNowDomSync:
+    def test_queue_post_now_updates_count_pill_and_empty_state(self):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not available for JS queue DOM test")
+
+        app_js_path = REPO_ROOT / "static" / "js" / "app.js"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const appJsPath = process.argv[1];
+
+function makeEl(tag, opts = {}) {
+    const el = {
+        tagName: tag.toUpperCase(),
+        id: opts.id || '',
+        className: opts.className || '',
+        textContent: opts.textContent || '',
+        href: '',
+        parentElement: null,
+        children: [],
+        removed: false,
+        appendChild(child) {
+            if (child && typeof child === 'object') child.parentElement = this;
+            this.children.push(child);
+            return child;
+        },
+        remove() {
+            this.removed = true;
+            if (this.parentElement) {
+                this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+            }
+        },
+        replaceWith(node) {
+            if (!this.parentElement) return;
+            const idx = this.parentElement.children.indexOf(this);
+            if (idx >= 0) {
+                node.parentElement = this.parentElement;
+                this.parentElement.children.splice(idx, 1, node);
+            }
+            this.removed = true;
+        },
+        closest(sel) {
+            const cls = sel.startsWith('.') ? sel.slice(1) : null;
+            let cur = this;
+            while (cur) {
+                if (cls && String(cur.className || '').split(/\s+/).includes(cls)) return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        },
+        querySelectorAll(sel) {
+            const out = [];
+            const walk = (n) => {
+                for (const c of (n.children || [])) {
+                    if (c.tagName === sel.toUpperCase()) out.push(c);
+                    walk(c);
+                }
+            };
+            walk(this);
+            return out;
+        },
+    };
+    return el;
+}
+
+const page = makeEl('div', { className: 'queue-page' });
+const countPill = makeEl('span', { className: 'count-pill', textContent: '2' });
+page.appendChild(countPill);
+const wrapper = makeEl('div', { className: 'data-table-wrapper' });
+const table = makeEl('table', { className: 'data-table' });
+const tbody = makeEl('tbody');
+const row1 = makeEl('tr', { id: 'queue-row-101' });
+const row2 = makeEl('tr', { id: 'queue-row-102' });
+const btn1 = makeEl('button', { textContent: 'Post now' });
+const btn2 = makeEl('button', { textContent: 'Post now' });
+row1.appendChild(btn1);
+row2.appendChild(btn2);
+tbody.appendChild(row1);
+tbody.appendChild(row2);
+table.appendChild(tbody);
+wrapper.appendChild(table);
+page.appendChild(wrapper);
+
+const byId = new Map([['queue-row-101', row1], ['queue-row-102', row2]]);
+const doc = {
+    body: page,
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => {
+        if (sel.includes('.count-pill')) return countPill.removed ? null : countPill;
+        if (sel.includes('.data-table-wrapper')) return wrapper.removed ? null : wrapper;
+        if (sel.includes('tbody')) return tbody;
+        return null;
+    },
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    addEventListener: () => {},
+};
+const sandbox = {
+    window: { scrollY: 0, location: { search: '' }, addEventListener: () => {} },
+    document: doc,
+    location: { reload: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    navigator: { languages: ['en-US'] },
+    fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, post_url: 'https://example.com/p/1' }),
+    }),
+    console,
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), sandbox, { filename: 'app.js' });
+sandbox.readerToast = () => {};
+
+(async () => {
+    await sandbox.queuePostNow(101, btn1);
+    const afterFirst = {
+        row1Removed: row1.removed,
+        remainingRows: tbody.querySelectorAll('tr').length,
+        pillRemoved: countPill.removed,
+        pillText: countPill.textContent,
+        wrapperRemoved: wrapper.removed,
+    };
+    await sandbox.queuePostNow(102, btn2);
+    const emptyEl = page.children.find((c) => c.className === 'empty-state') || null;
+    const emptyText = emptyEl ? emptyEl.children.map((c) => c.textContent).join('') : '';
+    const emptyLinks = emptyEl ? emptyEl.children.filter((c) => c.tagName === 'A').map((a) => a.href) : [];
+    const afterSecond = {
+        row2Removed: row2.removed,
+        remainingRows: tbody.querySelectorAll('tr').length,
+        pillRemoved: countPill.removed,
+        wrapperRemoved: wrapper.removed,
+        hasEmptyState: Boolean(emptyEl),
+        emptyText,
+        emptyLinks,
+    };
+    process.stdout.write(JSON.stringify({ afterFirst, afterSecond }));
+})().catch((e) => {
+    console.error(e);
+    process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+        assert out["afterFirst"] == {
+            "row1Removed": True,
+            "remainingRows": 1,
+            "pillRemoved": False,
+            "pillText": "1",
+            "wrapperRemoved": False,
+        }
+        assert out["afterSecond"]["row2Removed"] is True
+        assert out["afterSecond"]["remainingRows"] == 0
+        assert out["afterSecond"]["pillRemoved"] is True
+        assert out["afterSecond"]["wrapperRemoved"] is True
+        assert out["afterSecond"]["hasEmptyState"] is True
+        assert "No posts scheduled in the queue." in out["afterSecond"]["emptyText"]
+        assert out["afterSecond"]["emptyLinks"] == ["/echoes", "/reader"]
+
+
+
 
 

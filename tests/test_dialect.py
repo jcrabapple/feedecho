@@ -168,7 +168,7 @@ class TestSchemaParity:
         pg_tables = self._tables_and_columns(
             self._all_rendered_tables("postgres")
         )
-        assert len(sqlite_tables) == 28
+        assert len(sqlite_tables) == 29
         assert set(pg_tables) == set(sqlite_tables)
 
     def test_pg_schema_columns_match_sqlite_per_table(self):
@@ -189,7 +189,7 @@ class TestSchemaParity:
         pg_indexes = self._index_names(
             [database._render_sql(stmt, "postgres") for stmt in all_indexes]
         )
-        assert len(sqlite_indexes) == 25
+        assert len(sqlite_indexes) == 26
         assert pg_indexes == sqlite_indexes
 
     def test_dialect_tokens_rendered_and_literals_preserved(self):

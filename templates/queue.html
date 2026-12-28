@@ -74,7 +74,8 @@
             data-scheduled-iso="{{ post.scheduled_at | iso_utc }}"
             data-scheduled-utc="{{ post.scheduled_at | utc_text }}"
             data-destination="{{ post.destination_label }}"
-            data-status="{{ post.status }}">
+            data-status="{{ post.status }}"
+            data-error="{{ post.error_message or '' }}">
             <td data-label="Scheduled For">
                 <small>
                     {% if post.scheduled_at %}
@@ -93,6 +94,7 @@
             </td>
             <td data-label="Actions" class="action-cell">
                 {% if post.status == 'failed' %}
+                <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit</button>
                 <form method="post" action="/api/queue/{{ post.id }}/retry" class="inline">
                     <button class="btn-sm" type="submit" title="Retry dispatch">Retry</button>
                 </form>
@@ -133,6 +135,7 @@
             <h2 id="queue-edit-title" class="compose-title">Edit queued post</h2>
             <p id="queue-edit-subtitle" class="compose-subtitle"></p>
         </div>
+        <div id="queue-edit-error" class="flash flash-error" role="alert" hidden></div>
         <div class="compose-section">
             <label for="queue-edit-content" class="compose-label">Post body</label>
             <textarea name="content" id="queue-edit-content" rows="4" required></textarea>
@@ -146,6 +149,7 @@
         <div class="compose-actions">
             <button type="button" class="btn-sm" id="queue-edit-cancel" onclick="closeQueueEdit()">Cancel</button>
             <button type="submit" class="btn-sm btn-primary" id="queue-edit-save">Save</button>
+            <button type="submit" class="btn-sm btn-primary" id="queue-edit-save-retry" name="retry" value="1" hidden>Save and Retry</button>
         </div>
     </form>
 </dialog>

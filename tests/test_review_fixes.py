@@ -57,15 +57,22 @@ def _seed_posted_item(status: str, attempt_count: int = 5) -> int:
 class TestRetryResetsStatus:
     """A4: retry_post cleared the backoff but left status = 'gave_up'.
 
-    The scheduler only reconsiders rows with status = 'failed', so the
-    endpoint reported success while nothing would ever reprocess the row.
+    The scheduler only reconsiders rows with status = 'failed' and a due
+    non-null next_retry_at, so retry_post must return gave_up rows to failed,
+    set next_retry_at to a due UTC timestamp, and schedule check_feed.
     """
 
-    def test_retry_on_gave_up_row_returns_it_to_failed(self, client, temp_db):
+    def test_retry_on_gave_up_row_returns_it_to_failed(self, client, temp_db, monkeypatch):
+        import app as app_module
+
+        scheduled = []
+        monkeypatch.setattr(app_module, "check_feed", lambda fid: scheduled.append(fid))
+
         _seed_posted_item("gave_up")
         resp = client.post("/api/history/1/retry")
         assert resp.status_code == 200
         assert resp.json()["success"] is True
+        assert scheduled == [1]
         with get_db() as db:
             row = db.execute(
                 "SELECT status, attempt_count, next_retry_at, error_message"
@@ -73,11 +80,15 @@ class TestRetryResetsStatus:
             ).fetchone()
         assert row["status"] == "failed"
         assert row["attempt_count"] == 0
-        assert row["next_retry_at"] is None
+        assert row["next_retry_at"] is not None
         assert row["error_message"] is None
 
-    def test_retried_row_is_visible_to_the_scheduler_sweep(self, client, temp_db):
-        """The predicate the scheduler actually uses must now match the row."""
+    def test_retried_row_is_visible_to_the_scheduler_sweep(self, client, temp_db, monkeypatch):
+        """The predicate _retry_due_failures actually uses must match the row."""
+        import app as app_module
+
+        monkeypatch.setattr(app_module, "check_feed", lambda fid: None)
+
         _seed_posted_item("gave_up")
         client.post("/api/history/1/retry")
         with get_db() as db:
@@ -85,22 +96,28 @@ class TestRetryResetsStatus:
                 """
                 SELECT id FROM posted_items
                  WHERE status = 'failed'
-                   AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                   AND next_retry_at IS NOT NULL
+                   AND next_retry_at <= ?
                 """,
-                ("2026-12-31 00:00:00",),
+                ("2099-12-31 00:00:00",),
             ).fetchall()
         assert [r["id"] for r in found] == [1]
 
-    def test_retry_on_failed_row_still_works(self, client, temp_db):
+    def test_retry_on_failed_row_still_works(self, client, temp_db, monkeypatch):
+        import app as app_module
+
+        scheduled = []
+        monkeypatch.setattr(app_module, "check_feed", lambda fid: scheduled.append(fid))
+
         _seed_posted_item("failed")
         assert client.post("/api/history/1/retry").json()["success"] is True
+        assert scheduled == [1]
         with get_db() as db:
-            assert (
-                db.execute(
-                    "SELECT status FROM posted_items WHERE id = 1"
-                ).fetchone()["status"]
-                == "failed"
-            )
+            row = db.execute(
+                "SELECT status, next_retry_at FROM posted_items WHERE id = 1"
+            ).fetchone()
+        assert row["status"] == "failed"
+        assert row["next_retry_at"] is not None
 
     def test_retry_on_success_row_is_rejected(self, client, temp_db):
         _seed_posted_item("success")

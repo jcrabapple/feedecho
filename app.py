@@ -2744,6 +2744,7 @@ def queue_edit(
     post_id: int,
     content: str = Form(...),
     scheduled_at: str = Form(...),
+    retry: str = Form(""),
 ):
     uid = current_user_id(request)
     content = content.strip()
@@ -2754,21 +2755,36 @@ def queue_edit(
     if not norm_dt:
         raise HTTPException(status_code=400, detail="Invalid scheduled_at datetime")
     normalized_scheduled_at = norm_dt.strftime("%Y-%m-%d %H:%M:%S")
+    should_retry = retry.strip().lower() in ("1", "true", "yes", "on")
 
     with get_db() as db:
         _require_reader(db, uid)
         row = db.execute(
-            "SELECT id, status FROM queued_posts WHERE id = ? AND user_id = ?",
+            "SELECT id, status, echo_id FROM queued_posts WHERE id = ? AND user_id = ?",
             (post_id, uid),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Queued post not found")
-        if row["status"] not in ("queued", "draft"):
+        if row["status"] not in ("queued", "draft", "failed"):
             raise HTTPException(status_code=400, detail="Cannot edit post that is already sending or completed")
-        db.execute(
-            "UPDATE queued_posts SET content = ?, scheduled_at = ? WHERE id = ? AND user_id = ? AND status IN ('queued', 'draft')",
-            (content, normalized_scheduled_at, post_id, uid),
-        )
+        if row["status"] == "failed" and should_retry:
+            if row["echo_id"]:
+                db.execute(
+                    "DELETE FROM posted_items WHERE echo_id = ?",
+                    (row["echo_id"],),
+                )
+            db.execute(
+                """UPDATE queued_posts
+                      SET content = ?, scheduled_at = ?,
+                          status = 'queued', attempt_count = 0, error_message = NULL
+                    WHERE id = ? AND user_id = ? AND status = 'failed'""",
+                (content, normalized_scheduled_at, post_id, uid),
+            )
+        else:
+            db.execute(
+                "UPDATE queued_posts SET content = ?, scheduled_at = ? WHERE id = ? AND user_id = ? AND status IN ('queued', 'draft', 'failed')",
+                (content, normalized_scheduled_at, post_id, uid),
+            )
     return RedirectResponse(url="/queue", status_code=303)
 
 
@@ -3273,7 +3289,7 @@ def _parse_destination_filter(value: str) -> tuple[str | None, int | None]:
     return None, None
 
 
-_HISTORY_ALLOWED_STATUSES = ("success", "failed", "gave_up", "filtered", "queued")
+_HISTORY_ALLOWED_STATUSES = ("success", "failed_all", "failed", "gave_up", "filtered", "queued")
 
 
 @app.get("/history", response_class=HTMLResponse)
@@ -3304,7 +3320,9 @@ def history_page(
         where.append("e.destination_type = ?")
         where.append("e.destination_id = ?")
         params.extend([dest_type, dest_id])
-    if status_filter:
+    if status_filter == "failed_all":
+        where.append("pi.status IN ('failed', 'gave_up')")
+    elif status_filter:
         where.append("pi.status = ?")
         params.append(status_filter)
     if item_id_filter:
@@ -6556,25 +6574,43 @@ def poke(token: str, response: Response, background_tasks: BackgroundTasks):
 
 
 @app.post("/api/history/{posted_id}/retry")
-def retry_post(request: Request, posted_id: int):
-    """Force a failed or gave_up row back to retryable: clears backoff and
-    resets the attempt counter so the next feed check reprocesses it."""
+def retry_post(request: Request, posted_id: int, background_tasks: BackgroundTasks):
+    """Force a failed or gave_up row back to retryable: sets next_retry_at
+    to now (UTC), resets the attempt counter, and schedules an immediate
+    background feed check to retry delivery."""
     uid = current_user_id(request)
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with get_db() as db:
+        row = db.execute(
+            """SELECT pi.id, e.feed_id
+                 FROM posted_items pi
+                 JOIN echoes e ON pi.echo_id = e.id
+                WHERE pi.id = ?
+                  AND pi.status IN ('failed', 'gave_up')
+                  AND e.user_id = ?""",
+            (posted_id, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="No failed post with that id")
         result = db.execute(
             """UPDATE posted_items
                   SET status = 'failed',
                       attempt_count = 0,
-                      next_retry_at = NULL,
+                      next_retry_at = ?,
                       error_message = NULL
                 WHERE id = ?
                   AND status IN ('failed', 'gave_up')
                   AND echo_id IN (SELECT id FROM echoes WHERE user_id = ?)""",
-            (posted_id, uid),
+            (now_utc, posted_id, uid),
         )
         if result.rowcount != 1:
             raise HTTPException(status_code=404, detail="No failed post with that id")
-    return {"success": True, "message": "Post queued for retry on next feed check"}
+        feed_id = row["feed_id"]
+    background_tasks.add_task(check_feed, feed_id)
+    return {
+        "success": True,
+        "message": "Post queued for immediate retry. The feed worker is retrying delivery now.",
+    }
 
 
 @app.post("/api/history/{posted_id}/give-up")

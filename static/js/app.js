@@ -297,12 +297,37 @@ async function retryPost(postedId, btn) {
             showStatus(btn, getActionErrorMessage(resp, data, 'Retry failed'), 'error');
             return;
         }
-        showStatus(btn, data.message || data.detail || (data.success ? 'Done' : getActionErrorMessage(resp, data, 'Retry failed')), data.success ? 'success' : 'error');
-        if (data.success) reloadPreservingScroll();
+        const msg = data.message || data.detail || (data.success ? 'Post queued for immediate retry. The feed worker is retrying delivery now.' : getActionErrorMessage(resp, data, 'Retry failed'));
+        if (data.success) {
+            try { sessionStorage.setItem('feedecho_history_retry_msg', msg); } catch (_) {}
+            const banner = document.getElementById('history-retry-banner');
+            if (banner) {
+                banner.textContent = msg;
+                banner.hidden = false;
+            }
+            reloadPreservingScroll();
+        } else {
+            showStatus(btn, msg, 'error');
+        }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     }
 }
+
+function initHistoryPage() {
+    const banner = document.getElementById('history-retry-banner');
+    if (!banner) return;
+    let msg = '';
+    try {
+        msg = sessionStorage.getItem('feedecho_history_retry_msg') || '';
+        if (msg) sessionStorage.removeItem('feedecho_history_retry_msg');
+    } catch (_) {}
+    if (msg) {
+        banner.textContent = msg;
+        banner.hidden = false;
+    }
+}
+initHistoryPage();
 
 async function testAltText(btn) {
     const originalText = btn.textContent;
@@ -2011,13 +2036,35 @@ function openQueueEdit(postId, btn) {
     _queueEditOpener = btn || null;
 
     form.action = `/api/queue/${postId}/edit`;
+    const isFailed = row.dataset.status === 'failed';
     const titleEl = document.getElementById('queue-edit-title');
     if (titleEl) {
-        titleEl.textContent = row.dataset.status === 'draft' ? 'Edit draft post' : 'Edit queued post';
+        titleEl.textContent = isFailed
+            ? 'Edit failed post'
+            : (row.dataset.status === 'draft' ? 'Edit draft post' : 'Edit queued post');
     }
     const subEl = document.getElementById('queue-edit-subtitle');
     if (subEl) {
         subEl.textContent = row.dataset.destination || '';
+    }
+    const errEl = document.getElementById('queue-edit-error');
+    if (errEl) {
+        const errMsg = (row.dataset.error || '').trim();
+        if (isFailed && errMsg) {
+            errEl.textContent = 'Last error: ' + errMsg;
+            errEl.hidden = false;
+        } else {
+            errEl.textContent = '';
+            errEl.hidden = true;
+        }
+    }
+    const saveBtn = document.getElementById('queue-edit-save');
+    const saveRetryBtn = document.getElementById('queue-edit-save-retry');
+    if (saveBtn) {
+        saveBtn.classList.toggle('btn-primary', !isFailed);
+    }
+    if (saveRetryBtn) {
+        saveRetryBtn.hidden = !isFailed;
     }
     const contentEl = document.getElementById('queue-edit-content');
     if (contentEl) {

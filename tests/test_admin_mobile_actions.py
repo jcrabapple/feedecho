@@ -78,6 +78,14 @@ class TestAdminMobileActions:
             "admin.html user rows + invite rows must keep the data-label the mobile CSS hooks into"
         )
 
+    def test_action_pair_and_attached_usage_row_styled_on_mobile(self):
+        block = _admin_block()
+        assert ".admin-action-pair" in block and "repeat(2," in block
+        assert "tr:has(+ tr.usage-row)" in block
+        assert "tr.usage-row" in block
+        assert 'class="admin-action-pair"' in ADMIN_HTML
+        assert 'class="inline-form filter-form admin-filter-form"' in ADMIN_HTML
+
     def test_cache_buster_bumped(self):
         base = (REPO_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-        assert 'style.css?v=70' in base
+        assert 'style.css?v=71' in base

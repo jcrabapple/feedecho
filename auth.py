@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Form, HTTPException, Request
+from fastapi import BackgroundTasks, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 import disposable_emails
@@ -748,11 +748,15 @@ def _send_reset_email(user_id: int, email: str) -> None:
         )
 
 
-def forgot_submit(request: Request, email: str = Form("")):
+def forgot_submit(
+    request: Request,
+    email: str = Form(""),
+    background_tasks: BackgroundTasks | None = None,
+):
     _require_multi()
     email = email.strip().lower()
     # Uniform response: never reveal whether an account exists. The email
-    # dispatch happens in a background thread (see _send_reset_email), so
+    # dispatch happens in a background task (see _send_reset_email), so
     # the response time is identical for known and unknown addresses.
     ip = _client_ip(request)
     if not _forgot_throttled(ip):
@@ -762,13 +766,18 @@ def forgot_submit(request: Request, email: str = Form("")):
             ).fetchone()
         if user is not None:
             _record_forgot(ip)
-            import asyncio
+            if background_tasks is not None:
+                background_tasks.add_task(
+                    _send_reset_email, user["id"], user["email"]
+                )
+            else:
+                import asyncio
 
-            task = asyncio.create_task(
-                asyncio.to_thread(_send_reset_email, user["id"], user["email"])
-            )
-            _background_tasks.add(task)
-            task.add_done_callback(_background_tasks.discard)
+                task = asyncio.create_task(
+                    asyncio.to_thread(_send_reset_email, user["id"], user["email"])
+                )
+                _background_tasks.add(task)
+                task.add_done_callback(_background_tasks.discard)
     return _render_auth(request, "forgot_password.html", sent=True)
 
 

@@ -4,6 +4,13 @@
 <h1>Pricing</h1>
 <p class="hint">A 14-day free trial, then one plan — $4 a month or $40 a year. Every plan posts to Mastodon, Bluesky, micro.blog, Matrix, Discord, Telegram, email, a GitHub repository, and any webhook, and includes the RSS reader.</p>
 
+<div class="pricing-billing-toggle-wrap">
+    <div class="billing-toggle" role="group" aria-label="Billing interval">
+        <button type="button" class="billing-toggle-btn is-active" data-billing-toggle="monthly" aria-pressed="true">Monthly</button>
+        <button type="button" class="billing-toggle-btn" data-billing-toggle="yearly" aria-pressed="false">Yearly <span class="billing-toggle-save">(Save $8)</span></button>
+    </div>
+</div>
+
 <section class="pricing-grid">
     <div class="pricing-card">
         <h2>Free trial</h2>
@@ -17,13 +24,24 @@
             <li>RSS reader included</li>
             <li>Every destination type</li>
         </ul>
-        <a href="/register" class="btn btn-landing-secondary">Start your trial</a>
+        {% if not authed %}
+        <a href="/register?interval=monthly" class="btn btn-landing-secondary" data-pricing-register-cta>Start your trial</a>
+        {% elif subscription_status == 'trialing' or plan == 'paid' %}
+        <a href="/" class="btn btn-landing-secondary">Go to dashboard</a>
+        {% elif plan == 'trial' and billing_enabled %}
+        <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
+            <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
+            <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Start your trial{% else %}Subscribe now{% endif %}</button>
+        </form>
+        {% else %}
+        <a href="/" class="btn btn-landing-secondary">Go to dashboard</a>
+        {% endif %}
     </div>
 
     <div class="pricing-card pricing-card-featured">
         <h2>FeedEcho</h2>
-        <p class="pricing-price">$4<span class="pricing-period">/month</span></p>
-        <p class="pricing-alt">or $40/year</p>
+        <p class="pricing-price" id="pricing-featured-price"><span id="pricing-featured-amount">$4</span><span class="pricing-period" id="pricing-featured-period">/month</span></p>
+        <p class="pricing-alt" id="pricing-featured-alt">or $40/year (save $8)</p>
         <p class="pricing-desc">The whole service, sized for real use. Your subscription renews automatically until you cancel — cancel anytime from Settings &rarr; Manage subscription; access continues to the end of the billing period.</p>
         <ul class="pricing-list">
             <li>Up to <strong>50 feeds</strong></li>
@@ -33,7 +51,35 @@
             <li>RSS reader included</li>
             <li>Every destination type</li>
         </ul>
-        <a href="/register" class="btn btn-landing-primary">Start your trial</a>
+        {% if not authed %}
+        <a href="/register?interval=monthly" class="btn btn-landing-primary" data-pricing-register-cta>Start your trial</a>
+        <noscript>
+            <p class="hint pricing-noscript-alt">Prefer annual billing? <a href="/register?interval=yearly">Start your trial at $40/year</a>.</p>
+        </noscript>
+        {% elif subscription_status == 'trialing' or plan == 'paid' %}
+            {% if billing_enabled %}
+            <form method="post" action="/api/billing/portal" class="pricing-cta-form">
+                <button type="submit" class="btn btn-landing-primary">Manage subscription</button>
+            </form>
+            {% else %}
+            <a href="/settings" class="btn btn-landing-primary">Open settings</a>
+            {% endif %}
+        {% elif plan == 'trial' and billing_enabled %}
+        <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
+            <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
+            <button type="submit" class="btn btn-landing-primary" id="pricing-checkout-btn"
+                    data-monthly-label="{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}"
+                    data-yearly-label="{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}">{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}</button>
+        </form>
+        <noscript>
+            <form method="post" action="/api/billing/checkout" class="pricing-cta-form pricing-noscript-form">
+                <input type="hidden" name="interval" value="yearly">
+                <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
+            </form>
+        </noscript>
+        {% else %}
+        <a href="/" class="btn btn-landing-primary">Go to dashboard</a>
+        {% endif %}
     </div>
 </section>
 
@@ -48,4 +94,44 @@
 </section>
 
 <p class="hint">Questions about plans or billing? Email <a href="mailto:support@feedecho.net">support@feedecho.net</a>.</p>
+
+<script>
+(function () {
+    const buttons = document.querySelectorAll('[data-billing-toggle]');
+    if (!buttons.length) return;
+    const amountEl = document.getElementById('pricing-featured-amount');
+    const periodEl = document.getElementById('pricing-featured-period');
+    const altEl = document.getElementById('pricing-featured-alt');
+    const registerLinks = document.querySelectorAll('[data-pricing-register-cta]');
+    const intervalInputs = document.querySelectorAll('[data-pricing-interval-input]');
+    const checkoutBtn = document.getElementById('pricing-checkout-btn');
+
+    function setIntervalChoice(interval) {
+        const isYearly = interval === 'yearly';
+        buttons.forEach(function (btn) {
+            const active = btn.getAttribute('data-billing-toggle') === interval;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        if (amountEl) amountEl.textContent = isYearly ? '$40' : '$4';
+        if (periodEl) periodEl.textContent = isYearly ? '/year' : '/month';
+        if (altEl) altEl.textContent = isYearly ? 'Save $8/year vs. $4/month' : 'or $40/year (save $8)';
+        registerLinks.forEach(function (link) {
+            link.setAttribute('href', '/register?interval=' + interval);
+        });
+        intervalInputs.forEach(function (input) {
+            input.value = interval;
+        });
+        if (checkoutBtn) {
+            checkoutBtn.textContent = checkoutBtn.getAttribute(isYearly ? 'data-yearly-label' : 'data-monthly-label');
+        }
+    }
+
+    buttons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            setIntervalChoice(btn.getAttribute('data-billing-toggle'));
+        });
+    });
+})();
+</script>
 {% endblock %}

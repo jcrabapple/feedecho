@@ -733,11 +733,13 @@ def register_submit(
     password: str = Form(...),
     confirm: str = Form(...),
     invite_code: str = Form(""),
+    interval: str = Form("monthly"),
     cf_turnstile_response: str = Form("", alias="cf-turnstile-response"),
 ):
     return auth.register_submit(
         request, email=email, password=password, confirm=confirm,
-        invite_code=invite_code, cf_turnstile_response=cf_turnstile_response,
+        invite_code=invite_code, interval=interval,
+        cf_turnstile_response=cf_turnstile_response,
     )
 
 

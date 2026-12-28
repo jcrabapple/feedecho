@@ -78,3 +78,57 @@ class TestPricingPage:
         assert paid["max_posts_per_hour"] == 500
         assert paid["queue_depth"] == 500
         assert paid["saved_searches"] == 20
+
+    def test_anonymous_pricing_has_toggle_and_noscript_yearly_fallback(self):
+        with TestClient(app) as c:
+            resp = c.get("/pricing")
+        assert resp.status_code == 200
+        assert 'data-billing-toggle="monthly"' in resp.text
+        assert 'data-billing-toggle="yearly"' in resp.text
+        assert 'href="/register?interval=monthly"' in resp.text
+        assert 'href="/register?interval=yearly"' in resp.text
+
+    def test_authed_trial_user_gets_checkout_form_not_register_link(self, monkeypatch):
+        import app as app_module
+        import security
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        monkeypatch.setattr(app_module, "_assert_billing_mounted", lambda a: None)
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO users (id, email, password_hash, plan, is_admin, suspended, trial_ends_at)"
+                " VALUES (501, 'trial@example.com', '', 'trial', 0, 0, '2030-01-01 00:00:00')"
+            )
+        token = security.sign_session(501, "trial@example.com", 0)
+        with TestClient(app) as c:
+            c.cookies.set("feedecho_session", token)
+            resp = c.get("/pricing")
+        assert resp.status_code == 200
+        assert 'action="/api/billing/checkout"' in resp.text
+        assert 'href="/register' not in resp.text
+
+    def test_authed_trialing_and_paid_users_get_portal_form(self, monkeypatch):
+        import app as app_module
+        import security
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        monkeypatch.setattr(app_module, "_assert_billing_mounted", lambda a: None)
+        with database.get_db() as db:
+            database._add_column_if_missing(db, "users", "subscription_status", "TEXT")
+            db.execute(
+                "INSERT INTO users (id, email, password_hash, plan, is_admin, suspended, trial_ends_at, subscription_status)"
+                " VALUES (502, 'trialing@example.com', '', 'trial', 0, 0, '2030-01-01 00:00:00', 'trialing')"
+            )
+            db.execute(
+                "INSERT INTO users (id, email, password_hash, plan, is_admin, suspended)"
+                " VALUES (503, 'paid@example.com', '', 'paid', 0, 0)"
+            )
+        for uid, email in ((502, "trialing@example.com"), (503, "paid@example.com")):
+            token = security.sign_session(uid, email, 0)
+            with TestClient(app) as c:
+                c.cookies.set("feedecho_session", token)
+                resp = c.get("/pricing")
+            assert resp.status_code == 200
+            assert 'action="/api/billing/portal"' in resp.text
+            assert "Manage subscription" in resp.text
+            assert 'href="/register' not in resp.text

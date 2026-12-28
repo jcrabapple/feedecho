@@ -298,7 +298,7 @@ class TestPr2cApiAndTemplates:
         monkeypatch.setattr(settings, "AUTH_TOKEN", None)
 
         # Ownership enforcement (404 for another user) + empty input rejection (400)
-        for dest in ("bluesky", "microblog", "matrix", "discord", "telegram", "github", "webhook"):
+        for dest in ("mastodon", "bluesky", "microblog", "matrix", "discord", "telegram", "github", "webhook"):
             r_other = c2.post(
                 f"/api/accounts/{dest}/1/credentials",
                 data={"credential": "attempt-steal"},
@@ -312,11 +312,34 @@ class TestPr2cApiAndTemplates:
             )
             assert r_empty.status_code == 400, f"{dest} must 400 on blank credential"
 
+        # Destination-specific single-secret validation edge cases
+        r_bad_tg = c1.post(
+            "/api/accounts/telegram/1/credentials",
+            data={"bot_token": "not-a-valid-telegram-token"},
+            follow_redirects=False,
+        )
+        assert r_bad_tg.status_code == 400
+        with database.get_db() as db:
+            tg_unchanged = db.execute("SELECT bot_token FROM telegram_accounts WHERE id = 1").fetchone()
+        assert security.decrypt_secret(tg_unchanged["bot_token"]) == "123456789:AAE_old_secret_bot_token_1234567890"
+
+        r_bad_gh = c1.post(
+            "/api/accounts/github/1/credentials",
+            data={"token": "{}"},
+            follow_redirects=False,
+        )
+        assert r_bad_gh.status_code == 400
+        assert "Enter a new GitHub personal access token." in r_bad_gh.text
+        with database.get_db() as db:
+            gh_unchanged = db.execute("SELECT token FROM github_accounts WHERE id = 1").fetchone()
+        assert security.decrypt_secret(gh_unchanged["token"]) == "ghp_old_token_1234567890"
+
         # Rotate every token/secret destination and verify DB encryption & never echoed in HTML
         new_dc_url = "https://discord.com/api/webhooks/987654321098765432/new_rotated_discord_token_abcdefghijklmnop"
         new_tg_tok = "987654321:AAF_rotated_telegram_bot_token_0987654321"
         hdr_prefix = "Autho" + "rization: Bea" + "rer "
         rotations = [
+            ("mastodon", {"access_token": "rotated-masto-tok"}),
             ("bluesky", {"app_password": "rotated-bsky-app-pw"}),
             ("microblog", {"token": "rotated-microblog-tok"}),
             ("matrix", {"access_token": "rotated-matrix-tok"}),
@@ -335,6 +358,7 @@ class TestPr2cApiAndTemplates:
             assert resp.headers["location"] == "/accounts?status=updated"
 
         with database.get_db() as db:
+            masto = db.execute("SELECT * FROM accounts WHERE id = 1").fetchone()
             bsky = db.execute("SELECT * FROM bluesky_accounts WHERE id = 1").fetchone()
             mb = db.execute("SELECT * FROM microblog_accounts WHERE id = 1").fetchone()
             mx = db.execute("SELECT * FROM matrix_accounts WHERE id = 1").fetchone()
@@ -343,9 +367,11 @@ class TestPr2cApiAndTemplates:
             gh = db.execute("SELECT * FROM github_accounts WHERE id = 1").fetchone()
             wh = db.execute("SELECT * FROM webhook_accounts WHERE id = 1").fetchone()
 
+        assert masto["access_token"].startswith("gAAAA")
+        assert security.decrypt_secret(masto["access_token"]) == "rotated-masto-tok"
         assert bsky["app_password"].startswith("gAAAA")
         assert security.decrypt_secret(bsky["app_password"]) == "rotated-bsky-app-pw"
-        assert bsky["access_jwt"] == "" and bsky["refresh_jwt"] == ""
+        assert bsky["access_jwt"] == "" and bsky["refresh_jwt"] == "" and bsky["session_expires_at"] == ""
         assert mb["token"].startswith("gAAAA") and security.decrypt_secret(mb["token"]) == "rotated-microblog-tok"
         assert mx["access_token"].startswith("gAAAA") and security.decrypt_secret(mx["access_token"]) == "rotated-matrix-tok"
         assert dc["webhook_url"].startswith("gAAAA") and security.decrypt_secret(dc["webhook_url"]) == new_dc_url
@@ -358,6 +384,7 @@ class TestPr2cApiAndTemplates:
         updated_page = c1.get("/accounts?status=updated").text
         assert "Account credentials updated." in updated_page
         for raw_secret in (
+            "rotated-masto-tok",
             "rotated-bsky-app-pw",
             "rotated-microblog-tok",
             "rotated-matrix-tok",

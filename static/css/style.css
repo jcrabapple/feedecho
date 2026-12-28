@@ -3451,14 +3451,14 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .reader-folder-header { display: flex; align-items: center; gap: 0.15rem; padding: 0.15rem 0.1rem; border-bottom: 1px solid var(--border-subtle); }
 .reader-folder-toggle {
     display: inline-flex; align-items: center; justify-content: center;
-    min-width: 26px; min-height: 32px; box-sizing: border-box;
+    min-width: 44px; min-height: 44px; box-sizing: border-box;
     background: none; border: 1px solid transparent; border-radius: var(--radius-sm);
     color: var(--text-muted); cursor: pointer; padding: 0; flex-shrink: 0;
 }
 .reader-folder-toggle:hover { color: var(--primary); background: var(--surface-light); }
 .reader-folder-link {
     display: inline-flex; align-items: center; flex: 1 1 auto;
-    min-width: 0; min-height: 36px; padding: 0.2rem 0.3rem;
+    min-width: 44px; min-height: 44px; padding: 0.25rem 0.4rem;
     border-radius: var(--radius-sm); box-sizing: border-box;
     color: var(--text); font-weight: 700; font-size: 0.8rem;
     text-transform: uppercase; letter-spacing: 0.04em; text-decoration: none;

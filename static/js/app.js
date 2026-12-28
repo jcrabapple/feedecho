@@ -782,57 +782,220 @@ function editEcho(echoId) {
     row.querySelector('input, select, textarea')?.focus();
 }
 
-function toggleDestFields() {
-    const destSelect = document.getElementById('destination-type');
-    if (!destSelect) return;
-    const destType = destSelect.value;
-    document.getElementById('mastodon-fields').style.display = destType === 'mastodon' ? '' : 'none';
-    document.getElementById('email-fields').style.display = destType === 'email' ? '' : 'none';
-    document.getElementById('bluesky-fields').style.display = destType === 'bluesky' ? '' : 'none';
-    document.getElementById('microblog-fields').style.display = destType === 'microblog' ? '' : 'none';
-    document.getElementById('matrix-fields').style.display = destType === 'matrix' ? '' : 'none';
-    document.getElementById('discord-fields').style.display = destType === 'discord' ? '' : 'none';
-    document.getElementById('telegram-fields').style.display = destType === 'telegram' ? '' : 'none';
-    document.getElementById('webhook-fields').style.display = destType === 'webhook' ? '' : 'none';
-    document.getElementById('github-fields').style.display = destType === 'github' ? '' : 'none';
-    const tumblrRow = document.getElementById('tumblr-fields');
-    if (tumblrRow) {
-        tumblrRow.style.display = destType === 'tumblr' ? '' : 'none';
-        tumblrRow.querySelectorAll('input, select').forEach((el) => {
-            el.disabled = tumblrRow.style.display === 'none';
-        });
-    }
-    const githubRow = document.getElementById('github-fields');
-    if (githubRow) {
-        githubRow.querySelectorAll('input, select').forEach((el) => {
-            el.disabled = githubRow.style.display === 'none';
-        });
-    }
-    const form = destSelect.closest('form') || document;
+function _validateEchoCreateForm(form, { requireSelection = false } = {}) {
+    const checkboxes = Array.from(form.querySelectorAll('input[name="destinations"]'));
+    const checked = checkboxes.filter((cb) => cb.checked);
     const deliveryMode = form.querySelector('select[name="delivery_mode"]');
-    const digestOption = deliveryMode?.querySelector('option[value="digest"]');
-    if (digestOption) digestOption.disabled = destType !== 'email';
-    if (deliveryMode && destType !== 'email' && deliveryMode.value === 'digest') {
-        deliveryMode.value = 'instant';
+    const mode = deliveryMode ? deliveryMode.value : 'instant';
+    const hasNonEmail = checked.some((cb) => cb.dataset.destType !== 'email');
+
+    if (checked.length > 5) {
+        return 'You can select up to 5 destinations at a time.';
     }
+    if (mode === 'digest' && checked.length > 0 && hasNonEmail) {
+        return 'Digest mode is only available for Email destinations.';
+    }
+    if (requireSelection && checked.length === 0) {
+        return 'Select at least one destination.';
+    }
+    if (requireSelection && mode === 'digest' && checked.length === 0) {
+        return 'Select at least one Email destination for Digest mode.';
+    }
+    return '';
+}
+
+function toggleDestFields() {
+    const destList = document.getElementById('echo-destinations-list');
+    if (!destList) return;
+    const form = destList.closest('form') || document;
+    const checkboxes = Array.from(destList.querySelectorAll('input[name="destinations"]'));
+    const checked = checkboxes.filter((cb) => cb.checked);
+    const count = checked.length;
+    const selectedTypes = new Set(checked.map((cb) => cb.dataset.destType));
+
+    // Update selected count and dynamic submit button label
+    const countEl = document.getElementById('echo-dest-count');
+    if (countEl) {
+        countEl.textContent = `(${count} selected)`;
+    }
+    const submitBtn = document.getElementById('echo-submit-btn');
+    if (submitBtn) {
+        submitBtn.textContent = count > 1 ? `Create ${count} Echoes` : 'Create Echo';
+    }
+
+    // Hide duplicate notice once user picks at least one destination
+    const dupNotice = document.getElementById('echo-duplicate-notice');
+    if (dupNotice && !dupNotice.hidden && count > 0) {
+        dupNotice.hidden = true;
+    }
+
+    // Enforce max 5 destinations interactively
+    const atLimit = count >= 5;
+    checkboxes.forEach((cb) => {
+        cb.disabled = atLimit && !cb.checked;
+        const label = cb.closest('.echo-dest-option');
+        if (label) {
+            label.classList.toggle('is-disabled', cb.disabled);
+        }
+    });
+
+    // Show/hide destination-specific option panels dynamically
+    const optionPanels = [
+        ['mastodon', 'mastodon-fields'],
+        ['email', 'email-fields'],
+        ['matrix', 'matrix-fields'],
+        ['github', 'github-fields'],
+        ['tumblr', 'tumblr-fields'],
+    ];
+    optionPanels.forEach(([type, id]) => {
+        const panel = document.getElementById(id);
+        if (!panel) return;
+        const visible = selectedTypes.has(type);
+        panel.style.display = visible ? '' : 'none';
+        panel.querySelectorAll('input, select').forEach((el) => {
+            el.disabled = !visible;
+        });
+    });
+
+    const deliveryMode = form.querySelector('select[name="delivery_mode"]');
     const dripFields = document.getElementById('drip-fields');
     if (dripFields) {
         dripFields.style.display = (deliveryMode && deliveryMode.value === 'instant') ? '' : 'none';
     }
+
+    // Hide/disable Attach image only when every selected destination is GitHub
+    const onlyGithub = count > 0 && selectedTypes.size === 1 && selectedTypes.has('github');
     const attachRow = document.getElementById('attach-image-fields');
     const attachCb = document.getElementById('echo-attach-image') || form.querySelector('input[name="attach_image"]');
-    if (attachRow) attachRow.style.display = destType === 'github' ? 'none' : '';
+    if (attachRow) attachRow.style.display = onlyGithub ? 'none' : '';
     if (attachCb) {
-        attachCb.disabled = destType === 'github';
-        if (destType === 'github') attachCb.checked = false;
+        attachCb.disabled = onlyGithub;
+        if (onlyGithub) attachCb.checked = false;
     }
-    form.querySelectorAll('input[name="render_html"]').forEach((cb) => {
-        const row = cb.closest('.dest-block, .form-row');
-        cb.disabled = !row || row.style.display === 'none';
-    });
+
+    // Inline validation for incompatible combinations (e.g. Digest + non-Email)
+    const errorEl = document.getElementById('echo-dest-validation-error');
+    const errMsg = _validateEchoCreateForm(form, { requireSelection: false });
+    if (errorEl) {
+        if (errMsg) {
+            errorEl.textContent = errMsg;
+            errorEl.hidden = false;
+        } else {
+            errorEl.textContent = '';
+            errorEl.hidden = true;
+        }
+    }
+    if (submitBtn) {
+        submitBtn.disabled = Boolean(errMsg);
+    }
 }
-if (document.getElementById('destination-type')) {
+
+function duplicateEcho(echoId) {
+    const row = document.getElementById(`echo-row-${echoId}`);
+    const drawer = document.getElementById('new-echo-drawer');
+    const form = document.getElementById('new-echo-form');
+    if (!row || !drawer || !form) return;
+
+    const feedSelect = form.querySelector('select[name="feed_id"]');
+    if (feedSelect && row.dataset.feedId) feedSelect.value = row.dataset.feedId;
+
+    const templateField = form.querySelector('textarea[name="template"]');
+    if (templateField) templateField.value = row.dataset.template || '';
+
+    const deliverySelect = form.querySelector('select[name="delivery_mode"]');
+    if (deliverySelect) deliverySelect.value = row.dataset.deliveryMode || 'instant';
+
+    const enabledCb = document.getElementById('echo-enabled');
+    if (enabledCb) enabledCb.checked = row.dataset.enabled === '1';
+
+    const attachCb = document.getElementById('echo-attach-image');
+    if (attachCb) attachCb.checked = row.dataset.attachImage === '1';
+
+    const kwInput = document.getElementById('echo-filter-keywords');
+    const filterKeywords = row.dataset.filterKeywords || '';
+    if (kwInput) kwInput.value = filterKeywords;
+
+    const filterModeSelect = document.getElementById('echo-filter-mode');
+    if (filterModeSelect) filterModeSelect.value = row.dataset.filterMode || 'exclude';
+
+    const cwInput = document.getElementById('echo-content-warning');
+    const contentWarning = row.dataset.contentWarning || '';
+    if (cwInput) cwInput.value = contentWarning;
+
+    const dripInput = document.getElementById('echo-drip-limit');
+    const dripLimit = row.dataset.dripLimit || '0';
+    if (dripInput) dripInput.value = dripLimit;
+
+    // Pre-fill destination-specific options so they carry over if user picks matching types
+    const visSelect = form.querySelector('select[name="visibility"]');
+    if (visSelect && row.dataset.visibility) visSelect.value = row.dataset.visibility;
+
+    const mdCb = document.getElementById('echo-use-markdown');
+    if (mdCb) mdCb.checked = row.dataset.useMarkdown === '1';
+
+    const emailHtmlCb = document.getElementById('echo-email-render-html');
+    if (emailHtmlCb) emailHtmlCb.checked = row.dataset.renderHtml === '1';
+
+    const matrixHtmlCb = document.getElementById('echo-matrix-render-html');
+    if (matrixHtmlCb) matrixHtmlCb.checked = row.dataset.renderHtml === '1';
+
+    const ghPathInput = document.getElementById('echo-github-path');
+    if (ghPathInput) ghPathInput.value = row.dataset.githubPath || '';
+
+    const ghCommitInput = document.getElementById('echo-github-commit');
+    if (ghCommitInput) ghCommitInput.value = row.dataset.githubCommit || '';
+
+    const tumblrStateSelect = document.getElementById('echo-tumblr-state');
+    if (tumblrStateSelect && row.dataset.tumblrState) tumblrStateSelect.value = row.dataset.tumblrState;
+
+    const tumblrTagsInput = document.getElementById('echo-tumblr-tags');
+    if (tumblrTagsInput) tumblrTagsInput.value = row.dataset.tumblrTags || '';
+
+    // Expand advanced options if any filter, content warning, or drip limit is configured
+    const advDetails = form.querySelector('details.echo-advanced-options');
+    if (advDetails) {
+        advDetails.open = Boolean(
+            filterKeywords.trim() || contentWarning.trim() || Number(dripLimit) > 0
+        );
+    }
+
+    // Leave all destinations unchecked so the user chooses new target account(s)
+    form.querySelectorAll('input[name="destinations"]').forEach((cb) => {
+        cb.checked = false;
+    });
+
     toggleDestFields();
+
+    const dupNotice = document.getElementById('echo-duplicate-notice');
+    if (dupNotice) {
+        dupNotice.textContent = 'Echo settings copied. Select one or more destinations below and click Create Echo.';
+        dupNotice.hidden = false;
+    }
+
+    drawer.open = true;
+    drawer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const firstDestCb = form.querySelector('input[name="destinations"]');
+    if (firstDestCb) {
+        setTimeout(() => firstDestCb.focus(), 60);
+    }
+}
+
+const newEchoForm = document.getElementById('new-echo-form');
+if (newEchoForm) {
+    toggleDestFields();
+    newEchoForm.addEventListener('submit', (e) => {
+        const errMsg = _validateEchoCreateForm(newEchoForm, { requireSelection: true });
+        if (errMsg) {
+            e.preventDefault();
+            const errorEl = document.getElementById('echo-dest-validation-error');
+            if (errorEl) {
+                errorEl.textContent = errMsg;
+                errorEl.hidden = false;
+            }
+            const firstCb = newEchoForm.querySelector('input[name="destinations"]:not(:disabled)');
+            if (firstCb) firstCb.focus();
+        }
+    });
 }
 
 function toggleEditDest(echoId) {
@@ -994,6 +1157,10 @@ async function previewTemplate(btn) {
     const templateField = form.querySelector('textarea[name="template"]');
     const feedSelect = form.querySelector('select[name="feed_id"]');
     const destSelect = form.querySelector('select[name="destination_type"]');
+    const checkedDest = form.querySelector('input[name="destinations"]:checked');
+    const resolvedDestType = (destSelect && destSelect.value)
+        || (checkedDest && (checkedDest.dataset.destType || (checkedDest.value || '').split(':')[0]))
+        || '';
     const filterKeywordsInput = form.querySelector('input[name="filter_keywords"]');
     const filterModeSelect = form.querySelector('select[name="filter_mode"]');
     if (!templateField) return;
@@ -1022,8 +1189,8 @@ async function previewTemplate(btn) {
     const body = new FormData();
     body.append('template', templateField.value);
     body.append('feed_id', feedSelect.value);
-    if (destSelect && destSelect.value) {
-        body.append('destination_type', destSelect.value);
+    if (resolvedDestType) {
+        body.append('destination_type', resolvedDestType);
     }
     if (filterKeywordsInput && filterKeywordsInput.value.trim()) {
         body.append('filter_keywords', filterKeywordsInput.value);
@@ -1044,7 +1211,7 @@ async function previewTemplate(btn) {
             return;
         }
 
-        const destKey = data.destination_type || (destSelect ? destSelect.value : '') || '';
+        const destKey = data.destination_type || resolvedDestType || '';
         const destLabel = PREVIEW_DEST_LABELS[destKey] || (destKey ? destKey.charAt(0).toUpperCase() + destKey.slice(1) : 'Destination');
         const limitLabel = data.limit != null
             ? `<span class="preview-limit-meta">${escapeHTML(destLabel)} limit: ${escapeHTML(String(data.limit))} ${escapeHTML(data.unit || 'chars')}</span>`

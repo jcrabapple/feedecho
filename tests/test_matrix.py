@@ -809,7 +809,7 @@ class TestMatrixRoutes:
             )
         r = multi_client.get("/echoes")
         assert r.status_code == 200
-        assert 'value="matrix"' in r.text
+        assert 'data-dest-type="matrix"' in r.text
         assert 'id="matrix-fields"' in r.text
 
     def test_add_echo_with_matrix_destination(self, multi_client):

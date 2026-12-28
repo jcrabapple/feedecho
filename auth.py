@@ -337,11 +337,30 @@ def _normalize_email(email: str) -> str:
     return f"{local}@{domain}"
 
 
+_ALLOWED_USER_COLUMNS = frozenset({
+    "id",
+    "email",
+    "password_hash",
+    "is_admin",
+    "suspended",
+    "session_epoch",
+    "plan",
+    "trial_ends_at",
+    "email_verified",
+    "email_verified_at",
+    "created_at",
+})
+
+
 def find_user_by_email(db, raw_email: str, columns: str = "id"):
     """Look up a user by canonicalized email address."""
+    col_names = [c.strip() for c in columns.split(",") if c.strip()]
+    if not col_names or any(c not in _ALLOWED_USER_COLUMNS for c in col_names):
+        raise ValueError(f"Unsupported user column selection: {columns!r}")
     canonical = _normalize_email(raw_email)
+    safe_cols = ", ".join(col_names)
     return db.execute(
-        f"SELECT {columns} FROM users WHERE email = ?",
+        f"SELECT {safe_cols} FROM users WHERE email = ?",
         (canonical,),
     ).fetchone()
 

@@ -15,7 +15,7 @@
     <div class="pricing-card">
         <h2>Free trial</h2>
         <p class="pricing-price">$0 <span class="pricing-period">for 14 days</span></p>
-        <p class="pricing-desc">Try the full service before you pay. A card is required up front to keep spam signups out, but nothing is charged until the trial ends. Cancel before it ends and you are never charged.</p>
+        <p class="pricing-desc">Try the full service before you pay. {% if billing_enabled %}A card is required up front to keep spam signups out, but nothing is charged until the trial ends. Cancel before it ends and you are never charged.{% else %}No card is required to start the trial.{% endif %}</p>
         <ul class="pricing-list">
             <li>Up to <strong>5 feeds</strong></li>
             <li>Up to <strong>5 connected accounts</strong></li>
@@ -68,13 +68,13 @@
         <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
             <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
             <button type="submit" class="btn btn-landing-primary" id="pricing-checkout-btn"
-                    data-monthly-label="{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}"
-                    data-yearly-label="{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}">{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}</button>
+                    data-monthly-label="{% if trial_pending %}Finish trial setup — $4/month{% else %}Subscribe — $4/month{% endif %}"
+                    data-yearly-label="{% if trial_pending %}Finish trial setup — $40/year{% else %}Subscribe — $40/year{% endif %}">{% if trial_pending %}Finish trial setup — $4/month{% else %}Subscribe — $4/month{% endif %}</button>
         </form>
         <noscript>
             <form method="post" action="/api/billing/checkout" class="pricing-cta-form pricing-noscript-form">
                 <input type="hidden" name="interval" value="yearly">
-                <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
+                <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Finish trial setup — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
             </form>
         </noscript>
         {% else %}

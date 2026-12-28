@@ -929,6 +929,14 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
     sandbox.insertTemplateVar(chipHashtags);
     results.noDoubleSpace = createTextarea.value;
 
+    // 2b. Bare focus (e.g. Tab at index 0) still appends rather than prepending
+    createTextarea.value = '{{ title }}';
+    delete createTextarea.dataset.caretTouched;
+    createTextarea.setSelectionRange(0, 0);
+    createTextarea.focus();
+    sandbox.insertTemplateVar(chipHashtags);
+    results.tabFocusAppend = createTextarea.value;
+
     // 3. Focused mid-string insertion adds spaces around token
     createTextarea.value = '{{ title }}{{ link }}';
     dispatchDoc('click', { target: createTextarea });
@@ -1030,6 +1038,7 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
 
         assert res["createUnfocusedAppend"] == "{{ title }} {{ link }} {{ hashtags }}"
         assert res["noDoubleSpace"] == "{{ title }} {{ hashtags }}"
+        assert res["tabFocusAppend"] == "{{ title }} {{ hashtags }}"
         assert res["midStringInsert"] == "{{ title }} {{ author }} {{ link }}"
         assert res["editUnfocusedAppend"] == "{{ title }} {{ author }}"
 

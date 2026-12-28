@@ -370,6 +370,43 @@ class TestInAppPasswordChange:
                 == "/settings?status=password-changed#account-password"
             )
 
+    def test_change_password_consumes_pending_reset_tokens_and_rejects_cross_origin(
+        self, multi_env
+    ):
+        with TestClient(app, base_url="https://testserver") as client:
+            _register(client, "reset.revoke@gmail.com", "initial-password-123")
+            with database.get_db() as db:
+                uid = auth.find_user_by_email(db, "reset.revoke@gmail.com", "id")["id"]
+            reset_tok = verification.issue_token(uid, "reset")
+            assert verification.peek_token(reset_tok, "reset") == uid
+
+            # Cross-origin Origin must be blocked by CSRFOriginMiddleware.
+            r_csrf = client.post(
+                "/settings/change-password",
+                headers={"Origin": "https://evil.example"},
+                data={
+                    "current_password": "initial-password-123",
+                    "new_password": "updated-password-456",
+                    "confirm_password": "updated-password-456",
+                },
+                follow_redirects=False,
+            )
+            assert r_csrf.status_code == 403
+            assert verification.peek_token(reset_tok, "reset") == uid
+
+            r_ok = client.post(
+                "/settings/change-password",
+                headers={"Origin": "https://testserver"},
+                data={
+                    "current_password": "initial-password-123",
+                    "new_password": "updated-password-456",
+                    "confirm_password": "updated-password-456",
+                },
+                follow_redirects=False,
+            )
+            assert r_ok.status_code == 303
+            assert verification.peek_token(reset_tok, "reset") is None
+
     def test_single_mode_returns_404(self, monkeypatch, tmp_path):
         monkeypatch.setattr(settings, "MULTI", False)
         monkeypatch.setattr(settings, "AUTH_TOKEN", None)

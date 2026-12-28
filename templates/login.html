@@ -16,7 +16,7 @@
         {% if request.query_params.get('deleted') %}
         <div class="alert alert-success" role="status">Your account has been deleted.</div>
         {% endif %}
-        {% if request.query_params.get('reset') %}
+        {% if multi and request.query_params.get('reset') == '1' %}
         <div class="alert alert-success" role="status">Your password has been reset. You can log in now.</div>
         {% endif %}
         {% if multi %}

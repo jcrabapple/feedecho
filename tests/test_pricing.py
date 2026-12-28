@@ -161,6 +161,7 @@ class TestPricingPage:
             resp = c.get("/pricing")
         assert resp.status_code == 200
         assert "Finish trial setup" in resp.text
+        assert "Start 14-day trial" not in resp.text
         assert 'href="/register' not in resp.text
         nav = resp.text.split('<div class="nav-links">', 1)[1].split("</div>", 1)[0]
         assert 'href="/settings"' in nav
@@ -181,6 +182,8 @@ class TestPricingPage:
             c.cookies.set("feedecho_session", token)
             resp = c.get("/pricing")
         assert resp.status_code == 200
+        assert "No card is required to start the trial." in resp.text
+        assert "card is required up front" not in resp.text.lower()
         assert "Go to dashboard" in resp.text
         assert 'href="/register' not in resp.text
 

@@ -141,7 +141,7 @@ _SCHEDULER_PROCESS_ECHO = process_echo
 from oauth import get_authorize_url, exchange_code, verify_state
 from email_sender import get_smtp_settings, test_smtp_connection
 from notify import alerted_feed_ids
-from utils import is_valid_email, truncate_chars
+from utils import is_valid_email, truncate_chars, utc_now_str
 from utils import categories_from_value
 
 import logging_setup
@@ -4205,6 +4205,7 @@ def _hard_delete_user(db, uid: int) -> None:
     db.execute("DELETE FROM users WHERE id = ?", (uid,))
     # Clean up the in-process saved-search count cache for this deleted user
     _saved_search_counts_cache.invalidate(uid)
+    _clear_password_change_failures(uid)
 
 
 _password_change_attempts: dict[int, list[float]] = {}
@@ -4213,32 +4214,25 @@ _MAX_PASSWORD_CHANGE_ATTEMPTS = 5
 _PASSWORD_CHANGE_WINDOW_SECONDS = 10 * 60
 
 
-def _password_change_throttled(uid: int) -> bool:
-    """True when `uid` has exhausted its current-password change attempts."""
-    now = time.time()
+def _reserve_password_change_attempt(uid: int) -> float | None:
+    """Atomically reserve a password-change attempt slot for `uid`.
+
+    Returns the monotonic timestamp reserved (for rollback on success), or
+    ``None`` when `uid` has already exhausted attempts in the active window.
+    """
+    now = time.monotonic()
     with _password_change_lock:
         bucket = [
             t
             for t in _password_change_attempts.get(uid, [])
             if now - t < _PASSWORD_CHANGE_WINDOW_SECONDS
         ]
-        if bucket:
+        if len(bucket) >= _MAX_PASSWORD_CHANGE_ATTEMPTS:
             _password_change_attempts[uid] = bucket
-        else:
-            _password_change_attempts.pop(uid, None)
-        return len(bucket) >= _MAX_PASSWORD_CHANGE_ATTEMPTS
-
-
-def _record_password_change_failure(uid: int) -> None:
-    now = time.time()
-    with _password_change_lock:
-        bucket = [
-            t
-            for t in _password_change_attempts.get(uid, [])
-            if now - t < _PASSWORD_CHANGE_WINDOW_SECONDS
-        ]
+            return None
         bucket.append(now)
         _password_change_attempts[uid] = bucket
+        return now
 
 
 def _clear_password_change_failures(uid: int) -> None:
@@ -4262,7 +4256,7 @@ def change_password_submit(
 
     _require_multi()
     uid = current_user_id(request)
-    if _password_change_throttled(uid):
+    if _reserve_password_change_attempt(uid) is None:
         return _render_settings(
             request,
             password_error="Too many attempts. Try again later.",
@@ -4273,7 +4267,6 @@ def change_password_submit(
             (uid,),
         ).fetchone()
     if not user or not security.verify_password(current_password, user["password_hash"]):
-        _record_password_change_failure(uid)
         return _render_settings(
             request,
             password_error="Current password is incorrect.",
@@ -4300,6 +4293,12 @@ def change_password_submit(
             "UPDATE users SET password_hash = ?,"
             " session_epoch = session_epoch + 1 WHERE id = ?",
             (new_hash, uid),
+        )
+        # Invalidate any live password-reset links issued before the change.
+        db.execute(
+            "UPDATE email_tokens SET consumed_at = ?"
+            " WHERE user_id = ? AND purpose = 'reset' AND consumed_at IS NULL",
+            (utc_now_str(), uid),
         )
         row = db.execute(
             "SELECT session_epoch FROM users WHERE id = ?",

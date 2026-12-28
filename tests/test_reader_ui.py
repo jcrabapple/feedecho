@@ -941,15 +941,16 @@ async function runAll() {
     m1.byId.set('mute-phrase-input', mutePhrase);
 
     const unmuteCalls = [];
-    let unmuteDeferred = null;
+    const unmuteDeferreds = [];
     m1.setFetch(async (url, opts) => {
         if (url === '/api/reader/7/mute') {
             return { ok: true, status: 200, json: async () => ({ affected_feed_ids: [1, 2] }) };
         }
         if (url === '/api/reader/unmute') {
             unmuteCalls.push(opts.body.toString());
-            unmuteDeferred = makeDeferred();
-            return unmuteDeferred.promise;
+            const d = makeDeferred();
+            unmuteDeferreds.push(d);
+            return d.promise;
         }
         throw new Error('unexpected url: ' + url);
     });
@@ -960,19 +961,25 @@ async function runAll() {
     const firstTimerCount = m1.timers.size;
     const firstTimerMs = Array.from(m1.timers.values())[0]?.ms;
 
-    // Second mute before first timer fires replaces prior toast and timer
+    // Second mute before first timer fires batches undo and refreshes timer
     mutePhrase.value = 'promo';
     await m1.sandbox.readerSubmitMute(muteForm);
     const muteToastsAfterSecond = m1.body.querySelectorAll('.reader-undo-toast').length;
     const timerCountAfterSecond = m1.timers.size;
 
-    // Click Undo on the active toast: cancels timer, waits for /api/reader/unmute, then reloads
+    // Click Undo on the active toast: cancels timer, waits for all /api/reader/unmute calls, then reloads
     const activeToast = m1.body.querySelector('.reader-undo-toast');
     const undoBtn = activeToast.querySelector('button');
     const undoPromise = undoBtn.onclick();
     const timersAfterUndoClick = m1.timers.size;
     const reloadsBeforeUnmuteResolves = m1.getReloadCalls();
-    unmuteDeferred.resolve({ ok: true, status: 200, json: async () => ({}) });
+    while (unmuteDeferreds.length < 2) {
+        if (unmuteDeferreds.length === 1) {
+            unmuteDeferreds[0].resolve({ ok: true, status: 200, json: async () => ({}) });
+        }
+        await Promise.resolve();
+    }
+    unmuteDeferreds[1].resolve({ ok: true, status: 200, json: async () => ({}) });
     await undoPromise;
     const reloadsAfterUnmuteResolves = m1.getReloadCalls();
 
@@ -1093,12 +1100,14 @@ async function runAll() {
     previewDefs[1].resolve({
         ok: true,
         status: 200,
+        headers: { get: () => 'application/json' },
         json: async () => ({ success: true, items: [{ title: 'Newer Item', rendered: 'NEW' }] }),
     });
     await prev2;
     previewDefs[0].resolve({
         ok: true,
         status: 200,
+        headers: { get: () => 'application/json' },
         json: async () => ({ success: true, items: [{ title: 'Stale Item', rendered: 'OLD' }] }),
     });
     await prev1;
@@ -1198,7 +1207,10 @@ runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
             "timersAfterUndoClick": 0,
             "reloadsBeforeUnmuteResolves": 0,
             "reloadsAfterUnmuteResolves": 1,
-            "unmuteCalls": ["phrase=promo&feed_ids=1%2C2"],
+            "unmuteCalls": [
+                "phrase=sponsored&feed_ids=1%2C2",
+                "phrase=promo&feed_ids=1%2C2",
+            ],
             "reloadsBeforeExpiry": 0,
             "reloadsAfterExpiry": 1,
         }

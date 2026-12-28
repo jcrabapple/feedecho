@@ -987,7 +987,8 @@ function markTemplateCaretTouched(e) {
     }
 }
 
-document.addEventListener('focus', markTemplateCaretTouched, true);
+// Track deliberate caret movement (click/keyup/select), not bare focus,
+// so Tab-focusing a textarea at index 0 still appends chips at the end.
 document.addEventListener('click', markTemplateCaretTouched);
 document.addEventListener('keyup', markTemplateCaretTouched);
 document.addEventListener('select', markTemplateCaretTouched);
@@ -2563,8 +2564,13 @@ function readerUndoToast(ids) {
 
 let _readerMuteToastEl = null;
 let _readerMuteReloadTimer = null;
+let _readerMutePending = [];
+let _readerMuteGen = 0;
 
 function readerMuteUndoToast(phrase, feedIds) {
+    _readerMuteGen += 1;
+    const myGen = _readerMuteGen;
+    _readerMutePending.push({ phrase, feedIds: feedIds || [] });
     if (_readerMuteReloadTimer !== null) {
         clearTimeout(_readerMuteReloadTimer);
         _readerMuteReloadTimer = null;
@@ -2576,7 +2582,9 @@ function readerMuteUndoToast(phrase, feedIds) {
     const toast = document.createElement('div');
     toast.className = 'reader-undo-toast';
     toast.setAttribute('role', 'status');
-    toast.appendChild(document.createTextNode(`Muted "${phrase}"`));
+    const count = _readerMutePending.length;
+    const label = count === 1 ? `Muted "${phrase}"` : `Muted ${count} phrases`;
+    toast.appendChild(document.createTextNode(label));
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Undo';
@@ -2585,20 +2593,39 @@ function readerMuteUndoToast(phrase, feedIds) {
         if (undone || btn.disabled) return;
         undone = true;
         btn.disabled = true;
+        const batch = _readerMutePending.slice();
+        _readerMutePending = [];
+        _readerMuteGen += 1;
+        const undoGen = _readerMuteGen;
         if (_readerMuteReloadTimer !== null) {
             clearTimeout(_readerMuteReloadTimer);
             _readerMuteReloadTimer = null;
         }
         if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
         toast.remove();
-        try {
-            await fetch('/api/reader/unmute', {
-                method: 'POST',
-                body: new URLSearchParams({ phrase, feed_ids: (feedIds || []).join(',') }),
-            });
-        } catch (e) {
-            // Reload below reflects current server state.
-        } finally {
+        let failed = 0;
+        for (const entry of batch) {
+            try {
+                const resp = await fetch('/api/reader/unmute', {
+                    method: 'POST',
+                    body: new URLSearchParams({
+                        phrase: entry.phrase,
+                        feed_ids: (entry.feedIds || []).join(','),
+                    }),
+                });
+                if (!resp || !resp.ok) failed += 1;
+            } catch (e) {
+                failed += 1;
+            }
+        }
+        if (failed > 0 && typeof showStatus === 'function') {
+            showStatus(
+                document.querySelector('.reader') || document.body,
+                `Failed to undo ${failed} mute${failed === 1 ? '' : 's'}.`,
+                'error'
+            );
+        }
+        if (_readerMuteGen === undoGen && failed === 0) {
             reloadPreservingScroll();
         }
     };
@@ -2607,7 +2634,9 @@ function readerMuteUndoToast(phrase, feedIds) {
     _readerMuteToastEl = toast;
     readerSyncDrawerViewport();
     _readerMuteReloadTimer = setTimeout(() => {
+        if (_readerMuteGen !== myGen) return;
         _readerMuteReloadTimer = null;
+        _readerMutePending = [];
         if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
         toast.remove();
         if (!undone) reloadPreservingScroll();

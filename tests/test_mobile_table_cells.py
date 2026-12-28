@@ -92,7 +92,7 @@ class TestMobileTableCellsCss:
         assert '.data-table td[data-label="Actions"]::before' in STYLE_CSS
 
     def test_cache_buster_bumped(self):
-        assert "style.css?v=73" in BASE_HTML
+        assert "style.css?v=74" in BASE_HTML
 
 
 class TestMobileTableCellsTemplates:

@@ -132,3 +132,58 @@ class TestPricingPage:
             assert 'action="/api/billing/portal"' in resp.text
             assert "Manage subscription" in resp.text
             assert 'href="/register' not in resp.text
+
+    def test_lists_all_ten_destinations_and_settings_export(self):
+        with TestClient(app) as c:
+            resp = c.get("/pricing")
+        assert resp.status_code == 200
+        for dest in ("Mastodon", "Bluesky", "micro.blog", "Tumblr", "Matrix", "Discord", "Telegram", "email", "GitHub", "webhook"):
+            assert dest in resp.text, dest
+        assert "Export your feeds and echoes from Settings" in resp.text
+        assert "Export your feeds and echoes from the dashboard" not in resp.text
+
+    def test_trial_pending_user_sees_trimmed_nav_and_finish_trial_setup_cta(self, monkeypatch):
+        import app as app_module
+        import plans
+        import security
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        monkeypatch.setattr(app_module, "_assert_billing_mounted", lambda a: None)
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO users (id, email, password_hash, plan, is_admin, suspended, trial_ends_at)"
+                " VALUES (504, 'pending@example.com', '', 'trial', 0, 0, ?)",
+                (plans.TRIAL_PENDING,),
+            )
+        token = security.sign_session(504, "pending@example.com", 0)
+        with TestClient(app) as c:
+            c.cookies.set("feedecho_session", token)
+            resp = c.get("/pricing")
+        assert resp.status_code == 200
+        assert "Finish trial setup" in resp.text
+        assert "Start 14-day trial" not in resp.text
+        assert 'href="/register' not in resp.text
+        nav = resp.text.split('<div class="nav-links">', 1)[1].split("</div>", 1)[0]
+        assert 'href="/settings"' in nav
+        assert 'href="/howto"' in nav
+        assert 'href="/feeds"' not in nav
+
+    def test_authed_user_with_billing_disabled_gets_dashboard_cta(self, monkeypatch):
+        import security
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO users (id, email, password_hash, plan, is_admin, suspended)"
+                " VALUES (505, 'nobill@example.com', '', 'trial', 0, 0)"
+            )
+        token = security.sign_session(505, "nobill@example.com", 0)
+        with TestClient(app) as c:
+            c.cookies.set("feedecho_session", token)
+            resp = c.get("/pricing")
+        assert resp.status_code == 200
+        assert "No card is required to start the trial." in resp.text
+        assert "card is required up front" not in resp.text.lower()
+        assert "Go to dashboard" in resp.text
+        assert 'href="/register' not in resp.text
+

@@ -63,16 +63,18 @@
         <tr>
             <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
             <td data-label="Feed">{{ post.feed_name }}</td>
-            <td data-label="Account"><span class="history-account-cell">{{ post.account_name }}{% if post.instance %}<br><small>{{ post.instance }}</small>{% endif %}</span></td>
+            <td data-label="Account"><span class="cell-stack">{{ post.account_name }}{% if post.instance %}<br><small>{{ post.instance }}</small>{% endif %}</span></td>
             <td data-label="Item">
-                {% if post.item_url | safe_url %}
-                <a href="{{ post.item_url | safe_url }}" target="_blank" rel="noopener">{{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}</a>
-                {% else %}
-                {{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}
-                {% endif %}
-                {% if post.post_url | safe_url %}
-                <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post ↗</a></small>
-                {% endif %}
+                <span class="cell-stack">
+                    {% if post.item_url | safe_url %}
+                    <a href="{{ post.item_url | safe_url }}" target="_blank" rel="noopener">{{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}</a>
+                    {% else %}
+                    {{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}
+                    {% endif %}
+                    {% if post.post_url | safe_url %}
+                    <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post ↗</a></small>
+                    {% endif %}
+                </span>
             </td>
             <td data-label="Status">
                 {% if post.status == 'success' %}
@@ -80,7 +82,7 @@
                 {% elif post.status == 'filtered' %}
                 <span class="badge badge-warning">Filtered</span>
                 {% elif post.status == 'queued' %}
-                <span class="badge badge-info">Queued</span><br><small>held for drip rate limit</small>
+                <span class="cell-stack"><span class="badge badge-info">Queued</span><br><small>held for drip rate limit</small></span>
                 {% elif post.status == 'draft' %}
                 <span class="badge badge-info">Draft</span>
                 {% elif post.status == 'pending' %}
@@ -88,11 +90,10 @@
                 {% elif post.status == 'gave_up' %}
                 <span class="badge badge-danger">Gave up</span>
                 {% else %}
-                <span class="badge badge-danger">Failed</span>
-                {% if post.attempt_count %}<br><small>attempt {{ post.attempt_count }}{% if post.next_retry_at %} · retry <time class="local-time" datetime="{{ post.next_retry_at | iso_utc }}">{{ post.next_retry_at | utc_text }} UTC</time>{% endif %}</small>{% elif post.next_retry_at %}<br><small>Retrying now…</small>{% endif %}
+                <span class="cell-stack"><span class="badge badge-danger">Failed</span>{% if post.attempt_count %}<br><small>attempt {{ post.attempt_count }}{% if post.next_retry_at %} · retry <time class="local-time" datetime="{{ post.next_retry_at | iso_utc }}">{{ post.next_retry_at | utc_text }} UTC</time>{% endif %}</small>{% elif post.next_retry_at %}<br><small>Retrying now…</small>{% endif %}</span>
                 {% endif %}
             </td>
-            <td data-label="Error"{% if not post.error_message %} class="cell-empty"{% endif %}><small>{{ post.error_message or '' }}</small></td>
+            <td data-label="Error" class="cell-prose{% if not post.error_message %} cell-empty{% endif %}"><small>{{ post.error_message or '' }}</small></td>
             <td data-label="Actions" class="action-cell{% if post.status not in ('failed', 'gave_up') %} cell-empty{% endif %}">
                 {% if post.status in ('failed', 'gave_up') %}
                 <button class="btn-sm" onclick="withBusy(this, (btn) => retryPost({{ post.id }}, btn))">Retry</button>

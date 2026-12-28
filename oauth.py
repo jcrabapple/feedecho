@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -66,7 +67,10 @@ def _state_signature(nonce: str, instance: str) -> str:
 
 
 def _sign_state(
-    instance: str, session_binding: str | None = None, user_id: int | None = None
+    instance: str,
+    session_binding: str | None = None,
+    user_id: int | None = None,
+    extra: dict | None = None,
 ) -> str:
     """Create and persist a one-time OAuth state token.
 
@@ -75,6 +79,8 @@ def _sign_state(
     `user_id` records which tenant initiated the flow (multi mode); it is
     recovered when the state is consumed so the resulting account row is
     attributed to the right user.
+    `extra` optionally stores provider-specific flow state (such as PKCE
+    verifiers and DPoP private keys for AT Protocol OAuth), encrypted at rest.
 
     The optional defaults are retained only for compatibility with direct
     callers; production callers must provide a browser-session binding.
@@ -86,14 +92,22 @@ def _sign_state(
     nonce = secrets.token_urlsafe(32)
     signature = _state_signature(nonce, instance)
     expires_at = _sqlite_timestamp(_now() + timedelta(seconds=STATE_TTL_SECONDS))
+    encrypted_extra = encrypt_secret(json.dumps(extra)) if extra else ""
 
     with get_db() as db:
         db.execute(
             """
-            INSERT INTO oauth_states (nonce, instance, session_binding, user_id, expires_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO oauth_states (nonce, instance, session_binding, user_id, extra, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (nonce, instance, _hash_session_binding(session_binding), user_id, expires_at),
+            (
+                nonce,
+                instance,
+                _hash_session_binding(session_binding),
+                user_id,
+                encrypted_extra,
+                expires_at,
+            ),
         )
 
     return f"{nonce}|{instance}|{signature}"
@@ -319,3 +333,26 @@ def verify_state(state: str, session_binding: str) -> tuple[str, int | None]:
             "SELECT user_id FROM oauth_states WHERE nonce = ?", (nonce,)
         ).fetchone()
     return instance, (row["user_id"] if row else None)
+
+
+def verify_state_with_extra(
+    state: str, session_binding: str
+) -> tuple[str, int | None, dict]:
+    """Verify and consume a one-time OAuth state token and return its encrypted extra dict."""
+    instance = _verify_state(state, session_binding)
+    with get_db() as db:
+        nonce = state.rsplit("|", 2)[0]
+        row = db.execute(
+            "SELECT user_id, extra FROM oauth_states WHERE nonce = ?", (nonce,)
+        ).fetchone()
+    user_id = row["user_id"] if row else None
+    raw_extra = (row["extra"] or "") if row else ""
+    extra: dict = {}
+    if raw_extra:
+        try:
+            parsed = json.loads(decrypt_secret(raw_extra))
+            if isinstance(parsed, dict):
+                extra = parsed
+        except (ValueError, TypeError) as exc:
+            raise ValueError("OAuth state metadata could not be decoded") from exc
+    return instance, user_id, extra

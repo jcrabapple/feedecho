@@ -60,6 +60,7 @@ import invites
 import import_export
 from plans import PlanError
 from mastodon import test_connection, post_status, verify_credentials
+import bluesky
 from bluesky import (
     BlueskyAuthError,
     BlueskyError,
@@ -138,7 +139,12 @@ from scheduler import (
     dispatch_queued_post,
 )
 _SCHEDULER_PROCESS_ECHO = process_echo
-from oauth import get_authorize_url, exchange_code, verify_state
+from oauth import (
+    get_authorize_url,
+    exchange_code,
+    verify_state,
+    verify_state_with_extra,
+)
 from email_sender import get_smtp_settings, test_smtp_connection
 from notify import alerted_feed_ids
 from utils import is_valid_email, truncate_chars
@@ -251,6 +257,8 @@ DESTINATION_LIMITS = {
 
 OAUTH_SESSION_COOKIE = "feedecho_oauth_session"
 OAUTH_SESSION_MAX_AGE = 10 * 60
+GITHUB_OAUTH_COOKIE = "feedecho_github_oauth"
+GITHUB_OAUTH_SESSION_MAX_AGE = 15 * 60
 
 # ── Optional shared-secret auth ──────────────────────────────────────────────
 # If FEEDECHO_AUTH_TOKEN is set, all requests must include it as either:
@@ -265,7 +273,16 @@ from settings import AUTH_TOKEN  # noqa: F401  (re-exported for tests/legacy)
 # Only /oauth/callback must be reachable without a cookie (Mastodon redirects
 # the user's browser here). /oauth/connect requires auth so unauthenticated
 # users cannot trigger outbound requests to arbitrary instance URLs.
-_AUTH_EXEMPT_PATHS = {"/healthz", "/favicon.svg", "/static", "/oauth/callback", "/oauth/tumblr/callback"}
+_AUTH_EXEMPT_PATHS = {
+    "/healthz",
+    "/favicon.svg",
+    "/static",
+    "/oauth/callback",
+    "/oauth/tumblr/callback",
+    "/oauth/bluesky/client-metadata.json",
+    "/oauth/bluesky/callback",
+    "/oauth/github/callback",
+}
 _AUTH_EXEMPT_PREFIXES = ("/static", "/poke/")
 
 # S10f: index the route table once, splitting literal paths (dict lookup of
@@ -392,6 +409,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         "/favicon.svg",
         "/oauth/callback",
         "/oauth/tumblr/callback",
+        "/oauth/bluesky/client-metadata.json",
+        "/oauth/bluesky/callback",
+        "/oauth/github/callback",
         "/register",
         "/login",
         "/logout",
@@ -1466,7 +1486,7 @@ def _get_all_accounts(user_id: int = 1):
             (user_id,),
         ).fetchall()
         bluesky = db.execute(
-            "SELECT id, name, handle, did, pds, created_at FROM bluesky_accounts"
+            "SELECT id, name, handle, did, pds, auth_type, created_at FROM bluesky_accounts"
             " WHERE user_id = ? ORDER BY handle",
             (user_id,),
         ).fetchall()
@@ -1516,7 +1536,7 @@ def _get_all_accounts(user_id: int = 1):
         # GitHub rows: the token is the credential — never selected for
         # display, so the accounts table can only ever show repo + branch.
         github_rows = db.execute(
-            "SELECT id, name, repo, branch, created_at FROM github_accounts"
+            "SELECT id, name, repo, branch, auth_type, created_at FROM github_accounts"
             " WHERE user_id = ? ORDER BY name",
             (user_id,),
         ).fetchall()
@@ -1548,6 +1568,77 @@ def _tumblr_callback_url(request: Request) -> str:
     if configured:
         return configured
     return f"{str(request.base_url).rstrip('/')}/oauth/tumblr/callback"
+
+
+def _github_callback_url(request: Request) -> str:
+    """Resolve the GitHub OAuth redirect URI for this deployment."""
+    configured = getattr(settings, "GITHUB_CALLBACK_URL", "").strip()
+    if configured:
+        return configured
+    return f"{str(request.base_url).rstrip('/')}/oauth/github/callback"
+
+
+def _create_github_oauth_session(uid: int, access_token: str, github_login: str) -> str:
+    """Persist a short-lived, encrypted GitHub OAuth session for repo/branch selection."""
+    session_id = _secrets.token_urlsafe(32)
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(seconds=GITHUB_OAUTH_SESSION_MAX_AGE)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO github_oauth_sessions
+                (session_id, user_id, access_token, github_login, expires_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (session_id, uid, security.encrypt_secret(access_token), github_login, expires_at),
+        )
+    return session_id
+
+
+def _load_github_oauth_session(request: Request, uid: int) -> dict | None:
+    """Load an active pending GitHub OAuth session bound to uid, or None."""
+    session_id = (request.cookies.get(GITHUB_OAUTH_COOKIE) or "").strip()
+    if not session_id:
+        return None
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as db:
+        row = db.execute(
+            """
+            SELECT session_id, access_token, github_login, expires_at
+              FROM github_oauth_sessions
+             WHERE session_id = ? AND user_id = ?
+            """,
+            (session_id, uid),
+        ).fetchone()
+    if not row:
+        return None
+    expires_at = _as_utc_naive(row["expires_at"])
+    now_dt = _as_utc_naive(now)
+    if expires_at is None or (now_dt is not None and expires_at <= now_dt):
+        _delete_github_oauth_session(session_id, uid)
+        return None
+    try:
+        token = security.decrypt_secret(row["access_token"])
+    except ValueError:
+        return None
+    if not token:
+        return None
+    return {
+        "session_id": row["session_id"],
+        "access_token": token,
+        "github_login": row["github_login"] or "",
+    }
+
+
+def _delete_github_oauth_session(session_id: str, uid: int) -> None:
+    if not session_id:
+        return
+    with get_db() as db:
+        db.execute(
+            "DELETE FROM github_oauth_sessions WHERE session_id = ? AND user_id = ?",
+            (session_id, uid),
+        )
 
 
 def _shout_destinations(user_id: int):
@@ -1632,6 +1723,7 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
         tumblr_accounts,
     ) = _get_all_accounts(uid)
     smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
+    gh_session = _load_github_oauth_session(request, uid)
     return render(
         "accounts.html",
         request,
@@ -1646,6 +1738,12 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
         webhook_accounts=webhook_accounts,
         github_accounts=github_accounts,
         tumblr_accounts=tumblr_accounts,
+        bluesky_oauth_configured=settings.bluesky_oauth_configured(),
+        bluesky_callback_url=settings.bluesky_callback_url(),
+        github_oauth_configured=settings.github_oauth_configured(),
+        github_callback_url=_github_callback_url(request),
+        github_oauth_pending=gh_session is not None,
+        github_oauth_login=gh_session["github_login"] if gh_session else "",
         tumblr_oauth_configured=settings.tumblr_oauth_configured(),
         tumblr_callback_url=_tumblr_callback_url(request),
         smtp_configured=bool(smtp_settings.get("smtp_host")),
@@ -3008,6 +3106,7 @@ def accounts_page(request: Request):
     ) = _get_all_accounts(uid)
     smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
     smtp_configured = bool(smtp_settings.get("smtp_host"))
+    gh_session = _load_github_oauth_session(request, uid)
     with get_db() as db:
         feed_count = db.execute(
             "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
@@ -3024,6 +3123,12 @@ def accounts_page(request: Request):
                   webhook_accounts=webhook_accounts,
                   github_accounts=github_accounts,
                   tumblr_accounts=tumblr_accounts,
+                  bluesky_oauth_configured=settings.bluesky_oauth_configured(),
+                  bluesky_callback_url=settings.bluesky_callback_url(),
+                  github_oauth_configured=settings.github_oauth_configured(),
+                  github_callback_url=_github_callback_url(request),
+                  github_oauth_pending=gh_session is not None,
+                  github_oauth_login=gh_session["github_login"] if gh_session else "",
                   tumblr_oauth_configured=settings.tumblr_oauth_configured(),
                   tumblr_callback_url=_tumblr_callback_url(request),
                   smtp_configured=smtp_configured,
@@ -4433,9 +4538,11 @@ def add_bluesky_account(
             """
             INSERT INTO bluesky_accounts (
                 name, handle, app_password, did, pds,
-                access_jwt, refresh_jwt, session_expires_at, user_id
+                access_jwt, refresh_jwt, session_expires_at,
+                auth_type, dpop_private_key, oauth_issuer, oauth_token_endpoint, dpop_nonce,
+                user_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'app_password', '', '', '', '', ?)
             ON CONFLICT(user_id, handle) DO UPDATE SET
                 name = excluded.name,
                 app_password = excluded.app_password,
@@ -4443,7 +4550,12 @@ def add_bluesky_account(
                 pds = excluded.pds,
                 access_jwt = excluded.access_jwt,
                 refresh_jwt = excluded.refresh_jwt,
-                session_expires_at = excluded.session_expires_at
+                session_expires_at = excluded.session_expires_at,
+                auth_type = 'app_password',
+                dpop_private_key = '',
+                oauth_issuer = '',
+                oauth_token_endpoint = '',
+                dpop_nonce = ''
             """,
             (
                 display_name,
@@ -4470,6 +4582,67 @@ def test_bluesky_account(request: Request, account_id: int):
         ).fetchone()
     if not account:
         raise HTTPException(status_code=404, detail="Bluesky account not found")
+    auth_type = (
+        (account["auth_type"] if "auth_type" in account.keys() else "") or "app_password"
+    )
+    if auth_type == "oauth":
+        try:
+            access_jwt = security.decrypt_secret(account["access_jwt"] or "").strip()
+            refresh_jwt = security.decrypt_secret(account["refresh_jwt"] or "").strip()
+            dpop_key = security.decrypt_secret(account["dpop_private_key"] or "").strip()
+        except ValueError:
+            return {
+                "success": False,
+                "message": "Bluesky OAuth credentials could not be decrypted.",
+            }
+        pds = (account["pds"] or "").strip()
+        did = (account["did"] or "").strip()
+        dpop_nonce = (account["dpop_nonce"] or "").strip()
+        token_endpoint = (account["oauth_token_endpoint"] or "").strip()
+        now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+        exp_dt = _as_utc_naive(account["session_expires_at"])
+        if not access_jwt or exp_dt is None or exp_dt <= now_dt:
+            try:
+                refreshed = bluesky.refresh_oauth_token(
+                    refresh_jwt,
+                    dpop_key_pem=dpop_key,
+                    token_endpoint=token_endpoint,
+                    client_metadata_url=settings.bluesky_client_metadata_url(),
+                    dpop_nonce=dpop_nonce,
+                )
+            except (BlueskyAuthError, BlueskyError) as exc:
+                return {"success": False, "message": str(exc)}
+            access_jwt = refreshed["access_token"]
+            dpop_nonce = refreshed["dpop_nonce"]
+            did = refreshed["did"] or did
+            with get_db() as db:
+                db.execute(
+                    """
+                    UPDATE bluesky_accounts
+                       SET did = ?, access_jwt = ?, refresh_jwt = ?,
+                           session_expires_at = ?, dpop_nonce = ?
+                     WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        did,
+                        security.encrypt_secret(access_jwt),
+                        security.encrypt_secret(refreshed["refresh_token"]),
+                        refreshed["expires_at"],
+                        dpop_nonce,
+                        account_id,
+                        uid,
+                    ),
+                )
+        success, message, new_nonce = bluesky.test_oauth_connection(
+            pds, did, account["handle"], access_jwt, dpop_key, dpop_nonce=dpop_nonce
+        )
+        if new_nonce and new_nonce != dpop_nonce:
+            with get_db() as db:
+                db.execute(
+                    "UPDATE bluesky_accounts SET dpop_nonce = ? WHERE id = ? AND user_id = ?",
+                    (new_nonce, account_id, uid),
+                )
+        return {"success": success, "message": message}
     success, message = test_bluesky_connection(
         account["handle"], security.decrypt_secret(account["app_password"])
     )
@@ -8230,6 +8403,30 @@ def _oauth_error_response(request: Request, message: str, *, clear_cookie: bool 
     return response
 
 
+def _oauth_callback_error(request: Request, message: str) -> HTMLResponse:
+    """Render an actionable OAuth error on /accounts when authenticated, else error page.
+
+    Always clears the OAuth session cookie so a failed or denied callback never
+    leaves stale state bound in the browser.
+    """
+    can_render_accounts = False
+    if not settings.MULTI:
+        can_render_accounts = bool(getattr(request.state, "authed", False))
+    else:
+        uid = AuthMiddleware._session_user(request)
+        if uid is not None:
+            request.state.user_id = uid
+            request.state.authed = True
+            can_render_accounts = True
+
+    if can_render_accounts:
+        response = _render_accounts_error(request, message, status_code=400)
+    else:
+        response = _render_oauth_error(request, message)
+    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+    return response
+
+
 def _oauth_success_redirect(url: str) -> RedirectResponse:
     """Redirect after a successful OAuth callback and clear the session cookie."""
     response = RedirectResponse(url=url, status_code=303)
@@ -8476,6 +8673,400 @@ def tumblr_oauth_callback(
             )
 
     return _oauth_success_redirect("/accounts?status=tumblr_connected")
+
+
+@app.get("/oauth/bluesky/client-metadata.json")
+def bluesky_oauth_client_metadata():
+    """Serve the AT Protocol OAuth client metadata document derived from BASE_URL."""
+    if not settings.bluesky_oauth_configured():
+        raise HTTPException(
+            status_code=404,
+            detail="Bluesky OAuth is not configured (requires a public HTTPS FEEDECHO_BASE_URL).",
+        )
+    return JSONResponse(bluesky.build_client_metadata(settings.BASE_URL))
+
+
+@app.get("/oauth/bluesky/connect")
+def bluesky_oauth_connect(request: Request, handle: str = ""):
+    """Start a session-bound Bluesky AT Protocol OAuth flow (PKCE + PAR + DPoP)."""
+    if not settings.bluesky_oauth_configured():
+        return _render_accounts_error(
+            request,
+            "Bluesky OAuth requires a public HTTPS FEEDECHO_BASE_URL. "
+            "Use an App Password below for local or private deployments.",
+        )
+
+    try:
+        normalized = bluesky_normalize_handle(handle)
+    except ValueError as exc:
+        return _render_accounts_error(request, str(exc))
+
+    return _start_oauth_connect(
+        request,
+        lambda oauth_session: bluesky.start_oauth_flow(
+            normalized,
+            oauth_session,
+            settings.bluesky_client_metadata_url(),
+            settings.bluesky_callback_url(),
+            user_id=current_user_id(request),
+        ),
+        error_message="Failed to start Bluesky authorization. Verify your handle and try again.",
+        log_message="Bluesky OAuth connect failed for %s",
+        log_args=(normalized,),
+    )
+
+
+@app.get("/oauth/bluesky/callback")
+def bluesky_oauth_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    iss: str = "",
+    error: str = "",
+):
+    """Handle a one-time, session-bound Bluesky AT Protocol OAuth callback."""
+    if error:
+        return _oauth_callback_error(
+            request, "Authorization was denied by Bluesky. Start the connection again to retry."
+        )
+    if not code or not state:
+        return _oauth_callback_error(
+            request, "Missing OAuth code or state parameter. Start the Bluesky connection again."
+        )
+
+    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
+    if not oauth_session:
+        return _oauth_callback_error(
+            request, "OAuth session is missing or expired. Start the Bluesky connection again."
+        )
+
+    try:
+        target, state_user_id, extra = verify_state_with_extra(state, oauth_session)
+    except ValueError:
+        return _oauth_callback_error(
+            request, "Invalid, expired, already-used, or session-mismatched OAuth state."
+        )
+
+    if target != bluesky.OAUTH_STATE_PROVIDER:
+        return _oauth_callback_error(
+            request, "OAuth state does not belong to a Bluesky connection."
+        )
+    if settings.MULTI and state_user_id is None:
+        return _oauth_callback_error(
+            request, "OAuth session is not bound to a user. Start the connection again."
+        )
+
+    code_verifier = str(extra.get("code_verifier") or "")
+    dpop_key_pem = str(extra.get("dpop_key_pem") or "")
+    token_endpoint = str(extra.get("token_endpoint") or "")
+    issuer = str(extra.get("issuer") or "")
+    handle = str(extra.get("handle") or "")
+    expected_did = str(extra.get("did") or "")
+    pds = str(extra.get("pds") or "")
+
+    if not code_verifier or not dpop_key_pem or not token_endpoint:
+        return _oauth_callback_error(
+            request, "Bluesky OAuth session state was incomplete. Start the connection again."
+        )
+
+    try:
+        tokens = bluesky.exchange_oauth_code(
+            code,
+            code_verifier=code_verifier,
+            dpop_key_pem=dpop_key_pem,
+            token_endpoint=token_endpoint,
+            client_metadata_url=settings.bluesky_client_metadata_url(),
+            redirect_uri=settings.bluesky_callback_url(),
+            expected_issuer=issuer,
+            callback_iss=iss,
+        )
+    except Exception as exc:
+        logger.exception("Bluesky OAuth token exchange failed")
+        return _oauth_callback_error(
+            request,
+            f"Bluesky authorization failed: {exc}"
+            if isinstance(exc, (BlueskyAuthError, BlueskyError))
+            else "Bluesky authorization failed. Please try connecting again.",
+        )
+
+    sub_did = tokens["did"]
+    if sub_did != expected_did or not handle or not pds:
+        try:
+            resolved_handle, resolved_pds = bluesky.resolve_did_identity(sub_did)
+            if resolved_handle:
+                handle = resolved_handle
+            pds = resolved_pds
+        except BlueskyError:
+            if not handle or not pds:
+                return _oauth_callback_error(
+                    request,
+                    "Bluesky authorization succeeded, but account identity could not be resolved.",
+                )
+
+    uid = state_user_id or 1
+    display_name = handle
+    with get_db() as db:
+        existing = db.execute(
+            "SELECT id, name FROM bluesky_accounts WHERE user_id = ? AND handle = ?",
+            (uid, handle),
+        ).fetchone()
+        if existing is None:
+            try:
+                _check_destination_cap(db, uid)
+            except PlanError as exc:
+                return _oauth_callback_error(request, str(exc))
+        elif existing["name"]:
+            display_name = existing["name"]
+
+        db.execute(
+            """
+            INSERT INTO bluesky_accounts (
+                name, handle, app_password, did, pds,
+                access_jwt, refresh_jwt, session_expires_at,
+                auth_type, dpop_private_key, oauth_issuer,
+                oauth_token_endpoint, dpop_nonce, user_id
+            )
+            VALUES (?, ?, '', ?, ?, ?, ?, ?, 'oauth', ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, handle) DO UPDATE SET
+                name = excluded.name,
+                app_password = '',
+                did = excluded.did,
+                pds = excluded.pds,
+                access_jwt = excluded.access_jwt,
+                refresh_jwt = excluded.refresh_jwt,
+                session_expires_at = excluded.session_expires_at,
+                auth_type = 'oauth',
+                dpop_private_key = excluded.dpop_private_key,
+                oauth_issuer = excluded.oauth_issuer,
+                oauth_token_endpoint = excluded.oauth_token_endpoint,
+                dpop_nonce = excluded.dpop_nonce
+            """,
+            (
+                display_name,
+                handle,
+                sub_did,
+                pds,
+                security.encrypt_secret(tokens["access_token"]),
+                security.encrypt_secret(tokens["refresh_token"])
+                if tokens.get("refresh_token")
+                else "",
+                tokens["expires_at"],
+                security.encrypt_secret(dpop_key_pem),
+                issuer,
+                token_endpoint,
+                tokens.get("dpop_nonce") or "",
+                uid,
+            ),
+        )
+
+    return _oauth_success_redirect("/accounts?status=bluesky_connected")
+
+
+@app.get("/oauth/github/connect")
+def github_oauth_connect(request: Request):
+    """Start a session-bound GitHub OAuth authorization flow."""
+    if not settings.github_oauth_configured():
+        return _render_accounts_error(
+            request,
+            "GitHub OAuth is not configured on this server. "
+            "Set FEEDECHO_GITHUB_CLIENT_ID and FEEDECHO_GITHUB_CLIENT_SECRET.",
+        )
+
+    return _start_oauth_connect(
+        request,
+        lambda oauth_session: github.get_authorize_url(
+            oauth_session, _github_callback_url(request), user_id=current_user_id(request)
+        ),
+        error_message="Failed to start GitHub authorization. Check the server configuration and try again.",
+        log_message="GitHub OAuth connect failed",
+    )
+
+
+@app.get("/oauth/github/callback")
+def github_oauth_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+):
+    """Handle a one-time, session-bound GitHub OAuth callback and open repo picker."""
+    if error:
+        return _oauth_callback_error(
+            request, "Authorization was denied by GitHub. Start the connection again to retry."
+        )
+    if not code or not state:
+        return _oauth_callback_error(
+            request, "Missing OAuth code or state parameter. Start the GitHub connection again."
+        )
+
+    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
+    if not oauth_session:
+        return _oauth_callback_error(
+            request, "OAuth session is missing or expired. Start the GitHub connection again."
+        )
+
+    try:
+        target, state_user_id = verify_state(state, oauth_session)
+    except ValueError:
+        return _oauth_callback_error(
+            request, "Invalid, expired, already-used, or session-mismatched OAuth state."
+        )
+
+    if target != github.OAUTH_STATE_PROVIDER:
+        return _oauth_callback_error(
+            request, "OAuth state does not belong to a GitHub connection."
+        )
+    if settings.MULTI and state_user_id is None:
+        return _oauth_callback_error(
+            request, "OAuth session is not bound to a user. Start the connection again."
+        )
+
+    try:
+        tokens = github.exchange_code(code, _github_callback_url(request))
+        user_info = github.fetch_user(tokens["access_token"])
+    except Exception as exc:
+        logger.exception("GitHub OAuth token exchange failed")
+        return _oauth_callback_error(
+            request,
+            f"GitHub authorization failed: {exc}"
+            if isinstance(exc, github.GitHubError)
+            else "GitHub authorization failed. Please try connecting again.",
+        )
+
+    uid = state_user_id or 1
+    gh_session_id = _create_github_oauth_session(
+        uid, tokens["access_token"], user_info.get("login", "")
+    )
+    response = _oauth_success_redirect("/accounts?github_picker=1")
+    response.set_cookie(
+        key=GITHUB_OAUTH_COOKIE,
+        value=gh_session_id,
+        max_age=GITHUB_OAUTH_SESSION_MAX_AGE,
+        httponly=True,
+        secure=request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE,
+        samesite="lax",
+        path="/",
+    )
+    return response
+
+
+@app.get("/api/github/oauth/repos")
+def list_github_oauth_repos(request: Request):
+    """Return writable GitHub repositories for the active OAuth picker session."""
+    uid = current_user_id(request)
+    gh_session = _load_github_oauth_session(request, uid)
+    if not gh_session:
+        return JSONResponse(
+            {"detail": "GitHub authorization session expired. Click Connect with GitHub again."},
+            status_code=401,
+        )
+    try:
+        repos = github.list_writable_repos(gh_session["access_token"])
+    except github.GitHubError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+    return {"repos": repos, "login": gh_session["github_login"]}
+
+
+@app.get("/api/github/oauth/branches")
+def list_github_oauth_branches(request: Request, repo: str = ""):
+    """Return branches for a repository using the active GitHub OAuth picker session."""
+    uid = current_user_id(request)
+    gh_session = _load_github_oauth_session(request, uid)
+    if not gh_session:
+        return JSONResponse(
+            {"detail": "GitHub authorization session expired. Click Connect with GitHub again."},
+            status_code=401,
+        )
+    try:
+        branches = github.list_repo_branches(gh_session["access_token"], repo)
+    except ValueError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+    except github.GitHubError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+    return {"branches": branches}
+
+
+@app.post("/api/github-accounts/oauth")
+def save_github_oauth_account(
+    request: Request,
+    repo: str = Form(...),
+    branch: str = Form("main"),
+    name: str = Form(""),
+    committer_name: str = Form(""),
+    committer_email: str = Form(""),
+):
+    """Save a GitHub repository selected from the OAuth repository/branch picker."""
+    uid = current_user_id(request)
+    gh_session = _load_github_oauth_session(request, uid)
+    if not gh_session:
+        return _render_accounts_error(
+            request,
+            "GitHub authorization session expired. Click Connect with GitHub to authorize again.",
+        )
+
+    try:
+        normalized_repo = github.parse_repo(repo)
+    except ValueError as exc:
+        return _render_accounts_error(request, str(exc))
+
+    branch = (branch or "").strip() or "main"
+    token_value = gh_session["access_token"]
+    try:
+        github.connect(token_value, normalized_repo, branch)
+    except (ValueError, github.GitHubError) as exc:
+        return _render_accounts_error(request, str(exc))
+
+    encrypted_token = security.encrypt_secret(token_value)
+    display_name = name.strip()[:100] or normalized_repo
+
+    with get_db() as db:
+        existing = db.execute(
+            "SELECT id FROM github_accounts WHERE user_id = ? AND repo = ? AND branch = ?",
+            (uid, normalized_repo, branch),
+        ).fetchone()
+        if not existing:
+            try:
+                _check_destination_cap(db, uid)
+            except PlanError as exc:
+                return _render_accounts_error(request, str(exc))
+        db.execute(
+            """
+            INSERT INTO github_accounts
+                (name, repo, branch, token, committer_name, committer_email, auth_type, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, 'oauth', ?)
+            ON CONFLICT(user_id, repo, branch) DO UPDATE SET
+                name = excluded.name,
+                token = excluded.token,
+                committer_name = excluded.committer_name,
+                committer_email = excluded.committer_email,
+                auth_type = 'oauth'
+            """,
+            (
+                display_name,
+                normalized_repo,
+                branch,
+                encrypted_token,
+                committer_name.strip()[:100],
+                committer_email.strip()[:200],
+                uid,
+            ),
+        )
+
+    _delete_github_oauth_session(gh_session["session_id"], uid)
+    response = RedirectResponse(url="/accounts?status=github_connected", status_code=303)
+    response.delete_cookie(GITHUB_OAUTH_COOKIE, path="/")
+    return response
+
+
+@app.post("/api/github/oauth/cancel")
+def cancel_github_oauth_picker(request: Request):
+    """Cancel an active GitHub OAuth repository picker session."""
+    uid = current_user_id(request)
+    session_id = (request.cookies.get(GITHUB_OAUTH_COOKIE) or "").strip()
+    _delete_github_oauth_session(session_id, uid)
+    response = RedirectResponse(url="/accounts", status_code=303)
+    response.delete_cookie(GITHUB_OAUTH_COOKIE, path="/")
+    return response
 
 
 # ── Misc ─────────────────────────────────────────────────────────────────────

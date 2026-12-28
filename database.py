@@ -933,6 +933,11 @@ _APPLICATION_TABLE_DDL: tuple[str, ...] = (
         access_jwt TEXT DEFAULT '',
         refresh_jwt TEXT DEFAULT '',
         session_expires_at TIMESTAMP,
+        auth_type TEXT NOT NULL DEFAULT 'app_password',
+        dpop_private_key TEXT DEFAULT '',
+        oauth_issuer TEXT DEFAULT '',
+        oauth_token_endpoint TEXT DEFAULT '',
+        dpop_nonce TEXT DEFAULT '',
         user_id {fk_int} NOT NULL DEFAULT 1,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(user_id, handle)
@@ -1020,6 +1025,7 @@ _APPLICATION_TABLE_DDL: tuple[str, ...] = (
         token TEXT NOT NULL,
         committer_name TEXT DEFAULT '',
         committer_email TEXT DEFAULT '',
+        auth_type TEXT NOT NULL DEFAULT 'pat',
         user_id {fk_int} NOT NULL DEFAULT 1,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
@@ -1135,7 +1141,18 @@ _APPLICATION_TABLE_DDL: tuple[str, ...] = (
         session_binding TEXT NOT NULL,
         expires_at TIMESTAMP NOT NULL,
         user_id {fk_int},
+        extra TEXT DEFAULT '',
         consumed_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS github_oauth_sessions (
+        session_id TEXT PRIMARY KEY,
+        user_id {fk_int} NOT NULL DEFAULT 1,
+        access_token TEXT NOT NULL,
+        github_login TEXT NOT NULL DEFAULT '',
+        expires_at TIMESTAMP NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
@@ -1227,6 +1244,15 @@ _APPLICATION_COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("oauth_apps", "website", "TEXT"),
     ("oauth_apps", "redirect_uris", "TEXT"),
     ("oauth_states", "user_id", "{fk_int}"),
+    ("oauth_states", "extra", "TEXT DEFAULT ''"),
+    # Native Bluesky AT Protocol OAuth & GitHub OAuth columns (backwards
+    # compatible with existing app_password / pat rows).
+    ("bluesky_accounts", "auth_type", "TEXT NOT NULL DEFAULT 'app_password'"),
+    ("bluesky_accounts", "dpop_private_key", "TEXT DEFAULT ''"),
+    ("bluesky_accounts", "oauth_issuer", "TEXT DEFAULT ''"),
+    ("bluesky_accounts", "oauth_token_endpoint", "TEXT DEFAULT ''"),
+    ("bluesky_accounts", "dpop_nonce", "TEXT DEFAULT ''"),
+    ("github_accounts", "auth_type", "TEXT NOT NULL DEFAULT 'pat'"),
     # v1.65.0: per-webhook custom JSON body template ('' = default payload).
     ("webhook_accounts", "body_template", "TEXT NOT NULL DEFAULT ''"),
 )
@@ -1312,6 +1338,10 @@ _APPLICATION_INDEX_DDL: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry
     ON oauth_states(expires_at)
     """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_github_oauth_sessions_expiry
+    ON github_oauth_sessions(expires_at)
+    """,
     # DB-level dedup backing for import_export.py's check-then-insert logic:
     # partial (WHERE deleted_at IS NULL) so soft-deleted feeds can be re-added.
     """
@@ -1376,6 +1406,11 @@ _OAUTH_STATES_CLEANUP_SQL = """
     DELETE FROM oauth_states
     WHERE consumed_at IS NOT NULL
        OR expires_at <= {one_day_ago}
+"""
+
+_GITHUB_OAUTH_SESSIONS_CLEANUP_SQL = """
+    DELETE FROM github_oauth_sessions
+    WHERE expires_at <= {one_day_ago}
 """
 
 _SQLITE_USER_OWNED_TABLES: tuple[str, ...] = (
@@ -1467,6 +1502,7 @@ def _create_application_indexes(db) -> None:
 def _cleanup_expired_oauth_states(db, dialect_name: str) -> None:
     """Best-effort cleanup of expired/consumed OAuth state rows."""
     db.execute(_render_oauth_states_cleanup_sql(dialect_name))
+    db.execute(_render_sql(_GITHUB_OAUTH_SESSIONS_CLEANUP_SQL, dialect_name))
 
 
 def _drop_legacy_echoes_table(db) -> None:

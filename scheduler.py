@@ -59,6 +59,7 @@ from bluesky import (
     create_session,
     EXTERNAL_THUMB_MAX_BYTES,
     first_link_uri,
+    refresh_oauth_token,
     refresh_session,
     resolve_pds,
     session_expiry,
@@ -2197,17 +2198,80 @@ def _bsky_session(account) -> dict:
 
     Resolves the account's PDS when unknown, reuses a cached access JWT while
     unexpired, refreshes via the refresh JWT when possible, and falls back to
-    a fresh app-password login otherwise. All network I/O happens with no DB
-    connection held; only the short cache write opens one.
+    a fresh app-password login otherwise (app-password accounts only). OAuth
+    accounts refresh exclusively via AT Protocol OAuth DPoP token refresh and
+    never call createSession. All network I/O happens with no DB connection
+    held; only the short cache write opens one.
     """
     handle = account["handle"]
-    app_password = decrypt_secret(account["app_password"])
+    keys = account.keys()
+    auth_type = (account["auth_type"] if "auth_type" in keys else "") or "app_password"
     pds = (account["pds"] or "").strip()
     did = (account["did"] or "").strip()
     access_jwt = decrypt_secret(account["access_jwt"] or "").strip()
     refresh_jwt = decrypt_secret(account["refresh_jwt"] or "").strip()
     now = _now()
 
+    if auth_type == "oauth":
+        dpop_key = decrypt_secret(
+            (account["dpop_private_key"] if "dpop_private_key" in keys else "") or ""
+        ).strip()
+        token_endpoint = (
+            (account["oauth_token_endpoint"] if "oauth_token_endpoint" in keys else "") or ""
+        ).strip()
+        dpop_nonce = (
+            (account["dpop_nonce"] if "dpop_nonce" in keys else "") or ""
+        ).strip()
+        if not pds:
+            resolved_did, pds = resolve_pds(handle)
+            did = did or resolved_did
+        if access_jwt:
+            expires_at = timestamp_str(account["session_expires_at"])
+            if expires_at and expires_at > now:
+                return {
+                    "pds": pds,
+                    "did": did,
+                    "access_jwt": access_jwt,
+                    "auth_type": "oauth",
+                    "dpop_key": dpop_key,
+                    "dpop_nonce": dpop_nonce,
+                }
+        refreshed = refresh_oauth_token(
+            refresh_jwt,
+            dpop_key_pem=dpop_key,
+            token_endpoint=token_endpoint,
+            client_metadata_url=settings.bluesky_client_metadata_url(),
+            dpop_nonce=dpop_nonce,
+        )
+        new_did = refreshed["did"] or did
+        with get_db() as db:
+            db.execute(
+                """
+                UPDATE bluesky_accounts
+                   SET did = ?, pds = ?, access_jwt = ?, refresh_jwt = ?,
+                       session_expires_at = ?, dpop_nonce = ?
+                 WHERE id = ?
+                """,
+                (
+                    new_did,
+                    pds,
+                    encrypt_secret(refreshed["access_token"]),
+                    encrypt_secret(refreshed["refresh_token"]),
+                    refreshed["expires_at"],
+                    refreshed["dpop_nonce"],
+                    account["id"],
+                ),
+            )
+        return {
+            "pds": pds,
+            "did": new_did,
+            "access_jwt": refreshed["access_token"],
+            "auth_type": "oauth",
+            "dpop_key": dpop_key,
+            "dpop_nonce": refreshed["dpop_nonce"],
+        }
+
+    app_password = decrypt_secret(account["app_password"])
     resolved_did = None
     if not pds:
         resolved_did, pds = resolve_pds(handle)
@@ -2268,22 +2332,63 @@ def _bsky_session(account) -> dict:
 
 
 def _bsky_reauth(account, session: dict) -> dict:
-    """Re-login with the stored app password after a rejected session.
+    """Re-authenticate after a rejected Bluesky session.
 
-    Shared by the image-upload loop and the create_post retry so both heal
-    the same way. Returns the fresh session dict with the new tokens
-    persisted; raises BlueskyAccountGoneError when the account row is gone
-    and BlueskyAuthError when the credentials themselves are dead (callers
-    map both to a permanent failure — a plain BlueskyError from create_session,
-    e.g. a PDS outage, stays a transient failure).
+    OAuth accounts refresh using their DPoP-bound refresh token and never call
+    createSession. Legacy app-password accounts re-login with the stored app
+    password. Raises BlueskyAccountGoneError when the account row is gone and
+    BlueskyAuthError when the credentials themselves are dead.
     """
     with get_db() as db:
         fresh = db.execute(
-            "SELECT handle, app_password FROM bluesky_accounts WHERE id = ?",
+            """
+            SELECT handle, did, app_password, refresh_jwt, auth_type,
+                   dpop_private_key, oauth_token_endpoint, dpop_nonce
+              FROM bluesky_accounts
+             WHERE id = ?
+            """,
             (account["id"],),
         ).fetchone()
     if not fresh:
         raise BlueskyAccountGoneError("Bluesky account was deleted during dispatch")
+
+    auth_type = (fresh["auth_type"] if "auth_type" in fresh.keys() else "") or "app_password"
+    if auth_type == "oauth":
+        dpop_key = decrypt_secret(fresh["dpop_private_key"] or "").strip()
+        refreshed = refresh_oauth_token(
+            decrypt_secret(fresh["refresh_jwt"] or "").strip(),
+            dpop_key_pem=dpop_key,
+            token_endpoint=(fresh["oauth_token_endpoint"] or "").strip(),
+            client_metadata_url=settings.bluesky_client_metadata_url(),
+            dpop_nonce=(fresh["dpop_nonce"] or "").strip(),
+        )
+        new_did = refreshed["did"] or fresh["did"] or session.get("did", "")
+        with get_db() as db:
+            db.execute(
+                """
+                UPDATE bluesky_accounts
+                   SET did = ?, access_jwt = ?, refresh_jwt = ?,
+                       session_expires_at = ?, dpop_nonce = ?
+                 WHERE id = ?
+                """,
+                (
+                    new_did,
+                    encrypt_secret(refreshed["access_token"]),
+                    encrypt_secret(refreshed["refresh_token"]),
+                    refreshed["expires_at"],
+                    refreshed["dpop_nonce"],
+                    account["id"],
+                ),
+            )
+        return {
+            "pds": session["pds"],
+            "did": new_did,
+            "access_jwt": refreshed["access_token"],
+            "auth_type": "oauth",
+            "dpop_key": dpop_key,
+            "dpop_nonce": refreshed["dpop_nonce"],
+        }
+
     refreshed = create_session(
         session["pds"], fresh["handle"], decrypt_secret(fresh["app_password"])
     )
@@ -2526,12 +2631,18 @@ def _upload_bluesky_image(
     image one.
     """
     img_bytes, img_type, alt_description = prepared
+    dpop_kwargs = (
+        {"dpop_key": session["dpop_key"], "dpop_nonce": session.get("dpop_nonce", "")}
+        if session.get("dpop_key")
+        else {}
+    )
     try:
         blob = upload_blob(
             pds=session["pds"],
             access_jwt=session["access_jwt"],
             image_bytes=img_bytes,
             content_type=img_type,
+            **dpop_kwargs,
         )
     except BlueskyAuthError:
         # A dead session is post-level, not image-level: propagate so the
@@ -2584,11 +2695,17 @@ def _upload_bluesky_thumb(
         img_bytes, img_type = downscaled
     if img_type not in BLUESKY_IMAGE_TYPES or len(img_bytes) > EXTERNAL_THUMB_MAX_BYTES:
         return None
+    dpop_kwargs = (
+        {"dpop_key": session["dpop_key"], "dpop_nonce": session.get("dpop_nonce", "")}
+        if session.get("dpop_key")
+        else {}
+    )
     return upload_blob(
         pds=session["pds"],
         access_jwt=session["access_jwt"],
         image_bytes=img_bytes,
         content_type=img_type,
+        **dpop_kwargs,
     )
 
 
@@ -2827,6 +2944,11 @@ def _send_bluesky(
             # retry too. Best-effort: _build_bluesky_link_card returns None
             # instead of failing the post (BlueskyAuthError excepted).
             post_embed = _build_bluesky_link_card(echo, item, link_uri, link_meta, s)
+        dpop_kwargs = (
+            {"dpop_key": s["dpop_key"], "dpop_nonce": s.get("dpop_nonce", "")}
+            if s.get("dpop_key")
+            else {}
+        )
         return create_post(
             pds=s["pds"],
             access_jwt=s["access_jwt"],
@@ -2834,6 +2956,7 @@ def _send_bluesky(
             text=text,
             facets=facets or None,
             embed=post_embed,
+            **dpop_kwargs,
         )
 
     ok, session, result = _bsky_call_with_reauth(

@@ -312,6 +312,65 @@ def tumblr_oauth_configured() -> bool:
     return bool(TUMBLR_CLIENT_ID and TUMBLR_CLIENT_SECRET)
 
 
+# ── Bluesky AT Protocol OAuth ────────────────────────────────────────────────
+#
+# AT Protocol OAuth identifies the client by a publicly reachable HTTPS client
+# metadata URL (<BASE_URL>/oauth/bluesky/client-metadata.json). No pre-registered
+# client secret is needed — PKCE + PAR + DPoP protect the flow — so Bluesky
+# OAuth is automatically available whenever FEEDECHO_BASE_URL is a public HTTPS
+# origin. Self-hosted private/HTTP deployments fall back to App Passwords.
+def bluesky_oauth_configured() -> bool:
+    """Return True when BASE_URL is a public HTTPS origin usable for AT Protocol OAuth."""
+    from urllib.parse import urlsplit
+
+    raw = (BASE_URL or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return False
+    return True
+
+
+def bluesky_client_metadata_url() -> str:
+    """Return the public AT Protocol OAuth client metadata URL, or '' if unavailable."""
+    if not bluesky_oauth_configured():
+        return ""
+    return f"{BASE_URL.rstrip('/')}/oauth/bluesky/client-metadata.json"
+
+
+def bluesky_callback_url() -> str:
+    """Return the Bluesky AT Protocol OAuth redirect URI, or '' if unavailable."""
+    if not bluesky_oauth_configured():
+        return ""
+    return f"{BASE_URL.rstrip('/')}/oauth/bluesky/callback"
+
+
+# ── GitHub OAuth ─────────────────────────────────────────────────────────────
+#
+# GitHub OAuth Apps require an operator-configured client ID and client secret
+# (created at https://github.com/settings/developers) with callback URL
+# <BASE_URL>/oauth/github/callback. When both values are set, the Accounts
+# page offers one-click "Connect with GitHub" plus a live repository and branch
+# picker; manual fine-grained PAT setup stays available as a fallback.
+GITHUB_CLIENT_ID = env("GITHUB_CLIENT_ID", "").strip()
+GITHUB_CLIENT_SECRET = env("GITHUB_CLIENT_SECRET", "").strip()
+GITHUB_CALLBACK_URL = env("GITHUB_CALLBACK_URL", "").strip() or (
+    f"{BASE_URL.rstrip('/')}/oauth/github/callback" if BASE_URL else ""
+)
+
+
+def github_oauth_configured() -> bool:
+    """Return True when GitHub OAuth client credentials are configured."""
+    return bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)
+
+
 # ── Billing (hosted-only seam) ────────────────────────────────────────────────
 #
 # When True, multi-mode templates render billing UI (a "Subscribe" CTA on the

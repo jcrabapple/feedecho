@@ -293,6 +293,140 @@ class TestAdminDeleteUser:
             resp = c.post("/admin/users/1/delete", data={"confirm_text": "DELETE"})
         assert resp.status_code == 404
 
+    def test_admin_confirm_delete_blocks_mismatch_without_confirm_dialog(self):
+        import json
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not available for JS admin delete test")
+
+        app_js_path = Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const appJsPath = process.argv[1];
+
+function makeEl(tag, opts = {}) {
+    const attrs = Object.assign({}, opts.attrs || {});
+    return {
+        tagName: tag.toUpperCase(),
+        className: opts.className || '',
+        value: opts.value || '',
+        textContent: opts.textContent || '',
+        dataset: Object.assign({}, opts.dataset || {}),
+        parentElement: null,
+        children: [],
+        focused: false,
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        appendChild(child) {
+            child.parentElement = this;
+            this.children.push(child);
+            return child;
+        },
+        focus() { this.focused = true; },
+        querySelector(sel) {
+            for (const c of this.children) {
+                if (sel === '[name="confirm_text"]' && c.getAttribute('name') === 'confirm_text') return c;
+                if (sel === 'button[type="submit"], button' && c.tagName === 'BUTTON') return c;
+                if (sel === '.action-status' && String(c.className || '').split(/\s+/).includes('action-status')) return c;
+            }
+            return null;
+        },
+    };
+}
+
+let confirmCalls = [];
+let confirmResult = true;
+const doc = {
+    body: makeEl('body'),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl(tag),
+    addEventListener: () => {},
+};
+const sandbox = {
+    window: { scrollY: 0, location: { search: '' }, addEventListener: () => {} },
+    document: doc,
+    location: { reload: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    navigator: { languages: ['en-US'] },
+    confirm: (msg) => { confirmCalls.push(msg); return confirmResult; },
+    console,
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), sandbox, { filename: 'app.js' });
+
+const form = makeEl('form', { dataset: { email: 'spam@uberip.com' } });
+const input = makeEl('input', { attrs: { name: 'confirm_text' }, value: '' });
+const submitBtn = makeEl('button', { attrs: { type: 'submit' }, textContent: 'Delete' });
+form.appendChild(input);
+form.appendChild(submitBtn);
+
+// 1. Empty token -> returns false, no confirm(), shows inline error, focuses input
+const emptyReturn = sandbox.adminConfirmDelete(form);
+const emptyBox = form.querySelector('.action-status');
+const emptyState = {
+    ret: emptyReturn,
+    confirmCalls: confirmCalls.length,
+    focused: input.focused,
+    statusClass: emptyBox ? emptyBox.className : null,
+    statusText: emptyBox ? emptyBox.textContent : null,
+};
+
+// 2. Wrong token -> returns false, no confirm(), focuses input
+input.value = 'nope';
+input.focused = false;
+const wrongReturn = sandbox.adminConfirmDelete(form);
+const wrongState = {
+    ret: wrongReturn,
+    confirmCalls: confirmCalls.length,
+    focused: input.focused,
+};
+
+// 3. Valid token (case-insensitive, trimmed) -> calls confirm() and returns its result
+input.value = '  delete  ';
+confirmResult = true;
+const validOk = sandbox.adminConfirmDelete(form);
+confirmResult = false;
+const validCancel = sandbox.adminConfirmDelete(form);
+
+process.stdout.write(JSON.stringify({
+    emptyState,
+    wrongState,
+    validOk,
+    validCancel,
+    confirmCalls,
+}));
+"""
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        assert out["emptyState"]["ret"] is False
+        assert out["emptyState"]["confirmCalls"] == 0
+        assert out["emptyState"]["focused"] is True
+        assert out["emptyState"]["statusClass"] == "action-status action-status-error"
+        assert "DELETE" in out["emptyState"]["statusText"]
+        assert "spam@uberip.com" in out["emptyState"]["statusText"]
+
+        assert out["wrongState"] == {"ret": False, "confirmCalls": 0, "focused": True}
+        assert out["validOk"] is True
+        assert out["validCancel"] is False
+        assert len(out["confirmCalls"]) == 2
+        assert "Permanently delete spam@uberip.com" in out["confirmCalls"][0]
+
 
 @pytest.fixture
 def pg_env(monkeypatch):

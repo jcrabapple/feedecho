@@ -15,6 +15,9 @@
     </div>
 </div>
 
+{% if MULTI and request.query_params.get('verified') %}
+<div class="flash flash-ok" role="status">Email verified. Thanks!</div>
+{% endif %}
 {% if request.query_params.get('status') == 'saved' %}
 <div class="flash flash-ok" role="status">Settings saved.</div>
 {% endif %}
@@ -312,6 +315,46 @@
 {% endif %}
 
 {% if MULTI %}
+<section id="account-password" class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h2>Password</h2>
+            <p class="hint">Update your password. Changing your password signs out all other active sessions immediately.</p>
+        </div>
+    </div>
+    {% if request.query_params.get('status') == 'password-changed' %}
+    <div class="flash flash-ok" role="status">Password updated. All other sessions have been signed out.</div>
+    {% endif %}
+    {% if password_error %}
+    <div class="alert alert-error" role="alert">{{ password_error }}</div>
+    {% endif %}
+    <form method="post" action="/settings/change-password" class="echo-form">
+        <div class="form-row">
+            <div class="form-field">
+                <label for="current-password">Current password</label>
+                <input type="password" id="current-password" name="current_password" placeholder="Enter your current password" autocomplete="current-password" required>
+            </div>
+        </div>
+        <div class="form-grid-2">
+            <div class="form-row">
+                <div class="form-field">
+                    <label for="new-password">New password</label>
+                    <input type="password" id="new-password" name="new_password" placeholder="At least 8 characters" autocomplete="new-password" minlength="8" required>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-field">
+                    <label for="confirm-password">Confirm new password</label>
+                    <input type="password" id="confirm-password" name="confirm_password" placeholder="Repeat new password" autocomplete="new-password" minlength="8" required>
+                </div>
+            </div>
+        </div>
+        <div class="form-footer form-footer--start">
+            <button type="submit">Update password</button>
+        </div>
+    </form>
+</section>
+
 <section class="settings-card danger-zone">
     <div class="settings-card-header">
         <div>

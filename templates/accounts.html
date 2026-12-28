@@ -395,7 +395,7 @@
             <tbody>
                 {% for account in matrix_accounts %}
                 <tr>
-                    <td data-label="Room">{{ account.name }}<br><small><code>{{ account.room_id }}</code></small></td>
+                    <td data-label="Room"><span class="cell-stack">{{ account.name }}<br><small><code>{{ account.room_id }}</code></small></span></td>
                     <td data-label="Posts as"><code>{{ account.matrix_user_id or '—' }}</code></td>
                     <td data-label="Homeserver">{{ account.homeserver }}</td>
                     <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>

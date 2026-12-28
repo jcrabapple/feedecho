@@ -104,6 +104,34 @@ class TestLandingMultiMode:
         r = c.get("/")
         assert 'href="/" class="nav-brand"' in r.text
 
+    def test_landing_lists_all_ten_destinations(self, multi_env):
+        c = TestClient(app)
+        r = c.get("/")
+        assert r.status_code == 200
+        for dest in ("Mastodon", "Bluesky", "micro.blog", "Tumblr", "Matrix", "Discord", "Telegram", "email", "GitHub", "webhook"):
+            assert dest in r.text, dest
+
+    def test_billing_disabled_omits_card_required_copy_on_landing_and_register(self, multi_env, monkeypatch):
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        c = TestClient(app)
+        for path in ("/", "/register"):
+            r = c.get(path)
+            assert r.status_code == 200, path
+            assert "card required" not in r.text.lower(), path
+            assert "no card is required" in r.text.lower(), path
+
+    def test_billing_enabled_shows_card_required_copy_on_landing_and_register(self, multi_env, monkeypatch):
+        import app as app_module
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        monkeypatch.setattr(app_module, "_assert_billing_mounted", lambda a: None)
+        c = TestClient(app)
+        for path in ("/", "/register"):
+            r = c.get(path)
+            assert r.status_code == 200, path
+            assert "card required" in r.text.lower(), path
+
+
 
 class TestLandingSingleMode:
     def test_single_mode_root_is_dashboard_not_landing(self, single_env):

@@ -600,3 +600,471 @@ class TestBlueskyRichPreview:
         assert "<p>" not in rendered
         assert "<a " not in rendered
         assert "the docs" in rendered
+
+
+class TestEchoTemplateAuthoringHandlers:
+    def test_newsletter_html_preset_server_side_gating(self, client):
+        _seed_feed()
+        _seed_account()
+        resp = client.get("/echoes")
+        assert resp.status_code == 200
+        assert 'data-preset="newsletter-html" onclick="applyTemplatePreset(this)" disabled title=' in resp.text
+
+    def test_newsletter_html_preset_enabled_when_email_is_first_dest(self, client):
+        _seed_feed()
+        with get_db() as db:
+            db.execute(
+                "INSERT INTO email_accounts (name, email) VALUES ('Newsletter', 'news@example.com')"
+            )
+        resp = client.get("/echoes")
+        assert resp.status_code == 200
+        assert 'data-preset="newsletter-html" onclick="applyTemplatePreset(this)">Newsletter HTML</button>' in resp.text
+
+    def test_preview_template_uses_parse_action_response(self):
+        import re
+
+        app_js = Path("static/js/app.js").read_text(encoding="utf-8")
+        m = re.search(r"async function previewTemplate\(.*?\n\}", app_js, re.S)
+        assert m, "previewTemplate not found in static/js/app.js"
+        body = m.group(0)
+        assert "parseActionResponse(resp)" in body
+        assert "getActionErrorMessage(resp, data, 'Preview failed')" in body
+        assert "resp.json()" not in body
+
+    def test_template_chips_presets_and_preview_behavior_in_node(self):
+        import json
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node is not available in PATH")
+
+        app_js_path = Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const docListeners = new Map();
+function addDocListener(type, fn, capture) {
+    const key = type;
+    if (!docListeners.has(key)) docListeners.set(key, []);
+    docListeners.get(key).push({ fn, capture: Boolean(capture) });
+}
+function dispatchDoc(type, event) {
+    const list = docListeners.get(type) || [];
+    for (const entry of list) entry.fn(event);
+}
+
+class ClassList {
+    constructor(initial = []) { this._set = new Set(initial); }
+    add(...cls) { cls.forEach(c => this._set.add(c)); }
+    remove(...cls) { cls.forEach(c => this._set.delete(c)); }
+    contains(c) { return this._set.has(c); }
+    toggle(c, force) {
+        if (force === undefined) {
+            if (this._set.has(c)) { this._set.delete(c); return false; }
+            this._set.add(c); return true;
+        }
+        if (force) this._set.add(c); else this._set.delete(c);
+        return Boolean(force);
+    }
+}
+
+function makeEl(tag, opts = {}) {
+    const attrs = Object.assign({}, opts.attrs || {});
+    const el = {
+        tagName: tag.toUpperCase(),
+        id: opts.id || '',
+        name: opts.name || '',
+        value: opts.value !== undefined ? opts.value : '',
+        disabled: Boolean(opts.disabled),
+        checked: Boolean(opts.checked),
+        textContent: opts.textContent || '',
+        innerHTML: opts.innerHTML || '',
+        style: Object.assign({ display: '' }, opts.style || {}),
+        dataset: Object.assign({}, opts.dataset || {}),
+        classList: new ClassList(opts.classes || []),
+        parentElement: null,
+        children: [],
+        selectionStart: opts.selectionStart !== undefined ? opts.selectionStart : 0,
+        selectionEnd: opts.selectionEnd !== undefined ? opts.selectionEnd : 0,
+        get title() { return attrs.title || ''; },
+        set title(v) { attrs.title = String(v); },
+        get className() { return Array.from(el.classList._set).join(' '); },
+        set className(v) { el.classList = new ClassList(String(v).trim().split(/\s+/).filter(Boolean)); },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return k in attrs ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        appendChild(child) {
+            child.parentElement = el;
+            el.children.push(child);
+            return child;
+        },
+        remove() {
+            if (el.parentElement) {
+                el.parentElement.children = el.parentElement.children.filter(c => c !== el);
+                el.parentElement = null;
+            }
+        },
+        focus() {
+            dispatchDoc('focus', { target: el });
+        },
+        setSelectionRange(s, e) {
+            el.selectionStart = s;
+            el.selectionEnd = e;
+        },
+        dispatchEvent(ev) {
+            ev.target = el;
+            dispatchDoc(ev.type, ev);
+            return true;
+        },
+        matches(sel) {
+            return sel.split(',').map(s => s.trim()).some((part) => {
+                if (part === 'textarea[name="template"]') return el.tagName === 'TEXTAREA' && el.name === 'template';
+                if (part === 'input[name="render_html"]') return el.tagName === 'INPUT' && el.name === 'render_html';
+                if (part === 'input[name="attach_image"]') return el.tagName === 'INPUT' && el.name === 'attach_image';
+                if (part === 'input[name="filter_keywords"]') return el.tagName === 'INPUT' && el.name === 'filter_keywords';
+                if (part === 'select[name="feed_id"]') return el.tagName === 'SELECT' && el.name === 'feed_id';
+                if (part === 'select[name="destination_type"]') return el.tagName === 'SELECT' && el.name === 'destination_type';
+                if (part === 'select[name="delivery_mode"]') return el.tagName === 'SELECT' && el.name === 'delivery_mode';
+                if (part === 'select[name="filter_mode"]') return el.tagName === 'SELECT' && el.name === 'filter_mode';
+                if (part === 'option[value="digest"]') return el.tagName === 'OPTION' && el.value === 'digest';
+                if (part === '.template-preset-btn[data-preset="newsletter-html"]') {
+                    return el.classList.contains('template-preset-btn') && el.dataset.preset === 'newsletter-html';
+                }
+                if (part === '.template-preset-btn.is-active') {
+                    return el.classList.contains('template-preset-btn') && el.classList.contains('is-active');
+                }
+                if (part === '.template-preset-btn') return el.classList.contains('template-preset-btn');
+                if (part === '.template-presets') return el.classList.contains('template-presets');
+                if (part === '.template-preview') return el.classList.contains('template-preview');
+                if (part === '.form-field') return el.classList.contains('form-field');
+                if (part === '.dest-block') return el.classList.contains('dest-block');
+                if (part === '.form-row') return el.classList.contains('form-row');
+                if (part === 'form') return el.tagName === 'FORM';
+                if (part === '#echo-email-render-html') return el.id === 'echo-email-render-html';
+                if (part === '#echo-matrix-render-html') return el.id === 'echo-matrix-render-html';
+                if (part === 'input' || part === 'select') return el.tagName === part.toUpperCase();
+                return false;
+            });
+        },
+        closest(sel) {
+            let cur = el;
+            while (cur) {
+                if (cur.matches(sel)) return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        },
+        querySelectorAll(sel) {
+            const out = [];
+            function walk(node) {
+                for (const c of node.children) {
+                    if (c.matches(sel)) out.push(c);
+                    walk(c);
+                }
+            }
+            walk(el);
+            return out;
+        },
+        querySelector(sel) {
+            return el.querySelectorAll(sel)[0] || null;
+        },
+    };
+    return el;
+}
+
+const byId = new Map();
+function reg(el) {
+    if (el.id) byId.set(el.id, el);
+    return el;
+}
+
+// Build unified Echo drawer form DOM
+const createForm = makeEl('form', { classes: ['echo-form'] });
+const feedSelect = makeEl('select', { name: 'feed_id', value: '1' });
+const destTypeInput = reg(makeEl('input', { id: 'destination-type', name: 'destination_type', value: 'mastodon' }));
+const destIdInput = reg(makeEl('input', { id: 'echo-destination-id', name: 'account_id', value: '1' }));
+const destSelect = reg(makeEl('select', { id: 'echo-destination', value: 'mastodon:1' }));
+createForm.appendChild(destTypeInput);
+createForm.appendChild(destIdInput);
+createForm.appendChild(feedSelect);
+createForm.appendChild(destSelect);
+
+const destIds = [
+    'mastodon-fields', 'email-fields', 'bluesky-fields', 'microblog-fields',
+    'matrix-fields', 'discord-fields', 'telegram-fields', 'webhook-fields',
+    'github-fields', 'tumblr-fields',
+];
+const destBlocks = {};
+for (const id of destIds) {
+    destBlocks[id] = reg(makeEl('div', { id, classes: ['dest-block'] }));
+    createForm.appendChild(destBlocks[id]);
+}
+const emailRenderHtml = reg(makeEl('input', { id: 'echo-email-render-html', name: 'render_html' }));
+destBlocks['email-fields'].appendChild(emailRenderHtml);
+const matrixRenderHtml = reg(makeEl('input', { id: 'echo-matrix-render-html', name: 'render_html' }));
+destBlocks['matrix-fields'].appendChild(matrixRenderHtml);
+
+const deliverySelect = makeEl('select', { name: 'delivery_mode', value: 'instant' });
+const digestOpt = makeEl('option', { value: 'digest' });
+deliverySelect.appendChild(digestOpt);
+createForm.appendChild(deliverySelect);
+
+const dripFields = reg(makeEl('div', { id: 'drip-fields' }));
+const attachRow = reg(makeEl('div', { id: 'attach-image-fields' }));
+const attachCb = reg(makeEl('input', { id: 'echo-attach-image', name: 'attach_image' }));
+attachRow.appendChild(attachCb);
+createForm.appendChild(dripFields);
+createForm.appendChild(attachRow);
+
+const filterKeywords = makeEl('input', { name: 'filter_keywords', value: '' });
+const filterMode = makeEl('select', { name: 'filter_mode', value: 'exclude' });
+createForm.appendChild(filterKeywords);
+createForm.appendChild(filterMode);
+
+const templateField = makeEl('div', { classes: ['form-field'] });
+const previewBtn = makeEl('button', { classes: ['template-preview-btn'] });
+const presetGroup = makeEl('div', { classes: ['template-presets'] });
+const presetTitleLink = makeEl('button', { classes: ['template-preset-btn'], dataset: { preset: 'title-link' } });
+const presetNewsletter = makeEl('button', { classes: ['template-preset-btn'], dataset: { preset: 'newsletter-html' } });
+presetGroup.appendChild(presetTitleLink);
+presetGroup.appendChild(presetNewsletter);
+const chipHashtags = makeEl('button', { classes: ['template-var-chip'], dataset: { var: '{{ hashtags }}' } });
+const chipAuthor = makeEl('button', { classes: ['template-var-chip'], dataset: { var: '{{ author }}' } });
+const createTextarea = reg(makeEl('textarea', {
+    id: 'echo-template',
+    name: 'template',
+    value: '{{ title }} {{ link }}',
+    selectionStart: 0,
+    selectionEnd: 0,
+}));
+templateField.appendChild(previewBtn);
+templateField.appendChild(presetGroup);
+templateField.appendChild(chipHashtags);
+templateField.appendChild(chipAuthor);
+templateField.appendChild(createTextarea);
+createForm.appendChild(templateField);
+
+// Build Edit Echo form DOM (id=7)
+const editForm = makeEl('form', { classes: ['echo-edit-form'] });
+const editDest = reg(makeEl('select', { id: 'edit-dest-type-7', name: 'destination_type', value: 'mastodon' }));
+editForm.appendChild(editDest);
+for (const k of ['mastodon', 'email', 'bluesky', 'microblog', 'matrix', 'discord', 'telegram', 'webhook', 'github', 'tumblr']) {
+    editForm.appendChild(reg(makeEl('div', { id: `edit-${k}-fields-7`, classes: ['dest-block'] })));
+}
+const editField = makeEl('div', { classes: ['form-field'] });
+const editChip = makeEl('button', { classes: ['template-var-chip'], dataset: { var: '{{ author }}' } });
+const editTextarea = makeEl('textarea', {
+    id: 'edit-template-7',
+    name: 'template',
+    value: '{{ title }}',
+    selectionStart: 0,
+    selectionEnd: 0,
+});
+editField.appendChild(editChip);
+editField.appendChild(editTextarea);
+editForm.appendChild(editField);
+
+let fetchResponder = async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: () => 'application/json' },
+    json: async () => ({ success: true, items: [{ title: 'T', rendered: 'T', length: 1, unit: 'chars' }] }),
+});
+
+const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    FormData: class { constructor() { this._d = {}; } append(k, v) { this._d[k] = v; } },
+    Event: class { constructor(type, opts = {}) { this.type = type; this.bubbles = Boolean(opts.bubbles); } },
+    navigator: { languages: ['en-US'] },
+    window: {
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        addEventListener() {},
+        location: { pathname: '/echoes', search: '', href: 'http://localhost/echoes' },
+    },
+    document: {
+        addEventListener: addDocListener,
+        getElementById: (id) => byId.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(tag),
+        createTextNode: (text) => ({ nodeValue: text }),
+        body: makeEl('body'),
+    },
+    fetch: (...args) => fetchResponder(...args),
+};
+// Fix escapeHTML in minimal DOM
+sandbox.document.createElement = (tag) => {
+    const el = makeEl(tag);
+    el.appendChild = (child) => {
+        if (child && typeof child.nodeValue === 'string') {
+            el.innerHTML = child.nodeValue
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        } else {
+            child.parentElement = el;
+            el.children.push(child);
+        }
+        return child;
+    };
+    return el;
+};
+
+const code = fs.readFileSync(process.argv[1], 'utf8');
+vm.runInNewContext(code, sandbox, { filename: 'app.js' });
+
+(async () => {
+    const results = {};
+
+    // 1. Unfocused chip click appends with single space (Create Echo)
+    sandbox.insertTemplateVar(chipHashtags);
+    results.createUnfocusedAppend = createTextarea.value;
+
+    // 2. Trailing space avoids double space
+    createTextarea.value = '{{ title }} ';
+    delete createTextarea.dataset.caretTouched;
+    sandbox.insertTemplateVar(chipHashtags);
+    results.noDoubleSpace = createTextarea.value;
+
+    // 2b. Bare focus (e.g. Tab at index 0) still appends rather than prepending
+    createTextarea.value = '{{ title }}';
+    delete createTextarea.dataset.caretTouched;
+    createTextarea.setSelectionRange(0, 0);
+    createTextarea.focus();
+    sandbox.insertTemplateVar(chipHashtags);
+    results.tabFocusAppend = createTextarea.value;
+
+    // 3. Focused mid-string insertion adds spaces around token
+    createTextarea.value = '{{ title }}{{ link }}';
+    dispatchDoc('click', { target: createTextarea });
+    createTextarea.setSelectionRange(11, 11);
+    sandbox.insertTemplateVar(chipAuthor);
+    results.midStringInsert = createTextarea.value;
+
+    // 4. Edit Echo unfocused append
+    sandbox.insertTemplateVar(editChip);
+    results.editUnfocusedAppend = editTextarea.value;
+
+    // 5. Preset .is-active set on click, cleared on manual input and chip click
+    sandbox.applyTemplatePreset(presetTitleLink);
+    results.presetActiveAfterClick = presetTitleLink.classList.contains('is-active');
+    createTextarea.value = '{{ title }} custom';
+    createTextarea.dispatchEvent(new sandbox.Event('input', { bubbles: true }));
+    results.presetActiveAfterManualInput = presetTitleLink.classList.contains('is-active');
+    sandbox.applyTemplatePreset(presetTitleLink);
+    sandbox.insertTemplateVar(chipHashtags);
+    results.presetActiveAfterChip = presetTitleLink.classList.contains('is-active');
+    results.appendAfterPreset = createTextarea.value;
+
+    // 6. Destination HTML gating & render_html sync
+    results.newsletterDisabledOnMastodon = presetNewsletter.disabled;
+    results.newsletterTitleOnMastodon = presetNewsletter.title;
+
+    destSelect.value = 'email:2';
+    deliverySelect.value = 'instant';
+    sandbox.toggleDestFields();
+    results.newsletterEnabledOnInstantEmail = !presetNewsletter.disabled && !presetNewsletter.title;
+
+    emailRenderHtml.checked = false;
+    sandbox.applyTemplatePreset(presetNewsletter);
+    results.emailRenderHtmlChecked = emailRenderHtml.checked;
+    results.newsletterActiveOnEmail = presetNewsletter.classList.contains('is-active');
+
+    // Switching email -> digest disables Newsletter HTML and clears .is-active without clearing template
+    createTextarea.value = 'custom html template';
+    presetNewsletter.classList.add('is-active');
+    deliverySelect.value = 'digest';
+    sandbox.toggleDestFields();
+    results.newsletterDisabledOnDigest = presetNewsletter.disabled;
+    results.newsletterActiveClearedOnDigest = !presetNewsletter.classList.contains('is-active');
+    results.customTemplatePreservedOnDigest = createTextarea.value;
+
+    // Switching to instant Matrix enables Newsletter HTML and checks #echo-matrix-render-html
+    destSelect.value = 'matrix:3';
+    deliverySelect.value = 'instant';
+    sandbox.toggleDestFields();
+    results.newsletterEnabledOnInstantMatrix = !presetNewsletter.disabled;
+    matrixRenderHtml.checked = false;
+    sandbox.applyTemplatePreset(presetNewsletter);
+    results.matrixRenderHtmlChecked = matrixRenderHtml.checked;
+
+    // 7. previewTemplate handles non-JSON 502 HTML response cleanly via parseActionResponse
+    fetchResponder = async () => ({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+        headers: { get: () => 'text/html' },
+        json: async () => { throw new SyntaxError('Unexpected token <'); },
+    });
+    await sandbox.previewTemplate(previewBtn);
+    results.preview502Html = templateField.querySelector('.template-preview')?.innerHTML || '';
+
+    // 8. Preview invalidation on template, feed_id, filter_keywords, filter_mode, and toggleDestFields / syncEchoDestination
+    for (const [label, trigger] of [
+        ['templateInput', () => createTextarea.dispatchEvent(new sandbox.Event('input', { bubbles: true }))],
+        ['feedChange', () => feedSelect.dispatchEvent(new sandbox.Event('change', { bubbles: true }))],
+        ['filterKeywordsInput', () => filterKeywords.dispatchEvent(new sandbox.Event('input', { bubbles: true }))],
+        ['filterModeChange', () => filterMode.dispatchEvent(new sandbox.Event('change', { bubbles: true }))],
+        ['toggleDestFields', () => sandbox.toggleDestFields()],
+        ['syncEchoDestination', () => sandbox.syncEchoDestination()],
+    ]) {
+        const box = makeEl('div', { classes: ['template-preview'] });
+        templateField.appendChild(box);
+        trigger();
+        results['cleared_' + label] = !templateField.querySelector('.template-preview');
+    }
+
+    console.log(JSON.stringify(results));
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Node harness failed: {proc.stderr}\n{proc.stdout}"
+        res = json.loads(proc.stdout.strip())
+
+        assert res["createUnfocusedAppend"] == "{{ title }} {{ link }} {{ hashtags }}"
+        assert res["noDoubleSpace"] == "{{ title }} {{ hashtags }}"
+        assert res["tabFocusAppend"] == "{{ title }} {{ hashtags }}"
+        assert res["midStringInsert"] == "{{ title }} {{ author }} {{ link }}"
+        assert res["editUnfocusedAppend"] == "{{ title }} {{ author }}"
+
+        assert res["presetActiveAfterClick"] is True
+        assert res["presetActiveAfterManualInput"] is False
+        assert res["presetActiveAfterChip"] is False
+        assert res["appendAfterPreset"] == "{{ title }} {{ link }} {{ hashtags }}"
+
+        assert res["newsletterDisabledOnMastodon"] is True
+        assert "instant Email and Matrix" in res["newsletterTitleOnMastodon"]
+        assert res["newsletterEnabledOnInstantEmail"] is True
+        assert res["emailRenderHtmlChecked"] is True
+        assert res["newsletterActiveOnEmail"] is True
+        assert res["newsletterDisabledOnDigest"] is True
+        assert res["newsletterActiveClearedOnDigest"] is True
+        assert res["customTemplatePreservedOnDigest"] == "custom html template"
+        assert res["newsletterEnabledOnInstantMatrix"] is True
+        assert res["matrixRenderHtmlChecked"] is True
+
+        assert "HTTP 502 Bad Gateway" in res["preview502Html"]
+        assert "SyntaxError" not in res["preview502Html"]
+
+        assert res["cleared_templateInput"] is True
+        assert res["cleared_feedChange"] is True
+        assert res["cleared_filterKeywordsInput"] is True
+        assert res["cleared_filterModeChange"] is True
+        assert res["cleared_toggleDestFields"] is True
+        assert res["cleared_syncEchoDestination"] is True
+

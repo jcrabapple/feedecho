@@ -16,12 +16,15 @@
         {% if request.query_params.get('deleted') %}
         <div class="alert alert-success" role="status">Your account has been deleted.</div>
         {% endif %}
+        {% if multi and request.query_params.get('reset') == '1' %}
+        <div class="alert alert-success" role="status">Your password has been reset. You can log in now.</div>
+        {% endif %}
         {% if multi %}
         <form method="post" action="/login" class="auth-form">
             {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
             <div class="form-row">
                 <label for="login-email">Email</label>
-                <input type="email" name="email" id="login-email" placeholder="you@example.com" required
+                <input type="email" name="email" id="login-email" value="{{ email or '' }}" placeholder="you@example.com" required
                        autocomplete="email" autofocus class="auth-input">
             </div>
             <div class="form-row">

@@ -241,6 +241,22 @@
         </div>
     </details>
 
+    <dialog id="folder-rename-dialog" class="reader-compose" aria-labelledby="folder-rename-dialog-title">
+        <form id="folder-rename-dialog-form" onsubmit="return folderSubmitRenameDialog(this)">
+            <h2 id="folder-rename-dialog-title" class="compose-title">Rename folder</h2>
+            <div class="form-row">
+                <label for="folder-rename-dialog-input">Folder name
+                    <input type="text" name="name" id="folder-rename-dialog-input" maxlength="60" required>
+                </label>
+            </div>
+            <div id="folder-rename-dialog-error" class="action-status action-status-error" role="alert" hidden></div>
+            <div class="compose-actions" style="margin-top: 1rem;">
+                <button type="button" class="btn-sm" onclick="document.getElementById('folder-rename-dialog').close()">Cancel</button>
+                <button type="submit" class="btn-sm btn-primary" id="folder-rename-dialog-submit">Rename</button>
+            </div>
+        </form>
+    </dialog>
+
     <details class="account-section"{% if request.query_params.get('imported') is not none %} open{% endif %}>
         <summary>
             <span class="account-section-title">Import / export subscriptions (OPML)</span>

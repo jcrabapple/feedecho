@@ -157,4 +157,4 @@ class TestNavTemplate:
 
     def test_cache_buster_bumped(self):
         assert 'style.css?v=72' in BASE_HTML
-        assert 'app.js?v=70' in BASE_HTML
+        assert 'app.js?v=71' in BASE_HTML

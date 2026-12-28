@@ -293,6 +293,202 @@ class TestAdminDeleteUser:
             resp = c.post("/admin/users/1/delete", data={"confirm_text": "DELETE"})
         assert resp.status_code == 404
 
+    def test_admin_confirm_delete_blocks_mismatch_without_confirm_dialog(self):
+        import json
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not available for JS admin delete test")
+
+        app_js_path = Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const appJsPath = process.argv[1];
+
+function makeEl(tag, opts = {}) {
+    const attrs = Object.assign({}, opts.attrs || {});
+    const classes = new Set((opts.className || '').split(/\s+/).filter(Boolean));
+    const listeners = {};
+    return {
+        tagName: tag.toUpperCase(),
+        get className() { return Array.from(classes).join(' '); },
+        set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+        classList: {
+            add(...cs) { cs.forEach(c => classes.add(c)); },
+            remove(...cs) { cs.forEach(c => classes.delete(c)); },
+            contains(c) { return classes.has(c); },
+        },
+        value: opts.value || '',
+        placeholder: '',
+        textContent: opts.textContent || '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        dataset: Object.assign({}, opts.dataset || {}),
+        parentElement: null,
+        children: [],
+        focused: false,
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        appendChild(child) {
+            child.parentElement = this;
+            this.children.push(child);
+            return child;
+        },
+        focus() { this.focused = true; },
+        select() {},
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        removeEventListener(type, fn) {
+            if (!listeners[type]) return;
+            listeners[type] = listeners[type].filter(f => f !== fn);
+        },
+        dispatch(type, evt = {}) {
+            const e = Object.assign({ preventDefault() {}, target: this }, evt);
+            (listeners[type] || []).slice().forEach(fn => fn(e));
+        },
+        querySelector(sel) {
+            for (const c of this.children) {
+                if (sel === '[name="confirm_text"]' && c.getAttribute('name') === 'confirm_text') return c;
+                if (sel === 'button[type="submit"], button' && c.tagName === 'BUTTON') return c;
+            }
+            return null;
+        },
+    };
+}
+
+const byId = {
+    'fe-dialog': makeEl('dialog'),
+    'fe-dialog-form': makeEl('form'),
+    'fe-dialog-title': makeEl('h2'),
+    'fe-dialog-message': makeEl('p'),
+    'fe-dialog-input-wrap': makeEl('div'),
+    'fe-dialog-input-label': makeEl('label'),
+    'fe-dialog-input': makeEl('input'),
+    'fe-dialog-helper': makeEl('p'),
+    'fe-dialog-error': makeEl('p'),
+    'fe-dialog-cancel': makeEl('button'),
+    'fe-dialog-confirm': makeEl('button'),
+};
+
+let confirmCalls = [];
+let submittedForms = [];
+const doc = {
+    body: makeEl('body'),
+    activeElement: null,
+    contains: () => false,
+    getElementById: (id) => byId[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl(tag),
+    addEventListener: () => {},
+};
+function HTMLFormElement() {}
+HTMLFormElement.prototype.submit = function () { submittedForms.push(this); };
+
+const sandbox = {
+    window: { scrollY: 0, location: { search: '' }, addEventListener: () => {} },
+    document: doc,
+    HTMLFormElement,
+    location: { reload: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    navigator: { languages: ['en-US'] },
+    confirm: (msg) => { confirmCalls.push(msg); return true; },
+    console,
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), sandbox, { filename: 'app.js' });
+
+const form = makeEl('form', { dataset: { email: 'spam@uberip.com' } });
+const input = makeEl('input', { attrs: { name: 'confirm_text' }, value: '' });
+const submitBtn = makeEl('button', { attrs: { type: 'submit' }, textContent: 'Delete' });
+form.appendChild(input);
+form.appendChild(submitBtn);
+
+(async () => {
+    // 1. Opening adminConfirmDelete returns false synchronously, opens modal, never calls native confirm()
+    const ret = sandbox.adminConfirmDelete(form);
+    const dlg = byId['fe-dialog'];
+    const dlgForm = byId['fe-dialog-form'];
+    const dlgInput = byId['fe-dialog-input'];
+    const dlgConfirm = byId['fe-dialog-confirm'];
+    const dlgError = byId['fe-dialog-error'];
+    const dlgMsg = byId['fe-dialog-message'];
+
+    const initialState = {
+        ret,
+        open: dlg.open,
+        confirmDisabled: dlgConfirm.disabled,
+        message: dlgMsg.textContent,
+        confirmCalls: confirmCalls.length,
+        inputFocused: dlgInput.focused,
+    };
+
+    // 2. Wrong token keeps confirm disabled and blocks submit with inline error
+    dlgInput.value = 'nope';
+    dlgInput.dispatch('input');
+    const wrongDisabled = dlgConfirm.disabled;
+    dlgForm.dispatch('submit');
+    const wrongBlocked = {
+        disabled: wrongDisabled,
+        stillOpen: dlg.open,
+        errorShown: !dlgError.hidden,
+        submitted: submittedForms.length,
+    };
+
+    // 3. Typing DELETE enables confirm and submits the form with confirm_text='DELETE'
+    dlgInput.value = 'DELETE';
+    dlgInput.dispatch('input');
+    const validEnabled = !dlgConfirm.disabled;
+    dlgForm.dispatch('submit');
+    await new Promise(r => setImmediate(r));
+
+    process.stdout.write(JSON.stringify({
+        initialState,
+        wrongBlocked,
+        validEnabled,
+        closedAfterConfirm: !dlg.open,
+        submittedCount: submittedForms.length,
+        confirmTextValue: input.value,
+        confirmCalls: confirmCalls.length,
+    }));
+})();
+"""
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        assert out["initialState"]["ret"] is False
+        assert out["initialState"]["open"] is True
+        assert out["initialState"]["confirmDisabled"] is True
+        assert out["initialState"]["confirmCalls"] == 0
+        assert out["initialState"]["inputFocused"] is True
+        assert "Permanently delete spam@uberip.com" in out["initialState"]["message"]
+
+        assert out["wrongBlocked"] == {
+            "disabled": True,
+            "stillOpen": True,
+            "errorShown": True,
+            "submitted": 0,
+        }
+        assert out["validEnabled"] is True
+        assert out["closedAfterConfirm"] is True
+        assert out["submittedCount"] == 1
+        assert out["confirmTextValue"] == "DELETE"
+        assert out["confirmCalls"] == 0
+
 
 @pytest.fixture
 def pg_env(monkeypatch):

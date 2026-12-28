@@ -2,7 +2,7 @@
 {% block title %}Pricing — FeedEcho{% endblock %}
 {% block content %}
 <h1>Pricing</h1>
-<p class="hint">A 14-day free trial, then one plan — $4 a month or $40 a year. Every plan posts to Mastodon, Bluesky, micro.blog, Matrix, Discord, Telegram, email, a GitHub repository, and any webhook, and includes the RSS reader.</p>
+<p class="hint">A 14-day free trial, then one plan — $4 a month or $40 a year. Every plan posts to Mastodon, Bluesky, micro.blog, Tumblr, Matrix, Discord, Telegram, email, a GitHub repository, and any webhook, and includes the RSS reader.</p>
 
 <div class="pricing-billing-toggle-wrap">
     <div class="billing-toggle" role="group" aria-label="Billing interval">
@@ -15,7 +15,7 @@
     <div class="pricing-card">
         <h2>Free trial</h2>
         <p class="pricing-price">$0 <span class="pricing-period">for 14 days</span></p>
-        <p class="pricing-desc">Try the full service before you pay. A card is required up front to keep spam signups out, but nothing is charged until the trial ends. Cancel before it ends and you are never charged.</p>
+        <p class="pricing-desc">Try the full service before you pay. {% if billing_enabled %}A card is required up front to keep spam signups out, but nothing is charged until the trial ends. Cancel before it ends and you are never charged.{% else %}No card is required to start the trial.{% endif %}</p>
         <ul class="pricing-list">
             <li>Up to <strong>5 feeds</strong></li>
             <li>Up to <strong>5 connected accounts</strong></li>
@@ -31,7 +31,7 @@
         {% elif plan == 'trial' and billing_enabled %}
         <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
             <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
-            <button type="submit" class="btn btn-lg btn-secondary">{% if trial_pending %}Start your trial{% else %}Subscribe now{% endif %}</button>
+            <button type="submit" class="btn btn-lg btn-secondary">{% if trial_pending %}Finish trial setup{% else %}Subscribe now{% endif %}</button>
         </form>
         {% else %}
         <a href="/" class="btn btn-lg btn-secondary">Go to dashboard</a>
@@ -68,13 +68,13 @@
         <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
             <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
             <button type="submit" class="btn btn-lg btn-primary" id="pricing-checkout-btn"
-                    data-monthly-label="{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}"
-                    data-yearly-label="{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}">{% if trial_pending %}Start 14-day trial — $4/month{% else %}Subscribe — $4/month{% endif %}</button>
+                    data-monthly-label="{% if trial_pending %}Finish trial setup — $4/month{% else %}Subscribe — $4/month{% endif %}"
+                    data-yearly-label="{% if trial_pending %}Finish trial setup — $40/year{% else %}Subscribe — $40/year{% endif %}">{% if trial_pending %}Finish trial setup — $4/month{% else %}Subscribe — $4/month{% endif %}</button>
         </form>
         <noscript>
             <form method="post" action="/api/billing/checkout" class="pricing-cta-form pricing-noscript-form">
                 <input type="hidden" name="interval" value="yearly">
-                <button type="submit" class="btn btn-lg btn-secondary">{% if trial_pending %}Start 14-day trial — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
+                <button type="submit" class="btn btn-lg btn-secondary">{% if trial_pending %}Finish trial setup — $40/year{% else %}Subscribe — $40/year{% endif %}</button>
             </form>
         </noscript>
         {% else %}
@@ -88,7 +88,7 @@
     <ul>
         <li><strong>30-day refund.</strong> Email us within 30 days of a charge and we refund it in full, no questions asked.</li>
         <li><strong>Pausing is not deleting.</strong> If you cancel or a payment lapses, posting pauses. Your feeds, echoes, and history stay exactly where they are, and everything resumes when you resubscribe. Nothing is deleted and nothing is re-posted as a backlog.</li>
-        <li><strong>No lock-in.</strong> Export your feeds and echoes from the dashboard, and delete your account whenever you want.</li>
+        <li><strong>No lock-in.</strong> Export your feeds and echoes from Settings, and delete your account whenever you want.</li>
         <li><strong>Support.</strong> Best-effort email support at <a href="mailto:support@feedecho.net">support@feedecho.net</a> — we aim to reply within about 3 business days.</li>
     </ul>
 </section>

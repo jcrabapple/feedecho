@@ -40,6 +40,10 @@
         <div class="nav-links-wrap" id="nav-links-panel"{% if authed or MULTI %} popover="auto"{% endif %}>
         <div class="nav-links">
             {% if authed %}
+            {% if trial_pending and billing_enabled %}
+            <a href="/settings" {% if request.url.path == '/settings' %}aria-current="page" class="active"{% endif %}>Settings</a>
+            <a href="/howto" {% if request.url.path == '/howto' %}aria-current="page" class="active"{% endif %}>How To</a>
+            {% else %}
             <a href="/" {% if request.url.path == '/' %}aria-current="page" class="active"{% endif %}>Dashboard</a>
             <a href="/feeds" {% if request.url.path == '/feeds' %}aria-current="page" class="active"{% endif %}>Feeds</a>
             <a href="/reader" {% if request.url.path == '/reader' %}aria-current="page" class="active"{% endif %}>Reader</a>
@@ -51,6 +55,7 @@
             <a href="/howto" {% if request.url.path == '/howto' %}aria-current="page" class="active"{% endif %}>How To</a>
             {% if MULTI and is_admin %}
             <a href="/admin" {% if request.url.path == '/admin' %}aria-current="page" class="active"{% endif %}>Admin</a>
+            {% endif %}
             {% endif %}
             {% elif MULTI %}
             <a href="/pricing" {% if request.url.path == '/pricing' %}aria-current="page" class="active"{% endif %}>Pricing</a>

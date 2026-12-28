@@ -328,7 +328,7 @@
                             <button type="button" class="btn-sm template-preset-btn" data-preset="title-link" onclick="applyTemplatePreset(this)">Title + Link</button>
                             <button type="button" class="btn-sm template-preset-btn" data-preset="title-summary" onclick="applyTemplatePreset(this)">Title + Summary</button>
                             <button type="button" class="btn-sm template-preset-btn" data-preset="micro-post" onclick="applyTemplatePreset(this)">Micro-post</button>
-                            <button type="button" class="btn-sm template-preset-btn" data-preset="newsletter-html" onclick="applyTemplatePreset(this)">Newsletter HTML</button>
+                            <button type="button" class="btn-sm template-preset-btn" data-preset="newsletter-html" onclick="applyTemplatePreset(this)"{% if first_dest not in ('email', 'matrix') %} disabled title="Available only for instant Email and Matrix echoes."{% endif %}>Newsletter HTML</button>
                         </div>
                         {{ render_var_chips() }}
                         <textarea id="echo-template" name="template" rows="3" placeholder="{{ '{{ title }} {{ link }}' }}" aria-describedby="echo-template-hint">{{ '{{ title }} {{ link }}' }}</textarea>

@@ -2,7 +2,7 @@
 {% block title %}Pricing — FeedEcho{% endblock %}
 {% block content %}
 <h1>Pricing</h1>
-<p class="hint">A 14-day free trial, then one plan — $4 a month or $40 a year. Every plan posts to Mastodon, Bluesky, micro.blog, Matrix, Discord, Telegram, email, a GitHub repository, and any webhook, and includes the RSS reader.</p>
+<p class="hint">A 14-day free trial, then one plan — $4 a month or $40 a year. Every plan posts to Mastodon, Bluesky, micro.blog, Tumblr, Matrix, Discord, Telegram, email, a GitHub repository, and any webhook, and includes the RSS reader.</p>
 
 <div class="pricing-billing-toggle-wrap">
     <div class="billing-toggle" role="group" aria-label="Billing interval">
@@ -31,7 +31,7 @@
         {% elif plan == 'trial' and billing_enabled %}
         <form method="post" action="/api/billing/checkout" class="pricing-cta-form">
             <input type="hidden" name="interval" value="monthly" data-pricing-interval-input>
-            <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Start your trial{% else %}Subscribe now{% endif %}</button>
+            <button type="submit" class="btn btn-landing-secondary">{% if trial_pending %}Finish trial setup{% else %}Subscribe now{% endif %}</button>
         </form>
         {% else %}
         <a href="/" class="btn btn-landing-secondary">Go to dashboard</a>
@@ -88,7 +88,7 @@
     <ul>
         <li><strong>30-day refund.</strong> Email us within 30 days of a charge and we refund it in full, no questions asked.</li>
         <li><strong>Pausing is not deleting.</strong> If you cancel or a payment lapses, posting pauses. Your feeds, echoes, and history stay exactly where they are, and everything resumes when you resubscribe. Nothing is deleted and nothing is re-posted as a backlog.</li>
-        <li><strong>No lock-in.</strong> Export your feeds and echoes from the dashboard, and delete your account whenever you want.</li>
+        <li><strong>No lock-in.</strong> Export your feeds and echoes from Settings, and delete your account whenever you want.</li>
         <li><strong>Support.</strong> Best-effort email support at <a href="mailto:support@feedecho.net">support@feedecho.net</a> — we aim to reply within about 3 business days.</li>
     </ul>
 </section>

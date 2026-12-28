@@ -406,6 +406,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Legal pages are for people deciding whether to sign up.
         "/terms",
         "/privacy",
+        # Public documentation page linked from the footer.
+        "/howto",
         # Hosted landing page: public for visitors, dashboard for authed
         # (the route branches on authed).
         "/",
@@ -419,6 +421,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     # subscription.created event, which clears the sentinel).
     _PENDING_CARD_ALLOWED = {
         "/settings",
+        "/howto",
         "/api/billing/checkout",
         "/api/billing/portal",
         "/settings/delete-account",
@@ -434,7 +437,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     # cannot get in, where anonymous chrome is the honest answer.
     _MULTI_PUBLIC_PAGES = {
         "/login", "/register", "/about", "/verify-email", "/terms", "/privacy",
-        "/pricing", "/"
+        "/pricing", "/howto", "/"
     }
 
     async def dispatch(self, request: Request, call_next):

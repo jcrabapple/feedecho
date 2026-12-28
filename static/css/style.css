@@ -1709,6 +1709,8 @@ a.stat-card:hover {
     .form-row label { width: 100%; flex: none; }
     .template-field-head { width: 100%; }
     .template-field-head label { width: auto; flex: 0 1 auto; }
+    .feed-edit-label-head { width: 100%; }
+    .feed-edit-label-head label { width: auto; flex: 0 1 auto; }
     .form-field,
     .check-field {
         flex: none;
@@ -4223,7 +4225,7 @@ button.badge-error-toggle:hover {
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
 }
 
 .feed-add-echo-link {
@@ -4235,7 +4237,14 @@ button.badge-error-toggle:hover {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 0.5rem;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    width: 100%;
+}
+.feed-edit-label-head label {
+    width: auto;
+    flex: 0 1 auto;
+    min-width: 0;
 }
 
 .inline-action-link {

@@ -7,9 +7,10 @@ import json
 import logging
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -1779,6 +1780,56 @@ def _finalize_success(
     return ok
 
 
+@dataclass(frozen=True)
+class _SendErrorRule:
+    """Exception classification rule for `_run_destination_send`."""
+
+    exc_types: type[Exception] | tuple[type[Exception], ...]
+    reason: str
+    permanent: bool = True
+    log: bool = True
+
+
+def _run_destination_send(
+    send_fn: Callable[[], Any],
+    posted_id: int,
+    claim_token: str,
+    echo_id: int,
+    *,
+    error_label: str,
+    log_label: str,
+    transient_errors: type[Exception] | tuple[type[Exception], ...],
+    rules: Sequence[_SendErrorRule] = (),
+    log_noun: str = "post",
+) -> tuple[bool, Any]:
+    """Run a single-shot destination send and classify any raised error.
+
+    Returns ``(True, result)`` on success (including ``None``), or
+    ``(False, _fail_post(...))`` on failure. Evaluates ``rules`` in order
+    before ``transient_errors`` and the generic ``Exception`` fallback.
+    """
+    try:
+        return True, send_fn()
+    except Exception as e:
+        for rule in rules:
+            if isinstance(e, rule.exc_types):
+                if rule.log:
+                    logger.error("Echo %s: %s %s: %s", echo_id, log_label, rule.reason, e)
+                return False, _fail_post(
+                    posted_id, claim_token, echo_id,
+                    f"{error_label} {rule.reason}: {e}", permanent=rule.permanent,
+                )
+        if isinstance(e, transient_errors):
+            logger.exception("Echo %s: %s %s failed", echo_id, log_label, log_noun)
+            return False, _fail_post(
+                posted_id, claim_token, echo_id, f"{error_label} delivery failed: {e}"
+            )
+        logger.exception("Echo %s: %s %s failed unexpectedly", echo_id, log_label, log_noun)
+        return False, _fail_post(
+            posted_id, claim_token, echo_id, f"{error_label} delivery failed"
+        )
+
+
 def _maybe_boost(account, echo, post_url, visibility: str = "public") -> None:
     """Fire-and-forget boost request to the FeedBooster service, when a
     booster is configured and either the destination account or this
@@ -1932,8 +1983,10 @@ def _send_mastodon(
     if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "Mastodon"):
         return False
 
-    try:
-        result = post_status(
+    # _raise_for_status delegates non-auth HTTP failures to httpx.HTTPStatusError,
+    # so include it in transient_errors so the API's own error text is recorded.
+    ok, result = _run_destination_send(
+        lambda: post_status(
             instance=account["instance"],
             access_token=decrypt_secret(account["access_token"]),
             content=truncate(content, MASTODON_MAX_CHARS),
@@ -1946,27 +1999,14 @@ def _send_mastodon(
             # returns the original status instead of creating a duplicate.
             idempotency_key=mastodon_idempotency_key(echo["id"], item["id"]),
             content_type="text/markdown" if _echo_use_markdown(echo) else None,
-        )
-    except MastodonAuthError as e:
-        # Token rejected: retries cannot help until the user reconnects.
-        logger.error("Echo %s: Mastodon token rejected: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Mastodon token rejected: {e}",
-            permanent=True,
-        )
-    except (MastodonError, httpx.HTTPStatusError) as e:
-        # _raise_for_status delegates every non-auth HTTP failure to
-        # httpx's HTTPStatusError, so catch it here rather than in the
-        # generic handler — the API's own error text belongs in the row's
-        # error_message, not a flat "delivery failed".
-        logger.exception("Echo %s: Mastodon post failed", echo["id"])
-        return _fail_post(posted_id, claim_token, echo["id"], f"Mastodon delivery failed: {e}")
-    except Exception:
-        logger.exception("Echo %s: Mastodon post failed unexpectedly", echo["id"])
-        return _fail_post(posted_id, claim_token, echo["id"], "Mastodon delivery failed")
+        ),
+        posted_id, claim_token, echo["id"],
+        error_label="Mastodon", log_label="Mastodon",
+        transient_errors=(MastodonError, httpx.HTTPStatusError),
+        rules=(_SendErrorRule(MastodonAuthError, "token rejected"),),
+    )
+    if not ok:
+        return result
 
     # The API returns the canonical permalink; persisting it gives the
     # history page a "view post" link exactly like the Bluesky and
@@ -2824,30 +2864,21 @@ def _send_microblog(
     if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "micro.blog"):
         return False
 
-    try:
-        result = microblog_create_post(
+    ok, result = _run_destination_send(
+        lambda: microblog_create_post(
             token=decrypt_secret(account["token"]),
             content=content,
             destination=account["uid"],
             photo_url=photo_url,
             photo_alt=photo_alt,
-        )
-    except MicroblogAuthError as e:
-        # Token rejected: retries cannot help until the user reconnects.
-        logger.error("Echo %s: micro.blog token rejected: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Micro.blog token rejected: {e}",
-            permanent=True,
-        )
-    except MicroblogError as e:
-        logger.exception("Echo %s: micro.blog post failed", echo["id"])
-        return _fail_post(posted_id, claim_token, echo["id"], f"Micro.blog delivery failed: {e}")
-    except Exception:
-        logger.exception("Echo %s: micro.blog post failed unexpectedly", echo["id"])
-        return _fail_post(posted_id, claim_token, echo["id"], "Micro.blog delivery failed")
+        ),
+        posted_id, claim_token, echo["id"],
+        error_label="Micro.blog", log_label="micro.blog",
+        transient_errors=MicroblogError,
+        rules=(_SendErrorRule(MicroblogAuthError, "token rejected"),),
+    )
+    if not ok:
+        return result
 
     # Persist the post URL for auditing/duplicate detection. Micropub
     # returns it in the Location header (captured as result["location"]).
@@ -2952,7 +2983,7 @@ def _send_matrix(
     if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "Matrix"):
         return False
 
-    try:
+    def _send_matrix_message():
         # render_html echoes carry markup: the rendered output becomes the
         # formatted_body (re-sanitized at the send boundary — the template
         # may also interpolate raw-text variables) and the plain fallback is
@@ -2962,7 +2993,7 @@ def _send_matrix(
         # legacy escape-and-linkify behavior.
         if _echo_render_html(echo):
             plain = html_to_text(content).strip() or content
-            event_id = matrix_send_message(
+            return matrix_send_message(
                 base_url,
                 access_token,
                 room_id,
@@ -2970,41 +3001,24 @@ def _send_matrix(
                 matrix_transaction_id(echo["id"], item["id"]),
                 formatted=sanitize_html(content),
             )
-        else:
-            event_id = matrix_send_message(
-                base_url,
-                access_token,
-                room_id,
-                content,
-                matrix_transaction_id(echo["id"], item["id"]),
-            )
-    except MatrixAuthError as e:
-        # Token rejected: retries cannot help until the user reconnects.
-        logger.error("Echo %s: Matrix token rejected: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Matrix token rejected: {e}",
-            permanent=True,
+        return matrix_send_message(
+            base_url,
+            access_token,
+            room_id,
+            content,
+            matrix_transaction_id(echo["id"], item["id"]),
         )
-    except MatrixPermissionError as e:
-        # Kicked from the room, or no permission to post in it: also permanent
-        # until the user fixes it on the Matrix side.
-        logger.error("Echo %s: Matrix refused the post: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Matrix refused the post: {e}",
-            permanent=True,
-        )
-    except MatrixError as e:
-        logger.exception("Echo %s: Matrix post failed", echo["id"])
-        return _fail_post(posted_id, claim_token, echo["id"], f"Matrix delivery failed: {e}")
-    except Exception:
-        logger.exception("Echo %s: Matrix post failed unexpectedly", echo["id"])
-        return _fail_post(posted_id, claim_token, echo["id"], "Matrix delivery failed")
+
+    ok, event_id = _run_destination_send(
+        _send_matrix_message, posted_id, claim_token, echo["id"],
+        error_label="Matrix", log_label="Matrix", transient_errors=MatrixError,
+        rules=(
+            _SendErrorRule(MatrixAuthError, "token rejected"),
+            _SendErrorRule(MatrixPermissionError, "refused the post"),
+        ),
+    )
+    if not ok:
+        return event_id
 
     if mxc_uri:
         # The text already landed; a failed image must not fail the item.
@@ -3093,29 +3107,17 @@ def _send_discord(
     if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "Discord"):
         return False
 
-    try:
-        discord_send_webhook(webhook_url, content, embed)
-    except (DiscordAuthError, DiscordNotFoundError, DiscordBadRequestError) as e:
-        # Revoked/deleted webhooks and rejected payloads cannot heal on
-        # retry: permanent until the user reconnects or fixes the template.
-        logger.error("Echo %s: Discord delivery refused: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Discord delivery refused: {e}",
-            permanent=True,
-        )
-    except DiscordError as e:
-        logger.exception("Echo %s: Discord post failed", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], f"Discord delivery failed: {e}"
-        )
-    except Exception:
-        logger.exception("Echo %s: Discord post failed unexpectedly", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], "Discord delivery failed"
-        )
+    ok, fail_result = _run_destination_send(
+        lambda: discord_send_webhook(webhook_url, content, embed),
+        posted_id, claim_token, echo["id"],
+        error_label="Discord", log_label="Discord", transient_errors=DiscordError,
+        rules=(_SendErrorRule(
+            (DiscordAuthError, DiscordNotFoundError, DiscordBadRequestError),
+            "delivery refused",
+        ),),
+    )
+    if not ok:
+        return fail_result
 
     # Discord replies 204 with no message id (and a jump link would need the
     # guild id, which webhooks do not expose), so there is no post_url.
@@ -3169,42 +3171,30 @@ def _send_telegram(
     if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "Telegram"):
         return False
 
-    try:
+    def _send_telegram_message():
         if photo is not None:
             caption, caption_mode = telegram_build_message(
                 content or "", rich=rich, cap=MAX_CAPTION_CHARS
             )
-            result = telegram_send_photo(
+            return telegram_send_photo(
                 bot_token, chat_id, photo[0], photo[1],
                 caption=caption, parse_mode=caption_mode,
             )
-        else:
-            text, parse_mode = telegram_build_message(
-                content or "", rich=rich, cap=MAX_MESSAGE_CHARS
-            )
-            result = telegram_send_message(bot_token, chat_id, text, parse_mode)
-    except (TelegramAuthError, TelegramNotFoundError, TelegramBadRequestError) as e:
-        # Bad tokens, chats the bot is no longer in, and rejected payloads
-        # cannot heal on retry: permanent until the user reconnects or
-        # fixes the template.
-        logger.error("Echo %s: Telegram delivery refused: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Telegram delivery refused: {e}",
-            permanent=True,
+        text, parse_mode = telegram_build_message(
+            content or "", rich=rich, cap=MAX_MESSAGE_CHARS
         )
-    except TelegramError as e:
-        logger.exception("Echo %s: Telegram post failed", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], f"Telegram delivery failed: {e}"
-        )
-    except Exception:
-        logger.exception("Echo %s: Telegram post failed unexpectedly", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], "Telegram delivery failed"
-        )
+        return telegram_send_message(bot_token, chat_id, text, parse_mode)
+
+    ok, result = _run_destination_send(
+        _send_telegram_message, posted_id, claim_token, echo["id"],
+        error_label="Telegram", log_label="Telegram", transient_errors=TelegramError,
+        rules=(_SendErrorRule(
+            (TelegramAuthError, TelegramNotFoundError, TelegramBadRequestError),
+            "delivery refused",
+        ),),
+    )
+    if not ok:
+        return result
 
     # Public-channel messages get a t.me link; private chats/groups do not.
     return _finalize_success(
@@ -3263,29 +3253,17 @@ def _send_webhook(
     if not _guard_claim(posted_id, claim_token, echo["id"], item["id"], "webhook"):
         return False
 
-    try:
-        webhook_send_webhook(account["url"], headers, payload)
-    except (WebhookAuthError, WebhookNotFoundError, WebhookRejectedError) as e:
-        # Wrong credentials, a deleted endpoint, or a rejected payload shape
-        # cannot heal on retry: permanent until the user reconnects.
-        logger.error("Echo %s: webhook delivery refused: %s", echo["id"], e)
-        return _fail_post(
-            posted_id,
-            claim_token,
-            echo["id"],
-            f"Webhook delivery refused: {e}",
-            permanent=True,
-        )
-    except WebhookError as e:
-        logger.exception("Echo %s: webhook post failed", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], f"Webhook delivery failed: {e}"
-        )
-    except Exception:
-        logger.exception("Echo %s: webhook post failed unexpectedly", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], "Webhook delivery failed"
-        )
+    ok, fail_result = _run_destination_send(
+        lambda: webhook_send_webhook(account["url"], headers, payload),
+        posted_id, claim_token, echo["id"],
+        error_label="Webhook", log_label="webhook", transient_errors=WebhookError,
+        rules=(_SendErrorRule(
+            (WebhookAuthError, WebhookNotFoundError, WebhookRejectedError),
+            "delivery refused",
+        ),),
+    )
+    if not ok:
+        return fail_result
 
     return _finalize_success(posted_id, claim_token, echo["id"], post_url="")
 
@@ -3373,34 +3351,24 @@ def _send_github(
             posted_id, claim_token, echo["id"], item["id"], "github"
         )
 
-    try:
-        result = github_send_file(
+    ok, result = _run_destination_send(
+        lambda: github_send_file(
             token, account["repo"], account["branch"], path, content, message,
             committer=github_build_committer(
                 account["committer_name"], account["committer_email"]
             ),
             guard=_claim_guard,
-        )
-    except GitHubRateLimitError as e:
-        return _fail_post(
-            posted_id, claim_token, echo["id"], f"GitHub delivery rate-limited: {e}"
-        )
-    except (GitHubAuthError, GitHubNotFoundError, GitHubRejectedError) as e:
-        logger.error("Echo %s: github delivery refused: %s", echo["id"], e)
-        return _fail_post(
-            posted_id, claim_token, echo["id"],
-            f"GitHub delivery refused: {e}", permanent=True,
-        )
-    except GitHubError as e:
-        logger.exception("Echo %s: github delivery failed", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], f"GitHub delivery failed: {e}"
-        )
-    except Exception:
-        logger.exception("Echo %s: github delivery failed unexpectedly", echo["id"])
-        return _fail_post(
-            posted_id, claim_token, echo["id"], "GitHub delivery failed"
-        )
+        ),
+        posted_id, claim_token, echo["id"],
+        error_label="GitHub", log_label="github", log_noun="delivery",
+        transient_errors=GitHubError,
+        rules=(
+            _SendErrorRule(GitHubRateLimitError, "delivery rate-limited", permanent=False, log=False),
+            _SendErrorRule((GitHubAuthError, GitHubNotFoundError, GitHubRejectedError), "delivery refused"),
+        ),
+    )
+    if not ok:
+        return result
 
     if result is None:
         # The claim lapsed between the GET and the PUT; another worker owns

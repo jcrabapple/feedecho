@@ -212,13 +212,15 @@ class TestBillingRegister:
     Checkout and its trial clock stays PAUSED (past trial_ends_at) until the
     card is collected. Without billing, the original flow is unchanged."""
 
-    def _register(self, c, email):
+    def _register(self, c, email, **extra):
         import auth as auth_mod
 
         auth_mod._register_attempts.clear()
+        data = {"email": email, "password": "hunter222", "confirm": "hunter222"}
+        data.update(extra)
         return c.post(
             "/register",
-            data={"email": email, "password": "hunter222", "confirm": "hunter222"},
+            data=data,
             follow_redirects=False,
         )
 
@@ -234,6 +236,37 @@ class TestBillingRegister:
                 "SELECT trial_ends_at FROM users WHERE email = ?", ("new@example.com",)
             ).fetchone()
         assert row["trial_ends_at"] == "2000-01-01 00:00:00"  # paused until card
+
+    def test_billing_register_yearly_redirects_to_yearly_checkout(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        _setup(monkeypatch, tmp_path)
+        with TestClient(app) as c:
+            r = self._register(c, "yearly@example.com", interval="yearly")
+        assert r.status_code == 302
+        assert r.headers["location"] == "/api/billing/checkout?interval=yearly"
+
+    def test_billing_register_unknown_interval_falls_back_to_monthly(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        _setup(monkeypatch, tmp_path)
+        with TestClient(app) as c:
+            r = self._register(c, "bogus@example.com", interval="weekly")
+        assert r.status_code == 302
+        assert r.headers["location"] == "/api/billing/checkout?interval=monthly"
+
+    def test_register_page_preselects_interval_and_preserves_on_error(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        _setup(monkeypatch, tmp_path)
+        with TestClient(app) as c:
+            page_yearly = c.get("/register?interval=yearly").text
+            assert 'value="yearly" checked' in page_yearly
+            page_bogus = c.get("/register?interval=bogus").text
+            assert 'value="monthly" checked' in page_bogus
+            err = self._register(
+                c, "mismatch@example.com", confirm="different123", interval="yearly"
+            )
+            assert err.status_code == 200
+            assert "Passwords do not match." in err.text
+            assert 'value="yearly" checked' in err.text
 
     def test_no_billing_register_redirects_home_with_active_trial(self, monkeypatch, tmp_path):
         monkeypatch.setattr(settings, "BILLING_ENABLED", False)

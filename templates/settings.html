@@ -1,12 +1,17 @@
 {% extends "base.html" %}
 {% block title %}FeedEcho — Settings{% endblock %}
 {% block content %}
+{% set pending_card_focus = trial_pending and billing_enabled %}
 <div class="page-header">
     <div class="page-header-text">
         <div class="page-header-title">
             <h1>Settings</h1>
         </div>
+        {% if pending_card_focus %}
+        <p class="page-header-subtitle">Finish setting up billing to start your 14-day free trial.</p>
+        {% else %}
         <p class="page-header-subtitle">Configure outbound SMTP, delivery retries, AI alt text, backups{% if billing_enabled %}, and billing{% endif %}.</p>
+        {% endif %}
     </div>
 </div>
 
@@ -20,6 +25,51 @@
 <div class="alert alert-warning" role="status">{{ import_error }}</div>
 {% endif %}
 
+{% if pending_card_focus %}
+<section id="billing" class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h2>Billing</h2>
+        </div>
+    </div>
+    {% if request.query_params.get('billing') == 'upgraded' %}
+    <div class="flash flash-ok" role="status">Your subscription is starting — your card will be charged now and your account upgrades to the paid plan.</div>
+    {% elif request.query_params.get('billing') == 'already-subscribed' %}
+    <div class="flash flash-ok" role="status">You already have an active subscription. Use Manage subscription below to update your plan or payment method.</div>
+    {% elif request.query_params.get('billing') == 'too-many' %}
+    <div class="flash flash-warn" role="status">Too many checkout attempts. Please wait a few minutes and try again.</div>
+    {% elif request.query_params.get('billing') == 'checkout-failed' %}
+    <div class="flash flash-warn" role="status">We couldn't start checkout right now. Please try again or contact <a href="mailto:support@feedecho.net">support@feedecho.net</a>.</div>
+    {% elif request.query_params.get('billing') == 'portal-failed' %}
+    <div class="flash flash-warn" role="status">We couldn't open the billing portal right now. Please try again or contact <a href="mailto:support@feedecho.net">support@feedecho.net</a>.</div>
+    {% elif request.query_params.get('billing') == 'upgrade-failed' %}
+    <div class="flash flash-warn" role="status">We couldn't start your subscription. Please try again or contact <a href="mailto:support@feedecho.net">support@feedecho.net</a>.</div>
+    {% endif %}
+    <div class="alert alert-warning" role="status">
+        Your 14-day free trial hasn't started yet. Add a card to begin. Nothing is charged until the trial ends.
+    </div>
+    <div class="billing-plan-selector">
+        <div class="billing-toggle" role="group" aria-label="Billing interval">
+            <button type="button" class="billing-toggle-btn" id="settings-toggle-monthly" data-settings-interval="monthly" aria-pressed="false">Monthly</button>
+            <button type="button" class="billing-toggle-btn is-active" id="settings-toggle-yearly" data-settings-interval="yearly" aria-pressed="true">Yearly (Save $8)</button>
+        </div>
+        <div class="billing-plan-summary">
+            <p class="billing-plan-price" id="settings-plan-price">$40/year</p>
+            <p class="hint" style="margin-bottom: 0;">Up to 50 feeds, 50 connected accounts, 5-minute checks, RSS reader included</p>
+        </div>
+    </div>
+    <div class="card-divider billing-actions">
+        <form method="post" action="/api/billing/checkout" class="inline-form" style="margin: 0;">
+            <input type="hidden" name="interval" value="yearly" id="settings-primary-interval">
+            <button type="submit" class="btn-landing-primary" id="settings-primary-trial-btn">Start 14-day trial — $40/year</button>
+        </form>
+        <form method="post" action="/api/billing/checkout" class="inline-form" style="margin: 0;">
+            <input type="hidden" name="interval" value="monthly" id="settings-secondary-interval">
+            <button type="submit" class="btn-landing-secondary" id="settings-secondary-trial-btn">Choose $4/month instead</button>
+        </form>
+    </div>
+</section>
+{% else %}
 <section class="settings-card">
     <div class="settings-card-header">
         <div>
@@ -259,6 +309,7 @@
     {% endif %}
 </section>
 {% endif %}
+{% endif %}
 
 {% if MULTI %}
 <section class="settings-card danger-zone">
@@ -286,6 +337,31 @@
 
 <script>
 (function () {
+    const monthlyBtn = document.getElementById('settings-toggle-monthly');
+    const yearlyBtn = document.getElementById('settings-toggle-yearly');
+    if (monthlyBtn && yearlyBtn) {
+        const planPrice = document.getElementById('settings-plan-price');
+        const primaryInterval = document.getElementById('settings-primary-interval');
+        const primaryBtn = document.getElementById('settings-primary-trial-btn');
+        const secondaryInterval = document.getElementById('settings-secondary-interval');
+        const secondaryBtn = document.getElementById('settings-secondary-trial-btn');
+
+        function setPlan(isYearly) {
+            yearlyBtn.classList.toggle('is-active', isYearly);
+            yearlyBtn.setAttribute('aria-pressed', isYearly ? 'true' : 'false');
+            monthlyBtn.classList.toggle('is-active', !isYearly);
+            monthlyBtn.setAttribute('aria-pressed', !isYearly ? 'true' : 'false');
+            if (planPrice) planPrice.textContent = isYearly ? '$40/year' : '$4/month';
+            if (primaryInterval) primaryInterval.value = isYearly ? 'yearly' : 'monthly';
+            if (primaryBtn) primaryBtn.textContent = isYearly ? 'Start 14-day trial — $40/year' : 'Start 14-day trial — $4/month';
+            if (secondaryInterval) secondaryInterval.value = isYearly ? 'monthly' : 'yearly';
+            if (secondaryBtn) secondaryBtn.textContent = isYearly ? 'Choose $4/month instead' : 'Choose $40/year instead';
+        }
+
+        monthlyBtn.addEventListener('click', function () { setPlan(false); });
+        yearlyBtn.addEventListener('click', function () { setPlan(true); });
+    }
+
     if (!window.history || !history.replaceState) return;
     const url = new URL(window.location.href);
     if (url.searchParams.has('status')) {

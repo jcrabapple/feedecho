@@ -858,7 +858,7 @@ class TestQueueBrowserPr2a:
                 })()"""
             )
 
-            assert len(metrics["thScopes"]) == 6
+            assert len(metrics["thScopes"]) == 7
             for th in metrics["thScopes"]:
                 assert th["scope"] == "col", f"Missing scope=col on {th}"
             assert metrics["upHidden"] is True

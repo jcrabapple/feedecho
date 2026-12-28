@@ -1113,6 +1113,8 @@ _APPLICATION_TABLE_DDL: tuple[str, ...] = (
         destination_key TEXT NOT NULL,
         queue_interval_minutes INTEGER NOT NULL DEFAULT 240,
         queue_active_hours TEXT DEFAULT '09:00-21:00',
+        timezone TEXT NOT NULL DEFAULT '',
+        active_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (user_id, destination_key)
     )
@@ -1229,6 +1231,9 @@ _APPLICATION_COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("oauth_states", "user_id", "{fk_int}"),
     # v1.65.0: per-webhook custom JSON body template ('' = default payload).
     ("webhook_accounts", "body_template", "TEXT NOT NULL DEFAULT ''"),
+    # IANA timezone and ISO weekday mask (1=Mon..7=Sun) for queue cadence.
+    ("queue_settings", "timezone", "TEXT NOT NULL DEFAULT ''"),
+    ("queue_settings", "active_days", "TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7'"),
 )
 
 _APPLICATION_INDEX_DDL: tuple[str, ...] = (

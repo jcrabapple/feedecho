@@ -48,33 +48,38 @@ class TestEditEchoDiscordWebhookSupport:
         assert "hydrateLocalTimes" not in APP_JS
 
     def test_edit_echo_reads_discord_and_webhook_option_templates(self):
-        # Mirrors mastoOpts/emailOpts/... pulled from the server-rendered
-        # #<type>-options <script> blocks in templates/echoes.html.
-        assert "document.getElementById('discord-options')" in APP_JS
-        assert "document.getElementById('webhook-options')" in APP_JS
+        # Unified Echo drawer maps discord and webhook destinations via
+        # ECHO_DEST_ID_FIELDS and syncEchoDestination() instead of duplicate
+        # <script type="text/html"> fragments.
+        assert "discord: 'discord_account_id'" in APP_JS
+        assert "webhook: 'webhook_account_id'" in APP_JS
 
     def test_edit_echo_builds_discord_and_webhook_select_options(self):
-        assert '<option value="discord"' in APP_JS
-        assert '<option value="webhook"' in APP_JS
-        assert "Discord Channel</option>" in APP_JS
-        assert ">Webhook</option>" in APP_JS
+        tpl = _tpl("echoes.html")
+        assert 'optgroup label="Discord"' in tpl
+        assert 'optgroup label="Webhook"' in tpl
+        assert 'value="discord:' in tpl
+        assert 'value="webhook:' in tpl
 
     def test_edit_echo_has_discord_and_webhook_field_containers(self):
-        assert 'id="edit-discord-fields-${echoId}"' in APP_JS
-        assert 'id="edit-webhook-fields-${echoId}"' in APP_JS
-        assert 'name="discord_account_id"' in APP_JS
-        assert 'name="webhook_account_id"' in APP_JS
+        tpl = _tpl("echoes.html")
+        assert 'id="echo-destination"' in tpl
+        assert 'id="echo-destination-id"' in tpl
+        assert "discord: 'discord_account_id'" in APP_JS
+        assert "webhook: 'webhook_account_id'" in APP_JS
 
     def test_edit_echo_sets_selected_value_for_discord_and_webhook(self):
-        assert 'row.querySelector(\'select[name="discord_account_id"]\')' in APP_JS
-        assert 'row.querySelector(\'select[name="webhook_account_id"]\')' in APP_JS
+        m = re.search(r"function editEcho\(.*?\n\}", APP_JS, re.S)
+        assert m, "editEcho() not found"
+        body = m.group(0)
+        assert "destSelect.value = `${destType}:${destId}`" in body
 
     def test_toggle_edit_dest_shows_hides_discord_and_webhook_fields(self):
-        m = re.search(r"function toggleEditDest\(echoId\) \{.*?\n\}", APP_JS, re.S)
-        assert m, "toggleEditDest() not found"
+        m = re.search(r"function syncEchoDestination\(\) \{.*?\n\}", APP_JS, re.S)
+        assert m, "syncEchoDestination() not found"
         body = m.group(0)
-        assert "edit-discord-fields-${echoId}`).style.display = destType === 'discord'" in body
-        assert "edit-webhook-fields-${echoId}`).style.display = destType === 'webhook'" in body
+        assert "ECHO_DEST_ID_FIELDS[destType]" in body
+        assert "destType === 'mastodon'" in body
 
     def test_readerLoadMore_calls_the_real_formatLocalTimes(self):
         m = re.search(r"async function readerLoadMore\(btn\) \{.*?\n\}", APP_JS, re.S)
@@ -138,9 +143,9 @@ class TestEditingDiscordEchoServerSide:
             )
         r = multi_client.get("/echoes")
         assert r.status_code == 200
-        # The edit-dropdown option template the fixed editEcho() now reads.
-        assert 'id="discord-options"' in r.text
-        assert 'id="webhook-options"' in r.text
+        # The unified grouped destination selector includes Discord directly.
+        assert 'id="echo-destination"' in r.text
+        assert 'optgroup label="Discord"' in r.text
         assert "Feed Bot" in r.text
 
     def test_edit_discord_echo_keeps_discord_destination(self, multi_client):

@@ -488,7 +488,11 @@
                 <textarea name="headers_text" id="webhook-headers" rows="3" placeholder="Authorization: Bearer &lt;token&gt;&#10;X-Custom-Header: value"></textarea>
                 <label for="webhook-body-template">Custom JSON body (optional)</label>
                 {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
-                {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects. Leave blank to keep any stored template on reconnect; enter <code>{}</code> to remove one.</p>{% endraw %}
+                {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects. Leave blank to keep any stored template when updating this webhook, or check the box below to clear it.</p>{% endraw %}
+                <label class="checkbox-label" for="webhook-clear-body">
+                    <input type="checkbox" name="clear_body_template" id="webhook-clear-body" value="1">
+                    <span>Clear stored custom JSON body template</span>
+                </label>
                 <button type="submit">Connect Webhook</button>
             </form>
         </section>
@@ -522,8 +526,12 @@
                             <form method="post" action="/api/accounts/webhook/{{ account.id }}/credentials" class="account-rotate-form">
                                 <label for="rotate-webhook-url-{{ account.id }}">New webhook URL (optional)</label>
                                 <input type="password" name="url" id="rotate-webhook-url-{{ account.id }}" value="" placeholder="https://hooks.example.com/feedecho" autocomplete="off">
-                                <label for="rotate-webhook-headers-{{ account.id }}">New headers (optional; {} clears)</label>
+                                <label for="rotate-webhook-headers-{{ account.id }}">New headers (optional)</label>
                                 <textarea name="headers_text" id="rotate-webhook-headers-{{ account.id }}" rows="2" autocomplete="off"></textarea>
+                                <label class="checkbox-label" for="rotate-webhook-clear-headers-{{ account.id }}">
+                                    <input type="checkbox" name="clear_headers" id="rotate-webhook-clear-headers-{{ account.id }}" value="1">
+                                    <span>Clear stored headers</span>
+                                </label>
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
@@ -548,7 +556,7 @@
     <div class="account-section-body">
         <section>
             <h2>Connect GitHub</h2>
-            <p class="hint">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repo+branch updates the stored row, a blank token field keeps the stored token, and <code>{}</code> removes it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
+            <p class="hint">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repository and branch updates the saved connection, a blank token field keeps the saved token, or check the box below to remove it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
             <form method="post" action="/api/github-accounts" class="inline-form stacked">
                 <label for="github-repo">Repository</label>
                 <input type="text" name="repo" id="github-repo" placeholder="owner/repo" required autocomplete="off">
@@ -556,6 +564,10 @@
                 <input type="text" name="branch" id="github-branch" placeholder="main" autocomplete="off">
                 <label for="github-token">Personal access token</label>
                 <input type="password" name="token" id="github-token" placeholder="github_pat_…" autocomplete="off">
+                <label class="checkbox-label" for="github-clear-token">
+                    <input type="checkbox" name="clear_token" id="github-clear-token" value="1">
+                    <span>Remove stored personal access token</span>
+                </label>
                 <label for="github-name">Display name (optional)</label>
                 <input type="text" name="name" id="github-name" placeholder="Blog content repo">
                 <label for="github-committer-name">Committer name (optional)</label>

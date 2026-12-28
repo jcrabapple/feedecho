@@ -316,7 +316,7 @@ class TestStarterTemplatePresets:
         _add_feed_db()
         _add_mastodon_db()
         html = single_client.get("/echoes").text
-        for label in ("Title + Link", "Title + Summary", "Micro-post", "Newsletter HTML"):
+        for label in ("Title + Link", "Title + Summary", "Article Excerpt", "Newsletter HTML"):
             assert label in html
         assert 'id="echo-template"' in html
         assert "previewTemplate(this)" in html

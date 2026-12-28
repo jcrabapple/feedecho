@@ -152,16 +152,16 @@ async function generatePokeUrl(feedId, btn) {
         const resp = await fetch(`/api/feeds/${feedId}/poke-token`, { method: 'POST', body });
         const data = await parseActionResponse(resp);
         if (!resp.ok || !data) {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate instant refresh URL'), 'error');
             return;
         }
         if (data.success) {
             input.value = data.poke_url;
             input.select();
             if (btn) btn.textContent = 'Regenerate';
-            showStatus(btn, 'Poke URL generated', 'success');
+            showStatus(btn, 'Instant refresh URL generated', 'success');
         } else {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate instant refresh URL'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
@@ -271,15 +271,15 @@ function editFeed(feedId, focusField) {
                     </label>
                     <span class="hint">When on, AI-generated alt text replaces the alt text this feed provides for its images. AI alt text must be enabled in Settings.</span>
                 </div>
-                <label class="form-full">Poke URL
+                <label class="form-full">Instant refresh URL
                     <div class="poke-row" style="display:flex; gap:0.4rem; align-items:center;">
-                        <input type="text" id="poke-url-${feedId}" readonly value="" placeholder="${hasPokeToken ? 'Token active (click Reveal)' : 'Not generated'}" style="flex:1;">
+                        <input type="text" id="poke-url-${feedId}" readonly value="" placeholder="${hasPokeToken ? 'URL active (click Reveal)' : 'Not generated'}" style="flex:1;">
                         <button type="button" class="btn-sm" onclick="generatePokeUrl(${feedId}, this)">${hasPokeToken ? 'Reveal' : 'Generate'}</button>
                     </div>
                     <span class="hint">Share this secret URL with a publisher or automation to trigger an immediate fetch the moment new content goes live. Regenerating revokes the old URL.</span>
                 </label>
             </div>
-            <p class="hint">Changing the URL resets the last-seen cursor, so the next check re-initializes against the new feed without back-posting old items.</p>
+            <p class="hint">Changing the URL resets the feed's starting point, so the next check starts fresh without back-posting old items.</p>
             <div class="form-row edit-actions">
                 <button type="button" class="btn-sm" onclick="cancelFeedEdit(${feedId})">Cancel</button>
                 <button type="submit" class="btn-sm btn-primary">Save</button>
@@ -465,19 +465,78 @@ function openPageDrawer(drawerId, focusId) {
     }
 }
 
-function editEcho(echoId) {
+const ECHO_DEST_ID_FIELDS = {
+    mastodon: 'account_id',
+    email: 'email_account_id',
+    bluesky: 'bluesky_account_id',
+    microblog: 'microblog_account_id',
+    matrix: 'matrix_account_id',
+    discord: 'discord_account_id',
+    telegram: 'telegram_account_id',
+    webhook: 'webhook_account_id',
+    github: 'github_account_id',
+    tumblr: 'tumblr_account_id',
+};
+
+let echoDrawerReturnFocusEl = null;
+
+function setEchoPresetHighlight(templateValue) {
+    const form = document.getElementById('echo-editor-form');
+    if (!form) return;
+    form.querySelectorAll('.template-preset-btn').forEach((btn) => {
+        const key = btn.dataset.preset;
+        btn.classList.toggle('is-active', TEMPLATE_PRESETS[key] === templateValue);
+    });
+}
+
+function resetEchoDrawerToCreate() {
+    const form = document.getElementById('echo-editor-form');
+    if (!form) return;
+    form.action = '/api/echoes';
+    delete form.dataset.editingEchoId;
+    form.reset();
+
+    const summary = document.getElementById('echo-drawer-summary');
+    if (summary) summary.textContent = 'Create a new echo';
+    const submitBtn = document.getElementById('echo-submit-btn');
+    if (submitBtn) submitBtn.textContent = 'Create Echo';
+    const cancelBtn = document.getElementById('echo-cancel-btn');
+    if (cancelBtn) {
+        cancelBtn.hidden = true;
+        cancelBtn.style.display = 'none';
+    }
+
+    const advDetails = document.getElementById('echo-advanced-options');
+    if (advDetails) advDetails.open = false;
+
+    const previewBox = form.querySelector('.template-preview');
+    if (previewBox) previewBox.remove();
+
+    const templateField = document.getElementById('echo-template');
+    if (templateField) setEchoPresetHighlight(templateField.value);
+
+    syncEchoDestination();
+}
+
+function openCreateEchoDrawer() {
+    echoDrawerReturnFocusEl = document.activeElement;
+    resetEchoDrawerToCreate();
+    openPageDrawer('new-echo-drawer', 'echo-destination');
+}
+
+function editEcho(echoId, triggerBtn) {
     const row = document.getElementById(`echo-row-${echoId}`);
-    if (!row) return;
+    const form = document.getElementById('echo-editor-form');
+    const drawer = document.getElementById('new-echo-drawer');
+    if (!row || !form || !drawer) return;
 
-    // Store original HTML to restore on cancel (in memory, not in DOM attribute)
-    const originalHTML = row.innerHTML;
-    editState.set(echoId, originalHTML);
+    echoDrawerReturnFocusEl = triggerBtn || row.querySelector('.echo-edit-btn') || row.querySelector('button');
 
-    const feedId = row.dataset.feedId;
-    const destType = row.dataset.destinationType;
-    const destId = row.dataset.destinationId;
-    const template = row.dataset.template;
-    const visibility = row.dataset.visibility;
+    const feedId = row.dataset.feedId || '';
+    const destType = row.dataset.destinationType || '';
+    const destId = row.dataset.destinationId || '';
+    const template = row.dataset.template || '{{ title }} {{ link }}';
+    const visibility = row.dataset.visibility || 'public';
     const filterKeywords = row.dataset.filterKeywords || '';
     const filterMode = row.dataset.filterMode || 'exclude';
     const contentWarning = row.dataset.contentWarning || '';
@@ -492,333 +551,163 @@ function editEcho(echoId) {
     const tumblrTags = row.dataset.tumblrTags || '';
     const enabled = row.dataset.enabled === '1';
 
-    // .trim(): an empty {% for %} still leaves newlines and indentation, which
-    // are truthy, so every destination type was offered even with zero accounts
-    // of that type. The create form guards with {% if accounts %} instead.
-    const feedOpts = document.getElementById('feed-options').innerHTML.trim();
-    const mastoOpts = document.getElementById('mastodon-options').innerHTML.trim();
-    const emailOpts = document.getElementById('email-options').innerHTML.trim();
-    const blueskyOpts = document.getElementById('bluesky-options').innerHTML.trim();
-    const microblogOpts = document.getElementById('microblog-options').innerHTML.trim();
-    const matrixOpts = document.getElementById('matrix-options').innerHTML.trim();
-    const discordOpts = document.getElementById('discord-options').innerHTML.trim();
-    const telegramOpts = document.getElementById('telegram-options').innerHTML.trim();
-    const webhookOpts = document.getElementById('webhook-options').innerHTML.trim();
-    const githubOpts = document.getElementById('github-options').innerHTML.trim();
-    const tumblrOpts = (document.getElementById('tumblr-options')?.innerHTML || '').trim();
+    form.action = `/api/echoes/${echoId}/edit`;
+    form.dataset.editingEchoId = String(echoId);
 
-    const mastoStyle = destType === 'mastodon' ? '' : 'display:none';
-    const emailStyle = destType === 'email' ? '' : 'display:none';
-    const blueskyStyle = destType === 'bluesky' ? '' : 'display:none';
-    const microblogStyle = destType === 'microblog' ? '' : 'display:none';
-    const matrixStyle = destType === 'matrix' ? '' : 'display:none';
-    const discordStyle = destType === 'discord' ? '' : 'display:none';
-    const telegramStyle = destType === 'telegram' ? '' : 'display:none';
-    const webhookStyle = destType === 'webhook' ? '' : 'display:none';
-    const githubStyle = destType === 'github' ? '' : 'display:none';
-    const tumblrStyle = destType === 'tumblr' ? '' : 'display:none';
+    const summary = document.getElementById('echo-drawer-summary');
+    if (summary) summary.textContent = 'Edit echo';
+    const submitBtn = document.getElementById('echo-submit-btn');
+    if (submitBtn) submitBtn.textContent = 'Save';
+    const cancelBtn = document.getElementById('echo-cancel-btn');
+    if (cancelBtn) {
+        cancelBtn.hidden = false;
+        cancelBtn.style.display = '';
+    }
 
-    const hasAdvanced = Boolean(
-        filterKeywords.trim() || contentWarning.trim() || Number(dripLimit) > 0
-    );
-    const varsScript = document.getElementById('template-vars-html');
-    const pageVars = document.querySelector('.echo-form details.template-vars');
-    const varsInner = varsScript
-        ? varsScript.innerHTML.trim()
-        : (pageVars ? pageVars.innerHTML : '<summary>Available template variables</summary>');
-    const varChipsScript = document.getElementById('template-var-chips-html');
-    const varChipsHtml = varChipsScript ? varChipsScript.innerHTML.trim() : '';
+    const previewBox = form.querySelector('.template-preview');
+    if (previewBox) previewBox.remove();
 
-    row.innerHTML = `<td colspan="5">
-        <form method="post" action="/api/echoes/${echoId}/edit" class="echo-edit-form" aria-label="Edit echo">
-            <div class="form-section">
-                <div class="form-section-title">1. Route</div>
-                <div class="form-row">
-                    <label>Feed
-                        <select name="feed_id" required>${feedOpts}</select>
-                    </label>
-                    <label>Destination
-                        <select name="destination_type" id="edit-dest-type-${echoId}" onchange="toggleEditDest(${echoId})">
-                            ${mastoOpts ? '<option value="mastodon"' + (destType === 'mastodon' ? ' selected' : '') + '>Mastodon Account</option>' : ''}
-                            ${emailOpts ? '<option value="email"' + (destType === 'email' ? ' selected' : '') + '>Email Address</option>' : ''}
-                            ${blueskyOpts ? '<option value="bluesky"' + (destType === 'bluesky' ? ' selected' : '') + '>Bluesky Account</option>' : ''}
-                            ${microblogOpts ? '<option value="microblog"' + (destType === 'microblog' ? ' selected' : '') + '>Micro.blog Blog</option>' : ''}
-                            ${matrixOpts ? '<option value="matrix"' + (destType === 'matrix' ? ' selected' : '') + '>Matrix Room</option>' : ''}
-                            ${discordOpts ? '<option value="discord"' + (destType === 'discord' ? ' selected' : '') + '>Discord Channel</option>' : ''}
-                            ${telegramOpts ? '<option value="telegram"' + (destType === 'telegram' ? ' selected' : '') + '>Telegram Chat</option>' : ''}
-                            ${webhookOpts ? '<option value="webhook"' + (destType === 'webhook' ? ' selected' : '') + '>Webhook</option>' : ''}
-                            ${githubOpts ? '<option value="github"' + (destType === 'github' ? ' selected' : '') + '>GitHub Repository</option>' : ''}
-                            ${tumblrOpts ? '<option value="tumblr"' + (destType === 'tumblr' ? ' selected' : '') + '>Tumblr Blog</option>' : ''}
-                        </select>
-                    </label>
-                </div>
-                <div class="dest-block" id="edit-mastodon-fields-${echoId}" style="${mastoStyle}">
-                    <div class="form-row">
-                        <label>Mastodon Account
-                            <select name="account_id">${mastoOpts}</select>
-                        </label>
-                        <label>Visibility
-                            <select name="visibility">
-                                <option value="public"${visibility === 'public' ? ' selected' : ''}>Public</option>
-                                <option value="unlisted"${visibility === 'unlisted' ? ' selected' : ''}>Unlisted</option>
-                                <option value="private"${visibility === 'private' ? ' selected' : ''}>Private (followers only)</option>
-                                <option value="direct"${visibility === 'direct' ? ' selected' : ''}>Direct</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="check-field">
-                        <input type="checkbox" id="edit-use-md-${echoId}" name="use_markdown" value="true"${useMarkdown ? ' checked' : ''} aria-describedby="edit-use-md-hint-${echoId}">
-                        <label for="edit-use-md-${echoId}">Parse as Markdown</label>
-                        <span class="hint" id="edit-use-md-hint-${echoId}">Send <code>content_type=text/markdown</code> (GoToSocial and Markdown-capable APIs).</span>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-email-fields-${echoId}" style="${emailStyle}">
-                    <div class="form-row">
-                        <label>Email Address
-                            <select name="email_account_id">${emailOpts}</select>
-                        </label>
-                    </div>
-                    <div class="check-field">
-                        <input type="checkbox" id="edit-email-html-${echoId}" name="render_html" value="true"${renderHtml ? ' checked' : ''} aria-describedby="edit-email-html-hint-${echoId}">
-                        <label for="edit-email-html-${echoId}">Render body as HTML</label>
-                        <span class="hint" id="edit-email-html-hint-${echoId}">Instant mode only. Digests stay text-only.</span>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-bluesky-fields-${echoId}" style="${blueskyStyle}">
-                    <div class="form-row">
-                        <label>Bluesky Account
-                            <select name="bluesky_account_id">${blueskyOpts}</select>
-                        </label>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-microblog-fields-${echoId}" style="${microblogStyle}">
-                    <div class="form-row">
-                        <label>Micro.blog Blog
-                            <select name="microblog_account_id">${microblogOpts}</select>
-                        </label>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-matrix-fields-${echoId}" style="${matrixStyle}">
-                    <div class="form-row">
-                        <label>Matrix Room
-                            <select name="matrix_account_id">${matrixOpts}</select>
-                        </label>
-                    </div>
-                    <div class="check-field">
-                        <input type="checkbox" id="edit-matrix-html-${echoId}" name="render_html" value="true"${renderHtml ? ' checked' : ''} aria-describedby="edit-matrix-html-hint-${echoId}">
-                        <label for="edit-matrix-html-${echoId}">Render body as HTML</label>
-                        <span class="hint" id="edit-matrix-html-hint-${echoId}">Send rendered output as formatted room body.</span>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-discord-fields-${echoId}" style="${discordStyle}">
-                    <div class="form-row">
-                        <label>Discord Channel
-                            <select name="discord_account_id">${discordOpts}</select>
-                        </label>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-telegram-fields-${echoId}" style="${telegramStyle}">
-                    <div class="form-row">
-                        <label>Telegram Chat
-                            <select name="telegram_account_id">${telegramOpts}</select>
-                        </label>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-webhook-fields-${echoId}" style="${webhookStyle}">
-                    <div class="form-row">
-                        <label>Webhook
-                            <select name="webhook_account_id">${webhookOpts}</select>
-                        </label>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-github-fields-${echoId}" style="${githubStyle}">
-                    <div class="form-row">
-                        <label>GitHub Repository
-                            <select name="github_account_id">${githubOpts}</select>
-                        </label>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-field">
-                            <label for="edit-gh-path-${echoId}">File path template</label>
-                            <input type="text" id="edit-gh-path-${echoId}" name="github_path" value="${escapeHTML(githubPath)}" placeholder="content/blog/{{ title | slug }}_{{ date_iso }}.md" aria-describedby="edit-gh-path-hint-${echoId}">
-                            <span class="hint" id="edit-gh-path-hint-${echoId}">Repo-relative path rendered per item (paths containing <code>..</code> are rejected).</span>
-                        </div>
-                        <div class="form-field">
-                            <label for="edit-gh-commit-${echoId}">Commit message template (optional)</label>
-                            <input type="text" id="edit-gh-commit-${echoId}" name="github_commit" value="${escapeHTML(githubCommit)}" placeholder="Add {{ title }}">
-                        </div>
-                    </div>
-                </div>
-                <div class="dest-block" id="edit-tumblr-fields-${echoId}" style="${tumblrStyle}">
-                    <div class="form-row">
-                        <label>Tumblr Blog
-                            <select name="tumblr_account_id">${tumblrOpts}</select>
-                        </label>
-                        <label>Post State
-                            <select name="tumblr_state">
-                                <option value="published"${tumblrState === 'published' ? ' selected' : ''}>Published</option>
-                                <option value="draft"${tumblrState === 'draft' ? ' selected' : ''}>Draft</option>
-                                <option value="queue"${tumblrState === 'queue' ? ' selected' : ''}>Queue</option>
-                                <option value="private"${tumblrState === 'private' ? ' selected' : ''}>Private</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-field">
-                            <label for="edit-tumblr-tags-${echoId}">Tags template (optional)</label>
-                            <input type="text" id="edit-tumblr-tags-${echoId}" name="tumblr_tags" value="${escapeHTML(tumblrTags)}" placeholder="{{ tags | join(', ') }}">
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="form-section">
-                <div class="form-section-title">2. Post Template</div>
-                <div class="form-row">
-                    <div class="form-field">
-                        <div class="template-field-head">
-                            <label for="edit-template-${echoId}">Template</label>
-                            <button type="button" class="btn-sm template-preview-btn" onclick="previewTemplate(this)">Preview</button>
-                        </div>
-                        ${varChipsHtml}
-                        <textarea id="edit-template-${echoId}" name="template" rows="3" aria-describedby="edit-template-hint-${echoId}">${escapeHTML(template)}</textarea>
-                        <span class="hint" id="edit-template-hint-${echoId}">Jinja2 template. Use Preview to render against latest items.</span>
-                    </div>
-                </div>
-                <details class="template-vars">${varsInner}</details>
-            </div>
-            <div class="form-section">
-                <div class="form-section-title">3. Delivery &amp; Options</div>
-                <div class="form-row form-row--delivery" id="edit-digest-fields-${echoId}">
-                    <div class="form-field">
-                        <label for="edit-delivery-mode-${echoId}">Delivery mode</label>
-                        <select id="edit-delivery-mode-${echoId}" name="delivery_mode" onchange="toggleEditDest(${echoId})" aria-describedby="edit-delivery-hint-${echoId}">
-                            <option value="instant"${deliveryMode === 'instant' ? ' selected' : ''}>Instant (post each item as it arrives)</option>
-                            <option value="digest"${deliveryMode === 'digest' ? ' selected' : ''}>Digest (batch items into one email, sent hourly)</option>
-                            <option value="queue"${deliveryMode === 'queue' ? ' selected' : ''}>Auto-queue (schedule into the curation queue)</option>
-                            <option value="review"${deliveryMode === 'review' ? ' selected' : ''}>Review (stage in the queue as a draft for approval)</option>
-                        </select>
-                        <span class="hint" id="edit-delivery-hint-${echoId}">Digest mode is available for Email destinations only.</span>
-                    </div>
-                </div>
-                <div class="check-group">
-                    <div class="check-field">
-                        <input type="checkbox" id="edit-enabled-${echoId}" name="enabled" value="true"${enabled ? ' checked' : ''}>
-                        <label for="edit-enabled-${echoId}">Enabled</label>
-                    </div>
-                    <div class="check-field" id="edit-attach-image-fields-${echoId}">
-                        <input type="checkbox" id="edit-attach-img-${echoId}" name="attach_image" value="true"${attachImage ? ' checked' : ''} aria-describedby="edit-attach-img-hint-${echoId}">
-                        <label for="edit-attach-img-${echoId}">Attach image</label>
-                        <span class="hint" id="edit-attach-img-hint-${echoId}">Attach feed item images when supported by the destination.</span>
-                    </div>
-                </div>
-                <details class="echo-advanced-options"${hasAdvanced ? ' open' : ''}>
-                    <summary>Filters, content warning &amp; rate limits (optional)</summary>
-                    <div class="form-row">
-                        <div class="form-field form-field--wide">
-                            <label for="edit-filter-kw-${echoId}">Keyword filter</label>
-                            <input type="text" id="edit-filter-kw-${echoId}" name="filter_keywords" value="${escapeHTML(filterKeywords)}" placeholder="e.g. spoiler, tag:posse, author:jason" aria-describedby="edit-filter-kw-hint-${echoId}">
-                            <span class="hint" id="edit-filter-kw-hint-${echoId}">Comma-separated, case-insensitive; supports <code>tag:</code>, <code>author:</code>, <code>url:</code>, <code>content:</code>.</span>
-                        </div>
-                        <div class="form-field form-field--medium">
-                            <label for="edit-filter-mode-${echoId}">Filter mode</label>
-                            <select id="edit-filter-mode-${echoId}" name="filter_mode">
-                                <option value="exclude"${filterMode === 'exclude' ? ' selected' : ''}>Exclude matching items</option>
-                                <option value="include"${filterMode === 'include' ? ' selected' : ''}>Only include matching items</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-field form-field--wide">
-                            <label for="edit-cw-${echoId}">Content warning</label>
-                            <input type="text" id="edit-cw-${echoId}" name="content_warning" value="${escapeHTML(contentWarning)}" placeholder="e.g. Spoilers, US Politics" maxlength="500" aria-describedby="edit-cw-hint-${echoId}">
-                            <span class="hint" id="edit-cw-hint-${echoId}">Optional. Applied as spoiler text on Mastodon destinations; ignored by other destination types.</span>
-                        </div>
-                        <div class="form-field form-field--compact" id="edit-drip-fields-${echoId}">
-                            <label for="edit-drip-${echoId}">Max posts per hour</label>
-                            <input type="number" id="edit-drip-${echoId}" name="drip_limit" min="0" max="1000" value="${escapeHTML(dripLimit)}" style="max-width: 8rem;" aria-describedby="edit-drip-hint-${echoId}">
-                            <span class="hint" id="edit-drip-hint-${echoId}">0 = off. Excess items queue and release as the 1-hour window slides.</span>
-                        </div>
-                    </div>
-                </details>
-            </div>
-            <div class="form-row edit-actions">
-                <button type="button" class="btn-sm" onclick="cancelEdit(${echoId})">Cancel</button>
-                <button type="submit" class="btn-sm btn-primary">Save</button>
-            </div>
-        </form>
-    </td>`;
+    const feedSelect = document.getElementById('echo-feed');
+    if (feedSelect && feedId) feedSelect.value = feedId;
 
-    // Set selected values in dropdowns
-    const feedSelect = row.querySelector('select[name="feed_id"]');
-    if (feedSelect) feedSelect.value = feedId;
-    const mastoSelect = row.querySelector('select[name="account_id"]');
-    if (mastoSelect) mastoSelect.value = destId;
-    const emailSelect = row.querySelector('select[name="email_account_id"]');
-    if (emailSelect) emailSelect.value = destId;
-    const blueskySelect = row.querySelector('select[name="bluesky_account_id"]');
-    if (blueskySelect) blueskySelect.value = destId;
-    const microblogSelect = row.querySelector('select[name="microblog_account_id"]');
-    if (microblogSelect) microblogSelect.value = destId;
-    const matrixSelect = row.querySelector('select[name="matrix_account_id"]');
-    if (matrixSelect) matrixSelect.value = destId;
-    const discordSelect = row.querySelector('select[name="discord_account_id"]');
-    if (discordSelect) discordSelect.value = destId;
-    const telegramSelect = row.querySelector('select[name="telegram_account_id"]');
-    if (telegramSelect) telegramSelect.value = destId;
-    const webhookSelect = row.querySelector('select[name="webhook_account_id"]');
-    if (webhookSelect) webhookSelect.value = destId;
-    const githubSelect = row.querySelector('select[name="github_account_id"]');
-    if (githubSelect) githubSelect.value = destId;
-    const tumblrSelect = row.querySelector('select[name="tumblr_account_id"]');
-    if (tumblrSelect) tumblrSelect.value = destId;
+    const destSelect = document.getElementById('echo-destination');
+    if (destSelect && destType && destId) {
+        destSelect.value = `${destType}:${destId}`;
+    }
 
-    // Sync conditional rows to the echo's current delivery mode: without this
-    // a digest echo opens showing both "batch into one email" and "Max posts
-    // per hour", and the drip field only hides after the next onchange.
-    toggleEditDest(echoId);
+    const visSelect = document.getElementById('echo-visibility');
+    if (visSelect) visSelect.value = visibility;
+    const useMdCb = document.getElementById('echo-use-markdown');
+    if (useMdCb) useMdCb.checked = useMarkdown;
 
-    // innerHTML replacement above destroyed the focused Edit button; drop
-    // focus into the form it opened instead of leaving it on <body>.
-    row.querySelector('input, select, textarea')?.focus();
+    const emailHtmlCb = document.getElementById('echo-email-render-html');
+    if (emailHtmlCb) emailHtmlCb.checked = destType === 'email' && renderHtml;
+    const matrixHtmlCb = document.getElementById('echo-matrix-render-html');
+    if (matrixHtmlCb) matrixHtmlCb.checked = destType === 'matrix' && renderHtml;
+
+    const ghPathInput = document.getElementById('echo-github-path');
+    if (ghPathInput) ghPathInput.value = githubPath;
+    const ghCommitInput = document.getElementById('echo-github-commit');
+    if (ghCommitInput) ghCommitInput.value = githubCommit;
+
+    const tumblrStateSel = document.getElementById('echo-tumblr-state');
+    if (tumblrStateSel) tumblrStateSel.value = tumblrState;
+    const tumblrTagsInput = document.getElementById('echo-tumblr-tags');
+    if (tumblrTagsInput) tumblrTagsInput.value = tumblrTags;
+
+    const templateField = document.getElementById('echo-template');
+    if (templateField) {
+        templateField.value = template;
+        setEchoPresetHighlight(template);
+    }
+
+    const deliverySel = document.getElementById('echo-delivery-mode');
+    if (deliverySel) deliverySel.value = deliveryMode;
+
+    const enabledCb = document.getElementById('echo-enabled');
+    if (enabledCb) enabledCb.checked = enabled;
+    const attachCb = document.getElementById('echo-attach-image');
+    if (attachCb) attachCb.checked = attachImage;
+
+    const filterKwInput = document.getElementById('echo-filter-keywords');
+    if (filterKwInput) filterKwInput.value = filterKeywords;
+    const filterModeSel = document.getElementById('echo-filter-mode');
+    if (filterModeSel) filterModeSel.value = filterMode;
+    const cwInput = document.getElementById('echo-content-warning');
+    if (cwInput) cwInput.value = contentWarning;
+    const dripInput = document.getElementById('echo-drip-limit');
+    if (dripInput) dripInput.value = dripLimit;
+
+    const advDetails = document.getElementById('echo-advanced-options');
+    if (advDetails) {
+        const hasAdvanced = Boolean(
+            filterKeywords.trim()
+            || (destType === 'mastodon' && contentWarning.trim())
+            || (deliveryMode === 'instant' && Number(dripLimit) > 0)
+        );
+        advDetails.open = hasAdvanced;
+    }
+
+    syncEchoDestination();
+
+    drawer.open = true;
+    drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    destSelect?.focus();
 }
 
-function toggleDestFields() {
-    const destSelect = document.getElementById('destination-type');
+function syncEchoDestination() {
+    const destSelect = document.getElementById('echo-destination');
     if (!destSelect) return;
-    const destType = destSelect.value;
-    document.getElementById('mastodon-fields').style.display = destType === 'mastodon' ? '' : 'none';
-    document.getElementById('email-fields').style.display = destType === 'email' ? '' : 'none';
-    document.getElementById('bluesky-fields').style.display = destType === 'bluesky' ? '' : 'none';
-    document.getElementById('microblog-fields').style.display = destType === 'microblog' ? '' : 'none';
-    document.getElementById('matrix-fields').style.display = destType === 'matrix' ? '' : 'none';
-    document.getElementById('discord-fields').style.display = destType === 'discord' ? '' : 'none';
-    document.getElementById('telegram-fields').style.display = destType === 'telegram' ? '' : 'none';
-    document.getElementById('webhook-fields').style.display = destType === 'webhook' ? '' : 'none';
-    document.getElementById('github-fields').style.display = destType === 'github' ? '' : 'none';
-    const tumblrRow = document.getElementById('tumblr-fields');
-    if (tumblrRow) {
-        tumblrRow.style.display = destType === 'tumblr' ? '' : 'none';
-        tumblrRow.querySelectorAll('input, select').forEach((el) => {
-            el.disabled = tumblrRow.style.display === 'none';
+
+    const selectedOpt = destSelect.selectedOptions && destSelect.selectedOptions[0];
+    let destType = selectedOpt?.dataset.destType || '';
+    let destId = selectedOpt?.dataset.destId || '';
+    if ((!destType || !destId) && destSelect.value && destSelect.value.includes(':')) {
+        const parts = destSelect.value.split(':');
+        destType = parts[0];
+        destId = parts.slice(1).join(':');
+    }
+
+    const destTypeInput = document.getElementById('destination-type');
+    if (destTypeInput) destTypeInput.value = destType;
+
+    const destIdInput = document.getElementById('echo-destination-id');
+    if (destIdInput) {
+        const fieldName = ECHO_DEST_ID_FIELDS[destType] || 'account_id';
+        destIdInput.name = fieldName;
+        destIdInput.value = destId;
+    }
+
+    const scopedBlocks = {
+        mastodon: 'mastodon-fields',
+        email: 'email-fields',
+        matrix: 'matrix-fields',
+        github: 'github-fields',
+        tumblr: 'tumblr-fields',
+    };
+    Object.entries(scopedBlocks).forEach(([type, blockId]) => {
+        const block = document.getElementById(blockId);
+        if (!block) return;
+        const active = destType === type;
+        block.style.display = active ? '' : 'none';
+        block.querySelectorAll('input, select, textarea').forEach((el) => {
+            el.disabled = !active;
+        });
+    });
+
+    const cwBlock = document.getElementById('content-warning-fields');
+    if (cwBlock) {
+        const isMastodon = destType === 'mastodon';
+        cwBlock.style.display = isMastodon ? '' : 'none';
+        cwBlock.querySelectorAll('input, select, textarea').forEach((el) => {
+            el.disabled = !isMastodon;
         });
     }
-    const githubRow = document.getElementById('github-fields');
-    if (githubRow) {
-        githubRow.querySelectorAll('input, select').forEach((el) => {
-            el.disabled = githubRow.style.display === 'none';
-        });
+
+    const advSummary = document.getElementById('echo-advanced-summary');
+    if (advSummary) {
+        advSummary.textContent = destType === 'mastodon'
+            ? 'Filters, content warning & rate limits (optional)'
+            : 'Filters & rate limits (optional)';
     }
+
     const form = destSelect.closest('form') || document;
     const deliveryMode = form.querySelector('select[name="delivery_mode"]');
     const digestOption = deliveryMode?.querySelector('option[value="digest"]');
-    if (digestOption) digestOption.disabled = destType !== 'email';
+    if (digestOption) {
+        digestOption.disabled = destType !== 'email';
+        digestOption.hidden = destType !== 'email';
+    }
     if (deliveryMode && destType !== 'email' && deliveryMode.value === 'digest') {
         deliveryMode.value = 'instant';
     }
+
     const dripFields = document.getElementById('drip-fields');
     if (dripFields) {
-        dripFields.style.display = (deliveryMode && deliveryMode.value === 'instant') ? '' : 'none';
+        const showDrip = Boolean(deliveryMode && deliveryMode.value === 'instant');
+        dripFields.style.display = showDrip ? '' : 'none';
     }
+
     const attachRow = document.getElementById('attach-image-fields');
     const attachCb = document.getElementById('echo-attach-image') || form.querySelector('input[name="attach_image"]');
     if (attachRow) attachRow.style.display = destType === 'github' ? 'none' : '';
@@ -826,86 +715,25 @@ function toggleDestFields() {
         attachCb.disabled = destType === 'github';
         if (destType === 'github') attachCb.checked = false;
     }
-    form.querySelectorAll('input[name="render_html"]').forEach((cb) => {
-        const row = cb.closest('.dest-block, .form-row');
-        cb.disabled = !row || row.style.display === 'none';
-    });
-}
-if (document.getElementById('destination-type')) {
-    toggleDestFields();
 }
 
-function toggleEditDest(echoId) {
-    const destType = document.getElementById(`edit-dest-type-${echoId}`).value;
-    document.getElementById(`edit-mastodon-fields-${echoId}`).style.display = destType === 'mastodon' ? '' : 'none';
-    document.getElementById(`edit-email-fields-${echoId}`).style.display = destType === 'email' ? '' : 'none';
-    document.getElementById(`edit-bluesky-fields-${echoId}`).style.display = destType === 'bluesky' ? '' : 'none';
-    document.getElementById(`edit-microblog-fields-${echoId}`).style.display = destType === 'microblog' ? '' : 'none';
-    document.getElementById(`edit-matrix-fields-${echoId}`).style.display = destType === 'matrix' ? '' : 'none';
-    document.getElementById(`edit-discord-fields-${echoId}`).style.display = destType === 'discord' ? '' : 'none';
-    document.getElementById(`edit-telegram-fields-${echoId}`).style.display = destType === 'telegram' ? '' : 'none';
-    document.getElementById(`edit-webhook-fields-${echoId}`).style.display = destType === 'webhook' ? '' : 'none';
-    document.getElementById(`edit-github-fields-${echoId}`).style.display = destType === 'github' ? '' : 'none';
-    const tumblrEditRow = document.getElementById(`edit-tumblr-fields-${echoId}`);
-    if (tumblrEditRow) {
-        tumblrEditRow.style.display = destType === 'tumblr' ? '' : 'none';
-        tumblrEditRow.querySelectorAll('input, select').forEach((el) => {
-            el.disabled = tumblrEditRow.style.display === 'none';
-        });
-    }
-    // github path/commit inputs (and the account select) must not ride along
-    // onto another destination type: hidden inputs still submit, so disable
-    // everything in the github row whenever it is not the selected
-    // destination. The edit route also normalizes both to '' for non-github
-    // echoes — defense in depth against the stale-path leak.
-    const githubEditRow = document.getElementById(`edit-github-fields-${echoId}`);
-    if (githubEditRow) {
-        githubEditRow.querySelectorAll('input, select').forEach((el) => {
-            el.disabled = githubEditRow.style.display === 'none';
-        });
-    }
-    const digestFields = document.getElementById(`edit-digest-fields-${echoId}`);
-    // The delivery-mode row is always visible; digest is only selectable for
-    // email destinations, and the drip row applies to instant mode alone.
-    if (digestFields) digestFields.style.display = '';
-    const deliveryMode = digestFields?.querySelector('select[name="delivery_mode"]');
-    const digestOption = deliveryMode?.querySelector('option[value="digest"]');
-    if (digestOption) digestOption.disabled = destType !== 'email';
-    if (deliveryMode && destType !== 'email' && deliveryMode.value === 'digest') {
-        deliveryMode.value = 'instant';
-    }
-    const dripFields = document.getElementById(`edit-drip-fields-${echoId}`);
-    if (dripFields) {
-        dripFields.style.display = (deliveryMode && deliveryMode.value === 'instant') ? '' : 'none';
-    }
-    const attachEditRow = document.getElementById(`edit-attach-image-fields-${echoId}`);
-    const attachEditCb = attachEditRow?.querySelector('input[name="attach_image"]');
-    if (attachEditRow) attachEditRow.style.display = destType === 'github' ? 'none' : '';
-    if (attachEditCb) {
-        attachEditCb.disabled = destType === 'github';
-        if (destType === 'github') attachEditCb.checked = false;
-    }
-    // render_html checkboxes live in BOTH the email and Matrix edit rows;
-    // hidden ones still submit, so disable them to prevent a hidden row's
-    // stale state from overriding the visible checkbox.
-    document.querySelectorAll(
-        `#edit-email-fields-${echoId} input[name="render_html"], #edit-matrix-fields-${echoId} input[name="render_html"]`
-    ).forEach((cb) => {
-        const row = cb.closest('.dest-block, .form-row');
-        cb.disabled = !row || row.style.display === 'none';
-    });
+function toggleDestFields() {
+    syncEchoDestination();
+}
+
+if (document.getElementById('echo-destination')) {
+    syncEchoDestination();
 }
 
 function cancelEdit(echoId) {
-    const row = document.getElementById(`echo-row-${echoId}`);
-    if (row && editState.has(echoId)) {
-        row.innerHTML = editState.get(echoId);
-        editState.delete(echoId);
-        // The editor form vanished with the focused control inside it; return
-        // focus to the row's Edit button so keyboard users are not dumped to
-        // the top of the document.
-        row.querySelector('button')?.focus();
-    }
+    const drawer = document.getElementById('new-echo-drawer');
+    const returnEl = echoDrawerReturnFocusEl
+        || (echoId ? document.querySelector(`#echo-row-${echoId} .echo-edit-btn, #echo-row-${echoId} button`) : null);
+    echoDrawerReturnFocusEl = null;
+
+    resetEchoDrawerToCreate();
+    if (drawer) drawer.open = false;
+    returnEl?.focus();
 }
 
 function cancelFeedEdit(feedId) {
@@ -922,7 +750,7 @@ function cancelFeedEdit(feedId) {
 const TEMPLATE_PRESETS = {
     'title-link': '{{ title }} {{ link }}',
     'title-summary': '{% if summary %}{{ title }}\n\n{{ summary | truncate(200) }}\n\n{{ link }}{% else %}{{ title }} {{ link }}{% endif %}',
-    'micro-post': '{% if content %}{{ content | truncate(280) }}{% else %}{{ title }}{% endif %}{% if link %}\n\n{{ link }}{% endif %}{% if hashtags %}\n\n{{ hashtags }}{% endif %}',
+    'article-excerpt': '{{ title }}\n\n{{ (content or summary) | truncate(280) }}\n\nRead more: {{ link }}',
     'newsletter-html': '<h2><a href="{{ link }}">{{ title }}</a></h2>\n{{ content_html or summary }}',
 };
 
@@ -993,7 +821,7 @@ async function previewTemplate(btn) {
 
     const templateField = form.querySelector('textarea[name="template"]');
     const feedSelect = form.querySelector('select[name="feed_id"]');
-    const destSelect = form.querySelector('select[name="destination_type"]');
+    const destSelect = form.querySelector('[name="destination_type"]');
     const filterKeywordsInput = form.querySelector('input[name="filter_keywords"]');
     const filterModeSelect = form.querySelector('select[name="filter_mode"]');
     if (!templateField) return;

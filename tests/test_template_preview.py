@@ -460,7 +460,7 @@ class TestEchoesVariableChipsMarkup:
         ):
             assert f'data-var="{primary}"' in unescaped
         assert 'class="template-var-more-btn"' in raw_html
-        assert 'id="template-var-chips-html"' in raw_html
+        assert 'class="template-var-chip"' in raw_html
         # Every variable from available_variables() is present as a clickable chip
         for entry in available_variables():
             assert f'data-var="{entry["var"]}"' in unescaped

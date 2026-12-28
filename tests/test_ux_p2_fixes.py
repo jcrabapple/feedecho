@@ -292,7 +292,7 @@ class TestAccountsStatusCleanup:
 class TestEchoesForm:
     def test_destination_rows_are_server_side_hidden(self):
         page = _tpl("echoes.html")
-        for row_id in ("mastodon-fields", "email-fields", "bluesky-fields", "microblog-fields"):
+        for row_id in ("mastodon-fields", "email-fields", "matrix-fields", "github-fields", "tumblr-fields"):
             m = re.search(rf'id="{row_id}"(\s*style="display: none;")?', page)
             assert m, f"#{row_id} missing"
             # every row goes through the dest_hidden macro, no hardcoded style
@@ -314,7 +314,7 @@ class TestEchoesForm:
 
     def test_cw_hint_states_its_scope(self):
         page = _tpl("echoes.html")
-        assert "Applied as spoiler text on Mastodon destinations; ignored by other destination types." in page
+        assert "Applied as spoiler text on Mastodon destinations." in page
 
 
 # ---------------------------------------------------------------------------
@@ -362,8 +362,8 @@ class TestAppJsP2:
 
     def test_editEcho_syncs_conditional_rows_on_open(self):
         body = re.search(r"function editEcho\(.*?\n}", APP_JS, re.S).group(0)
-        assert "toggleEditDest(echoId)" in body, (
-            "editEcho must call toggleEditDest so digest echoes never show the drip field"
+        assert "syncEchoDestination()" in body, (
+            "editEcho must call syncEchoDestination so digest echoes never show the drip field"
         )
 
     def test_row_actions_reload_preserving_scroll(self):

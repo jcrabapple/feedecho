@@ -127,4 +127,4 @@ class TestFeedEditRowWidths:
         js = (REPO_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
         assert 'class="echo-edit-form feed-edit-form"' in js
         assert '<div class="form-full check-row">' in js
-        assert '<label class="form-full">Poke URL' in js
+        assert '<label class="form-full">Instant refresh URL' in js

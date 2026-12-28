@@ -2794,7 +2794,7 @@ def queue_edit(
     scheduled_at = scheduled_at.strip()
     norm_dt = as_utc_naive(scheduled_at)
     if not norm_dt:
-        raise HTTPException(status_code=400, detail="Invalid scheduled_at datetime")
+        raise HTTPException(status_code=400, detail="Please enter a valid scheduled date and time.")
     normalized_scheduled_at = norm_dt.strftime("%Y-%m-%d %H:%M:%S")
     should_retry = retry.strip().lower() in ("1", "true", "yes", "on")
 
@@ -2884,7 +2884,7 @@ def queue_approve(
     if raw_sched:
         norm_dt = as_utc_naive(raw_sched)
         if not norm_dt:
-            raise HTTPException(status_code=400, detail="Invalid scheduled_at datetime")
+            raise HTTPException(status_code=400, detail="Please enter a valid scheduled date and time.")
         explicit_slot = norm_dt.strftime("%Y-%m-%d %H:%M:%S")
 
     with get_db() as db:
@@ -2941,13 +2941,13 @@ def save_queue_settings(
     try:
         interval = int(queue_interval_minutes.strip())
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid queue_interval_minutes")
+        raise HTTPException(status_code=400, detail="Please enter a valid posting interval in minutes.")
     interval = max(15, min(10080, interval))
 
     try:
         tz_offset = int((tz_offset_minutes or "0").strip() or "0")
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid tz_offset_minutes")
+        raise HTTPException(status_code=400, detail="Invalid time zone offset. Please reload the page and try again.")
     tz_offset = max(-840, min(840, tz_offset))
 
     start_s = active_start.strip()
@@ -2976,7 +2976,7 @@ def save_queue_settings(
         _require_reader(db, uid)
         valid_dests = {d["value"] for d in _shout_destinations(uid)}
         if not dest_key or dest_key not in valid_dests:
-            raise HTTPException(status_code=400, detail="Invalid destination_key")
+            raise HTTPException(status_code=400, detail="Please select a valid connected destination.")
         db.execute(
             """
             INSERT INTO queue_settings (user_id, destination_key, queue_interval_minutes, queue_active_hours)
@@ -4925,6 +4925,7 @@ def add_webhook_account(
     name: str = Form(""),
     headers_text: str = Form(""),
     body_template: str = Form(""),
+    clear_body_template: str = Form(""),
 ):
     """Validate a generic webhook endpoint and store one account row for it.
 
@@ -4959,13 +4960,18 @@ def add_webhook_account(
         headers = webhook_parse_headers(headers_text)
     except ValueError as e:
         return _render_accounts_error(request, str(e))
-    try:
-        body_for_sql = webhook_normalize_body_template(body_template)
-    except ValueError as e:
-        return _render_accounts_error(request, str(e))
-    if webhook_is_clear_body(body_template):
+    want_clear_body = (
+        webhook_is_clear_body(body_template)
+        or clear_body_template.strip().lower() in ("1", "true", "yes", "on")
+    )
+    if want_clear_body:
         # Explicit clear, expressed in SQL as the sentinel value.
         body_for_sql = webhook_clear_body_sentinel
+    else:
+        try:
+            body_for_sql = webhook_normalize_body_template(body_template)
+        except ValueError as e:
+            return _render_accounts_error(request, str(e))
 
     display_name = name.strip()[:100] or "Webhook"
 
@@ -4990,7 +4996,7 @@ def add_webhook_account(
         # On INITIAL connect there is no conflict row, so the CASE never
         # fires — a fresh row must store '' for the clear sentinel, never
         # the literal '{}', or dispatch would send empty JSON objects.
-        if webhook_is_clear_body(body_template) and not existing:
+        if want_clear_body and not existing:
             body_for_sql = ""
         db.execute(
             """
@@ -5058,6 +5064,7 @@ def add_github_account(
     repo: str = Form(...),
     branch: str = Form("main"),
     token: str = Form(""),
+    clear_token: str = Form(""),
     name: str = Form(""),
     committer_name: str = Form(""),
     committer_email: str = Form(""),
@@ -5084,7 +5091,10 @@ def add_github_account(
 
     token = token or ""
     token_value = token.strip()
-    is_clear = token_value == "{}"
+    is_clear = (
+        token_value == "{}"
+        or clear_token.strip().lower() in ("1", "true", "yes", "on")
+    )
     encrypted_new = ""
     if token_value and not is_clear:
         # Live validation runs BEFORE and OUTSIDE the DB block: connect can
@@ -5378,6 +5388,7 @@ def rotate_account_credentials(
     bot_token: str = Form(""),
     url: str = Form(""),
     headers_text: str = Form(""),
+    clear_headers: str = Form(""),
 ):
     """Rotate credentials in place without deleting/recreating dependent echoes.
 
@@ -5445,10 +5456,11 @@ def rotate_account_credentials(
     elif dest_type == "webhook":
         raw_url = (url or credential).strip()
         raw_headers = headers_text or ""
-        if not raw_url and not raw_headers.strip():
+        want_clear_headers = clear_headers.strip().lower() in ("1", "true", "yes", "on")
+        if not raw_url and not raw_headers.strip() and not want_clear_headers:
             return _render_accounts_error(
                 request,
-                "Enter a new webhook URL or custom headers to update.",
+                "Enter a new webhook URL, enter custom headers, or check Clear stored headers.",
                 status_code=400,
             )
         normalized_wh_url = None
@@ -5458,7 +5470,9 @@ def rotate_account_credentials(
             except ValueError as e:
                 return _render_accounts_error(request, str(e), status_code=400)
         new_headers_json = None
-        if raw_headers.strip():
+        if want_clear_headers:
+            new_headers_json = "{}"
+        elif raw_headers.strip():
             if raw_headers.strip() == "{}":
                 new_headers_json = "{}"
             else:
@@ -7241,7 +7255,7 @@ def reader_compose(
                 if scheduled_at and scheduled_at.strip():
                     norm_dt = as_utc_naive(scheduled_at.strip())
                     if not norm_dt:
-                        raise HTTPException(status_code=400, detail="Invalid scheduled_at datetime")
+                        raise HTTPException(status_code=400, detail="Please enter a valid scheduled date and time.")
                     # Cap scheduling horizon to 365 days out
                     max_dt = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=365)
                     if norm_dt > max_dt:

@@ -661,8 +661,8 @@ class TestMicroblogRoutes:
             )
         r = multi_client.get("/echoes")
         assert r.status_code == 200
-        assert 'value="microblog"' in r.text
-        assert 'id="microblog-fields"' in r.text
+        assert 'optgroup label="Micro.blog"' in r.text
+        assert 'value="microblog:' in r.text
 
     def test_add_echo_with_microblog_destination(self, multi_client):
         with mock.patch(

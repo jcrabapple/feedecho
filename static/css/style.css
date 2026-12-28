@@ -3741,7 +3741,16 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     text-align: left;
 }
 .account-rotate-form label { font-size: 0.78rem; font-weight: 600; color: var(--text-muted); }
-.account-rotate-form input,
+.account-rotate-form label.checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+    margin-top: 0.15rem;
+}
+.account-rotate-form input:not([type="checkbox"]),
 .account-rotate-form textarea {
     width: 100%;
     box-sizing: border-box;
@@ -3753,6 +3762,11 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     font-size: 0.86rem;
     font-family: inherit;
     min-height: 42px;
+}
+.account-rotate-form input[type="checkbox"] {
+    width: auto;
+    min-height: auto;
+    margin: 0;
 }
 .account-rotate-form textarea { font-family: var(--font-mono); min-height: 64px; }
 .account-rotate-form input:focus,

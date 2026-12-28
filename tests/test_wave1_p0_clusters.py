@@ -437,20 +437,22 @@ class TestWave1BrowserRegressions:
         page.goto(f"{base}/echoes", 390, 844, theme="dark")
         metrics = page.eval(
             """(() => {
+                const drawer = document.getElementById('new-echo-drawer');
+                if (drawer) drawer.open = true;
                 const details = document.querySelector('details.template-vars');
                 if (details) details.open = true;
                 const swOpen = document.documentElement.scrollWidth;
                 editEcho(1);
                 const swEdit = document.documentElement.scrollWidth;
-                const editAlign = getComputedStyle(document.querySelector('.echo-edit-form')).textAlign;
-                const tdAlign = getComputedStyle(document.querySelector('#echo-row-1 td[colspan]')).textAlign;
-                return { swOpen, swEdit, editAlign, tdAlign };
+                const editAlign = getComputedStyle(document.querySelector('#echo-editor-form')).textAlign;
+                const drawerOpen = Boolean(document.getElementById('new-echo-drawer')?.open);
+                return { swOpen, swEdit, editAlign, drawerOpen };
             })()"""
         )
         assert metrics["swOpen"] <= 390, f"/echoes 390px overflow with template-vars open: {metrics}"
         assert metrics["swEdit"] <= 390, f"/echoes 390px overflow with editEcho open: {metrics}"
-        assert metrics["editAlign"] == "left"
-        assert metrics["tdAlign"] == "left"
+        assert metrics["drawerOpen"] is True
+        assert metrics["editAlign"] in ("left", "start")
 
         page.goto(f"{base}/echoes", 1440, 900, theme="dark")
         ws = page.eval("getComputedStyle(document.querySelector('.vars-table td:first-child')).whiteSpace")

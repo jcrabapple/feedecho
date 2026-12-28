@@ -11,7 +11,7 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=73">
+    <link rel="stylesheet" href="/static/css/style.css?v=74">
     <link rel="apple-touch-icon" href="/favicon.svg">
     <script>
     // Set theme before first paint to avoid flash. Three states stored in
@@ -40,12 +40,14 @@
         <div class="nav-links-wrap" id="nav-links-panel"{% if authed or MULTI %} popover="auto"{% endif %}>
         <div class="nav-links">
             {% if authed %}
+            {% if not (trial_pending and billing_enabled) %}
             <a href="/" {% if request.url.path == '/' %}aria-current="page" class="active"{% endif %}>Dashboard</a>
             <a href="/feeds" {% if request.url.path == '/feeds' %}aria-current="page" class="active"{% endif %}>Feeds</a>
             <a href="/reader" {% if request.url.path == '/reader' %}aria-current="page" class="active"{% endif %}>Reader</a>
             <a href="/accounts" {% if request.url.path == '/accounts' %}aria-current="page" class="active"{% endif %}>Destinations</a>
             <a href="/echoes" {% if request.url.path == '/echoes' %}aria-current="page" class="active"{% elif request.url.path == '/queue' or request.url.path.startswith('/echoes/') %}class="active"{% endif %}>Echoes</a>
             <a href="/history" {% if request.url.path == '/history' %}aria-current="page" class="active"{% endif %}>History</a>
+            {% endif %}
             {% elif MULTI %}
             <a href="/pricing" {% if request.url.path == '/pricing' %}aria-current="page" class="active"{% endif %}>Pricing</a>
             <a href="/login" {% if request.url.path == '/login' %}aria-current="page" class="active"{% endif %}>Log in</a>
@@ -126,6 +128,6 @@
         {% endif %}
     </footer>
     {% endif %}
-    <script src="/static/js/app.js?v=70"></script>
+    <script src="/static/js/app.js?v=71"></script>
 </body>
 </html>

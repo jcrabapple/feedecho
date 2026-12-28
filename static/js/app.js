@@ -144,9 +144,16 @@ async function retryFeedNow(feedId, btn) {
 }
 
 async function generatePokeUrl(feedId, btn) {
+    if (btn && btn.disabled) return;
     const input = document.getElementById(`poke-url-${feedId}`);
+    const origText = btn ? btn.textContent : '';
+    let succeeded = false;
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Working...';
+    }
     try {
-        const isRegen = input.value !== '';
+        const isRegen = input && input.value !== '';
         const body = new URLSearchParams();
         if (isRegen) body.set('regenerate', '1');
         const resp = await fetch(`/api/feeds/${feedId}/poke-token`, { method: 'POST', body });
@@ -156,15 +163,22 @@ async function generatePokeUrl(feedId, btn) {
             return;
         }
         if (data.success) {
-            input.value = data.poke_url;
-            input.select();
-            if (btn) btn.textContent = 'Regenerate';
+            if (input) {
+                input.value = data.poke_url;
+                if (typeof input.select === 'function') input.select();
+            }
+            succeeded = true;
             showStatus(btn, 'Poke URL generated', 'success');
         } else {
             showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate poke URL'), 'error');
         }
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = succeeded ? 'Regenerate' : origText;
+        }
     }
 }
 
@@ -830,6 +844,19 @@ function toggleDestFields() {
         const row = cb.closest('.dest-block, .form-row');
         cb.disabled = !row || row.style.display === 'none';
     });
+    const mode = deliveryMode ? deliveryMode.value : 'instant';
+    const htmlAllowed = (destType === 'email' || destType === 'matrix') && mode === 'instant';
+    const htmlPresetBtn = form.querySelector('.template-preset-btn[data-preset="newsletter-html"]');
+    if (htmlPresetBtn) {
+        htmlPresetBtn.disabled = !htmlAllowed;
+        if (htmlAllowed) {
+            htmlPresetBtn.removeAttribute('title');
+        } else {
+            htmlPresetBtn.title = 'Available only for instant Email and Matrix echoes.';
+            htmlPresetBtn.classList.remove('is-active');
+        }
+    }
+    invalidateTemplatePreview(form);
 }
 if (document.getElementById('destination-type')) {
     toggleDestFields();
@@ -894,6 +921,8 @@ function toggleEditDest(echoId) {
         const row = cb.closest('.dest-block, .form-row');
         cb.disabled = !row || row.style.display === 'none';
     });
+    const editForm = document.getElementById(`edit-dest-type-${echoId}`)?.closest('form');
+    if (editForm) invalidateTemplatePreview(editForm);
 }
 
 function cancelEdit(echoId) {
@@ -926,7 +955,65 @@ const TEMPLATE_PRESETS = {
     'newsletter-html': '<h2><a href="{{ link }}">{{ title }}</a></h2>\n{{ content_html or summary }}',
 };
 
+function clearActiveTemplatePresets(textarea) {
+    const field = textarea?.closest('.form-field');
+    if (!field) return;
+    field.querySelectorAll('.template-preset-btn.is-active').forEach((btn) => {
+        btn.classList.remove('is-active');
+    });
+}
+
+const PREVIEW_INVALIDATING_FIELDS = new Set([
+    'destination_type',
+    'feed_id',
+    'template',
+    'filter_keywords',
+    'filter_mode',
+]);
+
+function invalidateTemplatePreview(formOrEl) {
+    if (!formOrEl) return;
+    const form = formOrEl.tagName === 'FORM'
+        ? formOrEl
+        : (typeof formOrEl.closest === 'function' ? formOrEl.closest('form') : null);
+    if (!form) return;
+    form.querySelectorAll('.template-preview').forEach((box) => box.remove());
+}
+
+function markTemplateCaretTouched(e) {
+    const target = e.target;
+    if (target && target.matches && target.matches('textarea[name="template"]')) {
+        target.dataset.caretTouched = '1';
+    }
+}
+
+// Track deliberate caret movement (click/keyup/select), not bare focus,
+// so Tab-focusing a textarea at index 0 still appends chips at the end.
+document.addEventListener('click', markTemplateCaretTouched);
+document.addEventListener('keyup', markTemplateCaretTouched);
+document.addEventListener('select', markTemplateCaretTouched);
+
+document.addEventListener('input', (e) => {
+    const target = e.target;
+    if (!target || !target.name) return;
+    if (target.matches && target.matches('textarea[name="template"]')) {
+        clearActiveTemplatePresets(target);
+    }
+    if (PREVIEW_INVALIDATING_FIELDS.has(target.name)) {
+        invalidateTemplatePreview(target);
+    }
+});
+
+document.addEventListener('change', (e) => {
+    const target = e.target;
+    if (!target || !target.name) return;
+    if (PREVIEW_INVALIDATING_FIELDS.has(target.name)) {
+        invalidateTemplatePreview(target);
+    }
+});
+
 function applyTemplatePreset(btn) {
+    if (btn.disabled) return;
     const key = btn.dataset.preset;
     const preset = TEMPLATE_PRESETS[key];
     if (typeof preset !== 'string') return;
@@ -936,12 +1023,23 @@ function applyTemplatePreset(btn) {
     if (!textarea) return;
 
     textarea.value = preset;
+    delete textarea.dataset.caretTouched;
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
 
     const group = btn.closest('.template-presets');
     if (group) {
         group.querySelectorAll('.template-preset-btn').forEach((other) => {
             other.classList.toggle('is-active', other === btn);
+        });
+    }
+
+    if (key === 'newsletter-html') {
+        const form = btn.closest('form') || document;
+        form.querySelectorAll('#echo-email-render-html, #echo-matrix-render-html').forEach((cb) => {
+            const row = cb.closest('.dest-block, .form-row');
+            if (!cb.disabled && row && row.style.display !== 'none') {
+                cb.checked = true;
+            }
         });
     }
 }
@@ -965,12 +1063,23 @@ function insertTemplateVar(btn) {
     if (!textarea) return;
 
     const token = btn.dataset.var || btn.textContent || '';
+    if (!token) return;
     const value = textarea.value || '';
-    const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
-    const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+    const caretTouched = textarea.dataset.caretTouched === '1';
+    const start = caretTouched && typeof textarea.selectionStart === 'number'
+        ? textarea.selectionStart
+        : value.length;
+    const end = caretTouched && typeof textarea.selectionEnd === 'number'
+        ? textarea.selectionEnd
+        : start;
 
-    textarea.value = value.slice(0, start) + token + value.slice(end);
-    const caret = start + token.length;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+    const suffix = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+    textarea.value = before + prefix + token + suffix + after;
+    const caret = before.length + prefix.length + token.length;
+    textarea.dataset.caretTouched = '1';
     textarea.focus();
     textarea.setSelectionRange(caret, caret);
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
@@ -987,7 +1096,12 @@ function toggleMoreTemplateVars(btn) {
     btn.textContent = willOpen ? 'Fewer variables' : 'More variables';
 }
 
+let previewTemplateReqSeq = 0;
+const _previewBoxSeq = new WeakMap();
+const _previewBtnSeq = new WeakMap();
+
 async function previewTemplate(btn) {
+    if (!btn || btn.disabled) return;
     const form = btn.closest('form');
     if (!form) return;
 
@@ -1017,6 +1131,13 @@ async function previewTemplate(btn) {
         box.setAttribute('aria-live', 'polite');
         previewHost.appendChild(box);
     }
+
+    const reqSeq = ++previewTemplateReqSeq;
+    _previewBoxSeq.set(box, reqSeq);
+    _previewBtnSeq.set(btn, reqSeq);
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Previewing...';
     box.innerHTML = '<p class="hint">Rendering against latest feed items...</p>';
 
     const body = new FormData();
@@ -1034,9 +1155,11 @@ async function previewTemplate(btn) {
 
     try {
         const resp = await fetch('/api/preview', { method: 'POST', body });
-        const data = await resp.json();
-        if (!resp.ok || !data.success) {
-            box.innerHTML = `<p class="preview-error">${escapeHTML(data.error || resp.statusText)}</p>`;
+        const data = await parseActionResponse(resp);
+        if (_previewBoxSeq.get(box) !== reqSeq) return;
+        if (!resp.ok || !data || !data.success) {
+            const msg = getActionErrorMessage(resp, data, 'Preview failed');
+            box.innerHTML = `<p class="preview-error">${escapeHTML(msg)}</p>`;
             return;
         }
         if (!data.items || data.items.length === 0) {
@@ -1097,7 +1220,13 @@ async function previewTemplate(btn) {
 
         box.innerHTML = headerHtml + `<div class="preview-cards">${cardsHtml}</div>`;
     } catch (e) {
+        if (_previewBoxSeq.get(box) !== reqSeq) return;
         box.innerHTML = `<p class="preview-error">${escapeHTML('Request failed: ' + e.message)}</p>`;
+    } finally {
+        if (_previewBtnSeq.get(btn) === reqSeq) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
     }
 }
 
@@ -1753,7 +1882,6 @@ async function readerSubmitMute(form) {
 
         document.getElementById('reader-mute-dialog')?.close();
         readerMuteUndoToast(phrase, data.affected_feed_ids);
-        reloadPreservingScroll();
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {
@@ -1892,8 +2020,11 @@ function readerInsertCommentary() {
 }
 
 async function readerSubmitCompose(form, isEnqueue = false) {
-    const btn = isEnqueue ? document.getElementById('compose-queue-btn') : document.getElementById('compose-submit-btn');
-    if (!btn || btn.disabled) return false;
+    const submitBtn = document.getElementById('compose-submit-btn');
+    const queueBtn = document.getElementById('compose-queue-btn');
+    const btn = isEnqueue ? queueBtn : submitBtn;
+    const siblingBtn = isEnqueue ? submitBtn : queueBtn;
+    if (!btn || btn.disabled || (siblingBtn && siblingBtn.disabled)) return false;
 
     const checkedBoxes = Array.from(document.querySelectorAll('#compose-destinations input[type="checkbox"]:checked'));
     if (!checkedBoxes.length) {
@@ -1929,7 +2060,11 @@ async function readerSubmitCompose(form, isEnqueue = false) {
         enqueue: isEnqueue ? '1' : '0',
     });
 
+    const origText = btn.textContent;
+    const siblingWasDisabled = siblingBtn ? siblingBtn.disabled : false;
     btn.disabled = true;
+    btn.textContent = isEnqueue ? 'Queueing...' : 'Posting...';
+    if (siblingBtn) siblingBtn.disabled = true;
     const resultsContainer = document.getElementById('compose-results');
     resultsContainer.style.display = 'none';
     resultsContainer.innerHTML = '';
@@ -1974,6 +2109,8 @@ async function readerSubmitCompose(form, isEnqueue = false) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     } finally {
         btn.disabled = false;
+        btn.textContent = origText;
+        if (siblingBtn) siblingBtn.disabled = siblingWasDisabled;
     }
     return false;
 }
@@ -1988,7 +2125,50 @@ async function queuePostNow(postId, btn) {
         }
         if (data.success) {
             const row = document.getElementById(`queue-row-${postId}`);
+            const tbody = row && row.parentElement && row.parentElement.tagName === 'TBODY'
+                ? row.parentElement
+                : (typeof document.querySelector === 'function'
+                    ? document.querySelector('.queue-page .data-table tbody, .data-table tbody')
+                    : null);
+            const tableWrapper = (row && typeof row.closest === 'function' ? row.closest('.data-table-wrapper') : null)
+                || (typeof document.querySelector === 'function'
+                    ? document.querySelector('.queue-page .data-table-wrapper, .data-table-wrapper')
+                    : null);
             if (row) row.remove();
+            if (tbody || tableWrapper) {
+                const remaining = tbody && typeof tbody.querySelectorAll === 'function'
+                    ? tbody.querySelectorAll('tr').length
+                    : 0;
+                const countPill = typeof document.querySelector === 'function'
+                    ? document.querySelector('.queue-page .count-pill, .count-pill')
+                    : null;
+                if (remaining > 0) {
+                    if (countPill) countPill.textContent = String(remaining);
+                } else {
+                    if (countPill) countPill.remove();
+                    if (tableWrapper) {
+                        const empty = document.createElement('p');
+                        empty.className = 'empty-state';
+                        empty.appendChild(document.createTextNode('No posts scheduled in the queue. Turn on auto-queue in '));
+                        const echoesLink = document.createElement('a');
+                        echoesLink.href = '/echoes';
+                        echoesLink.textContent = 'Echoes';
+                        empty.appendChild(echoesLink);
+                        empty.appendChild(document.createTextNode(' or open '));
+                        const readerLink = document.createElement('a');
+                        readerLink.href = '/reader';
+                        readerLink.textContent = 'Reader';
+                        empty.appendChild(readerLink);
+                        empty.appendChild(document.createTextNode(' to compose and queue posts.'));
+                        if (typeof tableWrapper.replaceWith === 'function') {
+                            tableWrapper.replaceWith(empty);
+                        } else if (tableWrapper.parentElement) {
+                            tableWrapper.parentElement.insertBefore(empty, tableWrapper);
+                            tableWrapper.remove();
+                        }
+                    }
+                }
+            }
             readerToast('Post dispatched successfully' + (data.post_url ? ' — view in History' : ''));
         } else {
             showStatus(btn, getActionErrorMessage(resp, data, 'Post failed'), 'error');
@@ -2382,30 +2562,85 @@ function readerUndoToast(ids) {
     setTimeout(() => { toast.remove(); sessionStorage.removeItem('feedecho-reader-undo'); }, 5000);
 }
 
+let _readerMuteToastEl = null;
+let _readerMuteReloadTimer = null;
+let _readerMutePending = [];
+let _readerMuteGen = 0;
+
 function readerMuteUndoToast(phrase, feedIds) {
+    _readerMuteGen += 1;
+    const myGen = _readerMuteGen;
+    _readerMutePending.push({ phrase, feedIds: feedIds || [] });
+    if (_readerMuteReloadTimer !== null) {
+        clearTimeout(_readerMuteReloadTimer);
+        _readerMuteReloadTimer = null;
+    }
+    if (_readerMuteToastEl) {
+        _readerMuteToastEl.remove();
+        _readerMuteToastEl = null;
+    }
     const toast = document.createElement('div');
     toast.className = 'reader-undo-toast';
     toast.setAttribute('role', 'status');
-    toast.appendChild(document.createTextNode(`Muted "${phrase}"`));
+    const count = _readerMutePending.length;
+    const label = count === 1 ? `Muted "${phrase}"` : `Muted ${count} phrases`;
+    toast.appendChild(document.createTextNode(label));
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Undo';
+    let undone = false;
     btn.onclick = async () => {
+        if (undone || btn.disabled) return;
+        undone = true;
+        btn.disabled = true;
+        const batch = _readerMutePending.slice();
+        _readerMutePending = [];
+        _readerMuteGen += 1;
+        const undoGen = _readerMuteGen;
+        if (_readerMuteReloadTimer !== null) {
+            clearTimeout(_readerMuteReloadTimer);
+            _readerMuteReloadTimer = null;
+        }
+        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
         toast.remove();
-        try {
-            await fetch('/api/reader/unmute', {
-                method: 'POST',
-                body: new URLSearchParams({ phrase, feed_ids: (feedIds || []).join(',') }),
-            });
-            reloadPreservingScroll();
-        } catch (e) {
+        let failed = 0;
+        for (const entry of batch) {
+            try {
+                const resp = await fetch('/api/reader/unmute', {
+                    method: 'POST',
+                    body: new URLSearchParams({
+                        phrase: entry.phrase,
+                        feed_ids: (entry.feedIds || []).join(','),
+                    }),
+                });
+                if (!resp || !resp.ok) failed += 1;
+            } catch (e) {
+                failed += 1;
+            }
+        }
+        if (failed > 0 && typeof showStatus === 'function') {
+            showStatus(
+                document.querySelector('.reader') || document.body,
+                `Failed to undo ${failed} mute${failed === 1 ? '' : 's'}.`,
+                'error'
+            );
+        }
+        if (_readerMuteGen === undoGen && failed === 0) {
             reloadPreservingScroll();
         }
     };
     toast.appendChild(btn);
     document.body.appendChild(toast);
+    _readerMuteToastEl = toast;
     readerSyncDrawerViewport();
-    setTimeout(() => { toast.remove(); }, 6000);
+    _readerMuteReloadTimer = setTimeout(() => {
+        if (_readerMuteGen !== myGen) return;
+        _readerMuteReloadTimer = null;
+        _readerMutePending = [];
+        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
+        toast.remove();
+        if (!undone) reloadPreservingScroll();
+    }, 6000);
 }
 
 async function readerUndo(ids) {
@@ -2566,6 +2801,8 @@ function readerLoadBody(details) {
     if (!content || content.dataset.loaded === '1') return;
     const itemId = content.dataset.itemId;
     if (!itemId) return;
+    const prevErr = content.querySelector('.reader-body-error');
+    if (prevErr) prevErr.remove();
     content.dataset.loaded = '1';
     content.classList.add('is-loading');
     // Announce the body arrival: scoped to this one item (set live only while
@@ -2574,7 +2811,28 @@ function readerLoadBody(details) {
     fetch(`/api/reader/${itemId}/body`)
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((d) => { readerRenderPlainParagraphs(content, d.content || ''); content.classList.remove('is-loading'); })
-        .catch(() => { content.dataset.loaded = '0'; content.classList.remove('is-loading'); });
+        .catch(() => {
+            content.dataset.loaded = '0';
+            content.classList.remove('is-loading');
+            const staleErr = content.querySelector('.reader-body-error');
+            if (staleErr) staleErr.remove();
+            const errBox = document.createElement('div');
+            errBox.className = 'action-status action-status-error reader-body-error';
+            errBox.setAttribute('role', 'alert');
+            const msg = document.createElement('span');
+            msg.textContent = 'Could not load full article body. ';
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'btn-sm reader-body-retry';
+            retryBtn.textContent = 'Retry';
+            retryBtn.onclick = () => {
+                errBox.remove();
+                readerLoadBody(details);
+            };
+            errBox.appendChild(msg);
+            errBox.appendChild(retryBtn);
+            content.appendChild(errBox);
+        });
 }
 
 document.addEventListener('toggle', (e) => {
@@ -2814,11 +3072,19 @@ async function readerLoadMore(btn) {
 // (server re-validates; this keeps irreversible admin deletes two-step).
 function adminConfirmDelete(form) {
     var email = (form.dataset.email || '').trim();
-    var typed = ((form.querySelector('[name="confirm_text"]') || {}).value || '').trim().toUpperCase();
+    var input = form.querySelector('[name="confirm_text"]');
+    var typed = ((input || {}).value || '').trim().toUpperCase();
     if (typed !== 'DELETE') {
-        // Wrong or empty token: nothing is submitted; the confirm dialog is
-        // the only feedback channel allowed here (UX pin: no alert()).
-        return confirm('Type DELETE (in capitals) in the box to delete ' + email + '. Nothing will be deleted yet.');
+        var submitBtn = form.querySelector('button[type="submit"], button');
+        showStatus(
+            submitBtn,
+            'Type DELETE to confirm deleting ' + (email || 'this user') + '.',
+            'error'
+        );
+        if (input && typeof input.focus === 'function') {
+            input.focus();
+        }
+        return false;
     }
     return confirm('Permanently delete ' + email + ' and ALL their data (feeds, echoes, destinations, post history)? This cannot be undone.');
 }

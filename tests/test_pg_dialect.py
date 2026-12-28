@@ -862,8 +862,8 @@ class TestAppOnPostgres:
             page = c.get("/history")
             dash = c.get("/")
         assert page.status_code == 200
-        assert "Queued" in page.text
-        assert "held for drip rate limit" in page.text
+        assert "Drip-waiting" in page.text
+        assert "held for hourly drip limit" in page.text
         assert '<span class="badge badge-danger">Failed</span>' not in page.text
         # The filter received a psycopg datetime and rendered a valid ISO
         # attribute (this is the crash path the test exists to cover).
@@ -873,7 +873,8 @@ class TestAppOnPostgres:
             r'datetime="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"', page.text
         )
         assert dash.status_code == 200
-        assert "Queued" in dash.text
+        assert "Drip-waiting" in dash.text
+        assert "held for hourly drip limit" in dash.text
 
     def test_history_filters_on_pg(self, pg_env, monkeypatch):
         """The filter queries (issue #16) must hold on Postgres too.

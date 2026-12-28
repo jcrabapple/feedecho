@@ -286,10 +286,49 @@ input[type="checkbox"]:disabled {
     box-shadow: inset 0 -2px 0 var(--primary);
 }
 .nav-links a:focus-visible,
+.nav-utility-links a:focus-visible,
 .nav-brand:focus-visible {
     outline: 2px solid var(--primary);
     outline-offset: 2px;
     border-radius: var(--radius-sm);
+}
+
+/* Right-side utility links (Settings, Admin) separated from primary nav */
+.nav-utility-links {
+    display: flex;
+    align-items: center;
+    gap: 0.2rem;
+    margin-left: 0.35rem;
+    padding-left: 0.65rem;
+    border-left: 1px solid var(--border);
+}
+.nav-utility-links a {
+    color: var(--text-muted);
+    text-decoration: none;
+    font-size: 0.84rem;
+    font-weight: 500;
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--radius-sm);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    transition: color 0.15s ease, background 0.15s ease;
+    white-space: nowrap;
+}
+.nav-utility-links a:hover {
+    color: var(--text);
+    background: var(--surface-light);
+}
+.nav-utility-links a.active {
+    color: var(--primary);
+    background: var(--primary-wash);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--primary);
+}
+.nav-utility-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
 }
 
 /* Skip link */
@@ -492,6 +531,53 @@ h2 {
     font-size: 0.76rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+}
+
+/* Compact page sub-navigation switcher (e.g. Echoes / Curation Queue) */
+.page-subnav {
+    display: inline-flex;
+    align-items: stretch;
+    margin-top: 0.8rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+}
+.subnav-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 38px;
+    padding: 0.35rem 0.9rem;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    text-decoration: none;
+    border-right: 1px solid var(--border-subtle);
+    transition: background 0.12s ease, color 0.12s ease;
+    white-space: nowrap;
+}
+.subnav-tab:last-child { border-right: 0; }
+.subnav-tab:hover {
+    background: var(--surface-light);
+    color: var(--text);
+    text-decoration: none;
+}
+.subnav-tab.active {
+    background: var(--primary-wash);
+    color: var(--primary);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--primary);
+}
+.subnav-tab.active .count-pill {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-contrast);
+}
+.subnav-tab:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset-inset);
 }
 
 /* Section header with optional right link */
@@ -1562,6 +1648,48 @@ a.stat-card:hover {
         border-color: color-mix(in srgb, var(--primary) 35%, transparent);
         font-weight: 600;
         box-shadow: inset 3px 0 0 var(--primary);
+    }
+    .nav-utility-links {
+        margin-left: 0;
+        padding-left: 0;
+        border-left: 0;
+        margin-top: 0.5rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid var(--border-subtle);
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.35rem;
+        align-items: stretch;
+    }
+    .nav-utility-links a {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        padding: 0.45rem 0.75rem;
+        font-size: 0.9rem;
+        border-radius: var(--radius-sm);
+        background: var(--surface-light);
+        border: 1px solid transparent;
+    }
+    .nav-utility-links a:only-child {
+        grid-column: 1 / -1;
+    }
+    .nav-utility-links a.active,
+    .nav-utility-links a[aria-current="page"] {
+        color: var(--primary);
+        background: var(--primary-wash);
+        border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+        font-weight: 600;
+        box-shadow: inset 3px 0 0 var(--primary);
+    }
+    .page-subnav {
+        display: flex;
+        width: 100%;
+    }
+    .subnav-tab {
+        flex: 1 1 0;
+        justify-content: center;
+        min-height: 44px;
     }
     #billing { scroll-margin-top: 1rem; }
 

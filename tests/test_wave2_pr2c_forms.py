@@ -1009,11 +1009,11 @@ class TestPr2cBrowser:
         assert acct_metrics["hasStars"] is False
         assert acct_metrics["scrollW"] <= 390
 
-        # 4. /history at 390x844: Account cell scrollWidth <= clientWidth & empty cells hidden
+        # 4. /history at 390x844: Destination cell scrollWidth <= clientWidth & empty cells hidden
         page.goto(f"{base}/history", 390, 844, theme="dark")
         hist_metrics = page.eval(
             """(() => {
-                const acctCells = Array.from(document.querySelectorAll('.data-table td[data-label="Account"]'));
+                const acctCells = Array.from(document.querySelectorAll('.data-table td[data-label="Destination"]'));
                 const overflows = acctCells.filter(td => td.scrollWidth > td.clientWidth + 1).length;
                 const emptyDisplays = Array.from(document.querySelectorAll('.data-table td.cell-empty')).map(td => getComputedStyle(td).display);
                 return {

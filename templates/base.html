@@ -11,7 +11,7 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=72">
+    <link rel="stylesheet" href="/static/css/style.css?v=73">
     <link rel="apple-touch-icon" href="/favicon.svg">
     <script>
     // Set theme before first paint to avoid flash. Three states stored in
@@ -43,21 +43,26 @@
             <a href="/" {% if request.url.path == '/' %}aria-current="page" class="active"{% endif %}>Dashboard</a>
             <a href="/feeds" {% if request.url.path == '/feeds' %}aria-current="page" class="active"{% endif %}>Feeds</a>
             <a href="/reader" {% if request.url.path == '/reader' %}aria-current="page" class="active"{% endif %}>Reader</a>
-            <a href="/queue" {% if request.url.path == '/queue' %}aria-current="page" class="active"{% endif %}>Queue</a>
-            <a href="/accounts" {% if request.url.path == '/accounts' %}aria-current="page" class="active"{% endif %}>Accounts</a>
-            <a href="/echoes" {% if request.url.path == '/echoes' %}aria-current="page" class="active"{% endif %}>Echoes</a>
+            <a href="/accounts" {% if request.url.path == '/accounts' %}aria-current="page" class="active"{% endif %}>Destinations</a>
+            <a href="/echoes" {% if request.url.path == '/echoes' %}aria-current="page" class="active"{% elif request.url.path == '/queue' or request.url.path.startswith('/echoes/') %}class="active"{% endif %}>Echoes</a>
             <a href="/history" {% if request.url.path == '/history' %}aria-current="page" class="active"{% endif %}>History</a>
-            <a href="/settings" {% if request.url.path == '/settings' %}aria-current="page" class="active"{% endif %}>Settings</a>
-            <a href="/howto" {% if request.url.path == '/howto' %}aria-current="page" class="active"{% endif %}>How To</a>
-            {% if MULTI and is_admin %}
-            <a href="/admin" {% if request.url.path == '/admin' %}aria-current="page" class="active"{% endif %}>Admin</a>
-            {% endif %}
             {% elif MULTI %}
             <a href="/pricing" {% if request.url.path == '/pricing' %}aria-current="page" class="active"{% endif %}>Pricing</a>
             <a href="/login" {% if request.url.path == '/login' %}aria-current="page" class="active"{% endif %}>Log in</a>
             <a href="/register" {% if request.url.path == '/register' %}aria-current="page" class="active"{% endif %}>Sign up</a>
             {% endif %}
         </div>
+        {% if authed %}
+        <div class="nav-utility-links">
+            <a href="/settings" {% if request.url.path == '/settings' %}aria-current="page" class="active"{% endif %}>
+                <svg class="icon nav-utility-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>Settings</span>
+            </a>
+            {% if MULTI and is_admin %}
+            <a href="/admin" {% if request.url.path == '/admin' %}aria-current="page" class="active"{% endif %}>Admin</a>
+            {% endif %}
+        </div>
+        {% endif %}
         </div>
         <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch theme" title="Switch theme">◐</button>
         <span class="sr-only" id="theme-mode-live" aria-live="polite"></span>

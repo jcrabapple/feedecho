@@ -33,8 +33,19 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
-from jinja2 import TemplateSyntaxError, nodes
+from jinja2 import TemplateSyntaxError, nodes, pass_environment, pass_eval_context
+from jinja2.compiler import CodeGenerator
 from jinja2.exceptions import SecurityError
+from jinja2.filters import (
+    do_batch as _jinja_do_batch,
+    do_center as _jinja_do_center,
+    do_format as _jinja_do_format,
+    do_indent as _jinja_do_indent,
+    do_slice as _jinja_do_slice,
+    do_tojson as _jinja_do_tojson,
+    do_wordwrap as _jinja_do_wordwrap,
+    make_attrgetter as _jinja_make_attrgetter,
+)
 from jinja2.sandbox import SandboxedEnvironment
 
 # A post is at most a few KB (Mastodon 500, Bluesky 300, Matrix 32K, email a
@@ -43,17 +54,26 @@ from jinja2.sandbox import SandboxedEnvironment
 # string in ~0.2s, and `{% set a = 'A' * 100000 %}{{ a * 100000 }}` requests
 # 10 GB. The multiplication is evaluated before any output cap could catch it,
 # so it must be bounded at the operator.
-_MAX_REPEAT = 100_000        # max chars/items a single `*` may produce
-_MAX_INT_BITS = 1_024        # max combined bit length for integer `*`
+_MAX_REPEAT = 100_000        # max chars/items a single `*`, `+`, `~`, or filter may produce
+_MAX_INT_BITS = 1_024        # max combined bit length for integer `*` / `+`
 _MAX_RANGE = 100             # max items a single range() call may produce
 _MAX_RANGE_ITERATIONS = 500  # max cumulative range() items per render
+_MAX_LOOP_ITERATIONS = 500   # max cumulative {% for %} iterations per render
 _MAX_LOOP_DEPTH = 2          # max nested {% for %} depth
 _MAX_OUTPUT = 1_000_000      # max rendered output chars (backstop)
+_MAX_JSON_INDENT = 100       # max indent width for | tojson
 
-# Per-render counter for cumulative range() items so concurrent requests never
-# share mutable state on the global `env` instance.
+# Per-render counters so concurrent requests never share mutable state on
+# the global `env` instance.
 _render_range_budget: ContextVar[list[int] | None] = ContextVar(
     "_render_range_budget", default=None
+)
+_render_loop_budget: ContextVar[list[int] | None] = ContextVar(
+    "_render_loop_budget", default=None
+)
+
+_PRINTF_SPEC_RE = re.compile(
+    r"%(?:\([^)]+\))?[#0\- +]*(\*|\d+)?(?:\.(\*|\d+))?[hlL]?([diouxXeEfFgGcrsa%])"
 )
 
 
@@ -87,13 +107,108 @@ def _capped_range(*args):
     return r
 
 
+class _CappedIterable:
+    """Iterable wrapper that charges each yielded item against ``_render_loop_budget``."""
+
+    def __init__(self, iterable):
+        self._iterable = iterable
+
+    def __len__(self):
+        return len(self._iterable)
+
+    def __iter__(self):
+        counter = _render_loop_budget.get()
+        for item in self._iterable:
+            if counter is not None:
+                counter[0] += 1
+                if counter[0] > _MAX_LOOP_ITERATIONS:
+                    raise SecurityError(
+                        f"Template exceeded the {_MAX_LOOP_ITERATIONS}-iteration "
+                        "per-render loop budget"
+                    )
+            yield item
+
+
+def _guard_printf(fmt: str, args) -> None:
+    """Reject printf-style formatting that would exceed ``_MAX_REPEAT`` before running ``%``."""
+    spec_count = 0
+    explicit_width_sum = 0
+    uses_star = False
+    for match in _PRINTF_SPEC_RE.finditer(fmt):
+        if match.group(3) == "%":
+            continue
+        spec_count += 1
+        for group in (match.group(1), match.group(2)):
+            if group == "*":
+                uses_star = True
+            elif group is not None:
+                val = int(group)
+                if val > _MAX_REPEAT:
+                    raise SecurityError(
+                        f"Template format width/precision {val} exceeds the {_MAX_REPEAT}-char cap"
+                    )
+                explicit_width_sum += val
+    if len(fmt) + explicit_width_sum > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template format output exceeds the {_MAX_REPEAT}-char cap"
+        )
+    if uses_star:
+        star_candidates = args if isinstance(args, (tuple, list)) else (args,)
+        for val in star_candidates:
+            if isinstance(val, int) and abs(val) > _MAX_REPEAT:
+                raise SecurityError(
+                    f"Template dynamic format width exceeds the {_MAX_REPEAT}-char cap"
+                )
+    if spec_count:
+        if isinstance(args, dict):
+            arg_vals = args.values()
+        elif isinstance(args, tuple):
+            arg_vals = args
+        else:
+            arg_vals = (args,)
+        max_arg_len = 0
+        for val in arg_vals:
+            if isinstance(val, (str, bytes, list, tuple, dict)):
+                max_arg_len = max(max_arg_len, len(val))
+        if len(fmt) + spec_count * max_arg_len > _MAX_REPEAT:
+            raise SecurityError(
+                f"Template format output would exceed the {_MAX_REPEAT}-char cap"
+            )
+
+
+def _capped_output_concat(parts) -> str:
+    """Bounded ``Environment.concat`` for buffered blocks (e.g. ``{% set %}``)."""
+    collected: list[str] = []
+    total = 0
+    for part in parts:
+        total += len(part)
+        if total > _MAX_OUTPUT:
+            raise SecurityError(
+                f"Template output exceeded the {_MAX_OUTPUT}-char cap"
+            )
+        collected.append(part)
+    return "".join(collected)
+
+
 def _validate_ast(node: nodes.Node, loop_depth: int = 0) -> None:
-    """Reject disallowed AST constructs (exponentiation, deep loop nesting)."""
+    """Reject disallowed AST constructs (exponentiation, macros, recursive or deeply nested loops)."""
     if isinstance(node, nodes.Pow):
         raise SecurityError(
             "Template uses `**` exponentiation, which is not allowed"
         )
+    if isinstance(node, nodes.Macro):
+        raise SecurityError(
+            "Template defines a macro, which is not allowed"
+        )
+    if isinstance(node, nodes.CallBlock):
+        raise SecurityError(
+            "Template uses a call block, which is not allowed"
+        )
     if isinstance(node, nodes.For):
+        if node.recursive:
+            raise SecurityError(
+                "Template uses a recursive loop, which is not allowed"
+            )
         loop_depth += 1
         if loop_depth > _MAX_LOOP_DEPTH:
             raise SecurityError(
@@ -103,15 +218,67 @@ def _validate_ast(node: nodes.Node, loop_depth: int = 0) -> None:
         _validate_ast(child, loop_depth)
 
 
-class CappedSandbox(SandboxedEnvironment):
-    """SandboxedEnvironment that bounds `*`, `**`, `range()`, and loop depth."""
+class CappedCodeGenerator(CodeGenerator):
+    """CodeGenerator that bounds ``~`` concatenation and all ``{% for %}`` loops."""
 
-    intercepted_binops = frozenset(["*", "**"])
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._wrapped_for_iters: set[int] = set()
+
+    def visit(self, node, *args, **kwargs):
+        node_id = id(node)
+        if node_id in self._wrapped_for_iters:
+            self._wrapped_for_iters.remove(node_id)
+            self.write("environment._capped_iter(")
+            super().visit(node, *args, **kwargs)
+            self.write(")")
+            return
+        super().visit(node, *args, **kwargs)
+
+    def visit_Concat(self, node: nodes.Concat, frame) -> None:
+        self.write("environment._capped_concat((")
+        for arg in node.nodes:
+            self.visit(arg, frame)
+            self.write(", ")
+        self.write("))")
+
+    def visit_For(self, node: nodes.For, frame) -> None:
+        self._wrapped_for_iters.add(id(node.iter))
+        try:
+            super().visit_For(node, frame)
+        finally:
+            self._wrapped_for_iters.discard(id(node.iter))
+
+
+class CappedSandbox(SandboxedEnvironment):
+    """SandboxedEnvironment that bounds `*`, `**`, `+`, `~`, `%`, loops, and output."""
+
+    code_generator_class = CappedCodeGenerator
+    intercepted_binops = frozenset(["*", "**", "+", "%"])
+    concat = staticmethod(_capped_output_concat)
 
     def _parse(self, source, name, filename):
         ast = super()._parse(source, name, filename)
         _validate_ast(ast)
         return ast
+
+    def _capped_concat(self, values) -> str:
+        """Bounded runtime implementation of the ``~`` concatenation operator."""
+        parts: list[str] = []
+        total = 0
+        for val in values:
+            s = str(val)
+            total += len(s)
+            if total > _MAX_REPEAT:
+                raise SecurityError(
+                    f"Template uses `~` to build an oversized string (cap: {_MAX_REPEAT})"
+                )
+            parts.append(s)
+        return "".join(parts)
+
+    def _capped_iter(self, iterable):
+        """Wrap any ``{% for %}`` iterable with the per-render iteration budget."""
+        return _CappedIterable(iterable)
 
     def call_binop(self, context, operator, left, right):
         if operator == "**":
@@ -120,6 +287,16 @@ class CappedSandbox(SandboxedEnvironment):
             )
         if operator == "*":
             self._guard_repeat(left, right)
+        elif operator == "+":
+            self._guard_add(left, right)
+        elif operator == "%" and isinstance(left, str):
+            _guard_printf(left, right)
+            result = super().call_binop(context, operator, left, right)
+            if isinstance(result, str) and len(result) > _MAX_REPEAT:
+                raise SecurityError(
+                    f"Template format output exceeded the {_MAX_REPEAT}-char cap"
+                )
+            return result
         return super().call_binop(context, operator, left, right)
 
     def _guard_repeat(self, left, right) -> None:
@@ -143,6 +320,23 @@ class CappedSandbox(SandboxedEnvironment):
             if left and right and (left.bit_length() + right.bit_length() > _MAX_INT_BITS):
                 raise SecurityError(
                     "Template uses `*` to build an oversized integer"
+                )
+
+    def _guard_add(self, left, right) -> None:
+        """Reject oversized sequence concatenation via `+` and oversized integer addition."""
+        if isinstance(left, (str, bytes, list, tuple)) and isinstance(
+            right, (str, bytes, list, tuple)
+        ):
+            if len(left) + len(right) > _MAX_REPEAT:
+                raise SecurityError(
+                    "Template uses `+` to build an oversized value "
+                    f"({len(left) + len(right)} items, cap: {_MAX_REPEAT})"
+                )
+            return
+        if isinstance(left, int) and isinstance(right, int):
+            if max(left.bit_length(), right.bit_length()) >= _MAX_INT_BITS:
+                raise SecurityError(
+                    "Template uses `+` to build an oversized integer"
                 )
 
 
@@ -205,6 +399,162 @@ def _filter_date_iso(value) -> str:
     return _format_date(value if value is not None else "", "%Y-%m-%dT%H:%M:%S")
 
 
+@pass_eval_context
+def _filter_join(eval_ctx, value, d="", attribute=None) -> str:
+    """Bounded replacement for Jinja2's ``join`` filter."""
+    if attribute is not None:
+        value = map(_jinja_make_attrgetter(eval_ctx.environment, attribute), value)
+    sep = str(d)
+    sep_len = len(sep)
+    parts: list[str] = []
+    total = 0
+    for item in value:
+        s = str(item)
+        total += len(s) + (sep_len if parts else 0)
+        if total > _MAX_REPEAT:
+            raise SecurityError(
+                f"Template join filter output exceeds the {_MAX_REPEAT}-char cap"
+            )
+        parts.append(s)
+    return sep.join(parts)
+
+
+@pass_eval_context
+def _filter_replace(eval_ctx, s, old, new, count=None) -> str:
+    """Bounded replacement for Jinja2's ``replace`` filter."""
+    s_str = str(s)
+    old_str = str(old)
+    new_str = str(new)
+    if count is None:
+        count = -1
+    if old_str == "":
+        insertions = len(s_str) + 1
+        if count >= 0:
+            insertions = min(insertions, count)
+        if len(s_str) + insertions * len(new_str) > _MAX_REPEAT:
+            raise SecurityError(
+                f"Template replace filter output exceeds the {_MAX_REPEAT}-char cap"
+            )
+    elif len(new_str) > len(old_str):
+        occ = s_str.count(old_str)
+        if count >= 0:
+            occ = min(occ, count)
+        if len(s_str) + occ * (len(new_str) - len(old_str)) > _MAX_REPEAT:
+            raise SecurityError(
+                f"Template replace filter output exceeds the {_MAX_REPEAT}-char cap"
+            )
+    return s_str.replace(old_str, new_str, count)
+
+
+def _filter_center(value, width=80) -> str:
+    """Bounded replacement for Jinja2's ``center`` filter."""
+    if isinstance(width, int) and width > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template center filter width {width} exceeds the {_MAX_REPEAT}-char cap"
+        )
+    return _jinja_do_center(value, width)
+
+
+def _filter_indent(s, width=4, first=False, blank=False) -> str:
+    """Bounded replacement for Jinja2's ``indent`` filter."""
+    if isinstance(width, int):
+        if width > _MAX_REPEAT:
+            raise SecurityError(
+                f"Template indent filter width {width} exceeds the {_MAX_REPEAT}-char cap"
+            )
+        indent_len = max(width, 0)
+    elif isinstance(width, str):
+        indent_len = len(width)
+    else:
+        indent_len = 0
+    s_str = str(s)
+    line_count = s_str.count("\n") + 1
+    if len(s_str) + line_count * indent_len > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template indent filter output exceeds the {_MAX_REPEAT}-char cap"
+        )
+    return _jinja_do_indent(s, width=width, first=first, blank=blank)
+
+
+def _filter_format(value, *args, **kwargs) -> str:
+    """Bounded replacement for Jinja2's ``format`` filter."""
+    fmt = str(value)
+    _guard_printf(fmt, kwargs or args)
+    result = _jinja_do_format(fmt, *args, **kwargs)
+    if len(result) > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template format filter output exceeded the {_MAX_REPEAT}-char cap"
+        )
+    return result
+
+
+@pass_environment
+def _filter_wordwrap(
+    environment,
+    s,
+    width=79,
+    break_long_words=True,
+    wrapstring=None,
+    break_on_hyphens=True,
+) -> str:
+    """Bounded replacement for Jinja2's ``wordwrap`` filter."""
+    ws = environment.newline_sequence if wrapstring is None else str(wrapstring)
+    if len(ws) > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template wordwrap filter wrapstring exceeds the {_MAX_REPEAT}-char cap"
+        )
+    s_str = str(s)
+    if isinstance(width, int) and width > 0:
+        max_lines = max(len(s_str) // width, s_str.count("\n")) + 1
+        if len(s_str) + max_lines * len(ws) > _MAX_REPEAT:
+            raise SecurityError(
+                f"Template wordwrap filter output exceeds the {_MAX_REPEAT}-char cap"
+            )
+    return _jinja_do_wordwrap(
+        environment,
+        s_str,
+        width=width,
+        break_long_words=break_long_words,
+        wrapstring=wrapstring,
+        break_on_hyphens=break_on_hyphens,
+    )
+
+
+def _filter_batch(value, linecount, fill_with=None):
+    """Bounded replacement for Jinja2's ``batch`` filter."""
+    if isinstance(linecount, int) and linecount > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template batch filter size {linecount} exceeds the {_MAX_REPEAT}-item cap"
+        )
+    return _jinja_do_batch(value, linecount, fill_with=fill_with)
+
+
+def _filter_slice(value, slices, fill_with=None):
+    """Bounded replacement for Jinja2's ``slice`` filter."""
+    if isinstance(slices, int) and slices > _MAX_REPEAT:
+        raise SecurityError(
+            f"Template slice filter count {slices} exceeds the {_MAX_REPEAT}-item cap"
+        )
+    return _jinja_do_slice(value, slices, fill_with=fill_with)
+
+
+@pass_eval_context
+def _filter_tojson(eval_ctx, value, indent=None):
+    """Bounded replacement for Jinja2's ``tojson`` filter."""
+    if (isinstance(indent, int) and indent > _MAX_JSON_INDENT) or (
+        isinstance(indent, str) and len(indent) > _MAX_JSON_INDENT
+    ):
+        raise SecurityError(
+            f"Template tojson indent exceeds the {_MAX_JSON_INDENT}-char cap"
+        )
+    result = _jinja_do_tojson(eval_ctx, value, indent=indent)
+    if len(result) > _MAX_OUTPUT:
+        raise SecurityError(
+            f"Template tojson output exceeded the {_MAX_OUTPUT}-char cap"
+        )
+    return result
+
+
 # Post content is plain text (Mastodon/Bluesky statuses, email bodies),
 # never HTML — no autoescaping.
 env = CappedSandbox(autoescape=False)
@@ -212,6 +562,15 @@ env.globals.pop("lipsum", None)
 env.globals["range"] = _capped_range
 env.filters["date_short"] = _filter_date_short
 env.filters["date_iso"] = _filter_date_iso
+env.filters["join"] = _filter_join
+env.filters["replace"] = _filter_replace
+env.filters["center"] = _filter_center
+env.filters["indent"] = _filter_indent
+env.filters["format"] = _filter_format
+env.filters["wordwrap"] = _filter_wordwrap
+env.filters["batch"] = _filter_batch
+env.filters["slice"] = _filter_slice
+env.filters["tojson"] = _filter_tojson
 
 # Jinja2 identifiers cannot contain colons, but the original engine exposed
 # {{ date:iso }} and {{ date:short }}. Normalize those two tokens before
@@ -527,6 +886,29 @@ def _build_context(item: dict, feed_name: str = "", rich: bool = False) -> dict:
     return context
 
 
+def _render_streaming(template: str, context: dict) -> str:
+    """Compile and stream a template via ``generate()``, enforcing per-render
+    budgets and aborting immediately if cumulative output exceeds ``_MAX_OUTPUT``.
+    """
+    compiled = env.from_string(_normalize(template or ""))
+    range_token = _render_range_budget.set([0])
+    loop_token = _render_loop_budget.set([0])
+    try:
+        chunks: list[str] = []
+        total = 0
+        for chunk in compiled.generate(**context):
+            total += len(chunk)
+            if total > _MAX_OUTPUT:
+                raise SecurityError(
+                    f"Template output exceeded the {_MAX_OUTPUT}-char cap"
+                )
+            chunks.append(chunk)
+        return "".join(chunks)
+    finally:
+        _render_loop_budget.reset(loop_token)
+        _render_range_budget.reset(range_token)
+
+
 def render_template(template: str, item: dict, feed_name: str = "") -> str:
     """Render a template string with feed item data.
 
@@ -543,17 +925,7 @@ def render_template(template: str, item: dict, feed_name: str = "") -> str:
         jinja2.exceptions.SecurityError on sandbox violations or oversized output.
     """
     context = _build_context(item, feed_name)
-    token = _render_range_budget.set([0])
-    try:
-        result = env.from_string(_normalize(template or "")).render(**context)
-    finally:
-        _render_range_budget.reset(token)
-    if len(result) > _MAX_OUTPUT:
-        raise SecurityError(
-            f"Template output is {len(result)} chars, over the "
-            f"{_MAX_OUTPUT}-char cap"
-        )
-    return result
+    return _render_streaming(template, context)
 
 
 # ── Rich rendering (facet-aware plain-text destinations) ─────────────────────
@@ -740,16 +1112,7 @@ def render_template_rich(
     Raises the same exceptions as render_template.
     """
     context = _build_context(item, feed_name, rich=True)
-    token = _render_range_budget.set([0])
-    try:
-        result = env.from_string(_normalize(template or "")).render(**context)
-    finally:
-        _render_range_budget.reset(token)
-    if len(result) > _MAX_OUTPUT:
-        raise SecurityError(
-            f"Template output is {len(result)} chars, over the "
-            f"{_MAX_OUTPUT}-char cap"
-        )
+    result = _render_streaming(template, context)
     return _extract_rich_links(result)
 
 

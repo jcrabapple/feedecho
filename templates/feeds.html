@@ -10,9 +10,119 @@
         <p class="page-header-subtitle">RSS, Atom, and JSON feeds FeedEcho monitors for new items.</p>
     </div>
     <div class="page-header-actions">
+        <button type="button" class="btn-secondary" id="open-opml-import-btn" onclick="openOpmlImportDrawer()">Import OPML</button>
         <button type="button" onclick="openPageDrawer('add-feed-drawer', 'feed-name')">+ Add Feed</button>
     </div>
 </div>
+
+<section class="opml-drawer" id="opml-import-drawer" aria-label="Import subscriptions (OPML)" hidden>
+    <div class="opml-drawer-header">
+        <div class="opml-drawer-title-group">
+            <h2>Import subscriptions (OPML)</h2>
+            <span class="count-pill opml-file-pill" id="opml-drawer-file-pill" hidden></span>
+        </div>
+        <div class="opml-drawer-header-actions">
+            <button type="button" class="opml-text-link" id="opml-reset-btn" onclick="resetOpmlImportDrawer()" hidden>Upload different file</button>
+            <button type="button" class="opml-close-btn" id="opml-close-btn" onclick="closeOpmlImportDrawer()" aria-label="Close OPML import drawer">&times;</button>
+        </div>
+    </div>
+
+    <div class="opml-drawer-body">
+        <div class="alert alert-danger opml-error-alert" id="opml-drawer-error" role="alert" hidden></div>
+
+        <div id="opml-upload-step" class="opml-upload-step">
+            <div class="opml-upload-dropzone" id="opml-upload-dropzone">
+                <label for="opml-drawer-file" class="opml-upload-label">
+                    <span class="opml-upload-title">Choose an OPML file to preview</span>
+                    <span class="hint">Supports .opml and .xml files up to 2 MB. Nothing is imported until you confirm.</span>
+                </label>
+                <div class="opml-upload-controls">
+                    <input type="file" id="opml-drawer-file" accept=".opml,.xml,text/xml,text/x-opml" onchange="previewOpmlFromFile(this)">
+                </div>
+            </div>
+            <details class="opml-paste-details" id="opml-paste-details">
+                <summary>Or paste OPML XML directly</summary>
+                <div class="opml-paste-body">
+                    <label for="opml-drawer-paste" class="sr-only">Paste OPML XML</label>
+                    <textarea id="opml-drawer-paste" rows="4" placeholder="Paste an OPML document to preview its subscriptions…"></textarea>
+                    <div class="opml-paste-actions">
+                        <button type="button" class="btn-sm btn-primary" id="opml-paste-preview-btn" onclick="previewOpmlFromText()">Preview OPML</button>
+                    </div>
+                </div>
+            </details>
+            <div class="opml-drawer-footer">
+                <button type="button" class="btn-secondary" onclick="closeOpmlImportDrawer()">Cancel</button>
+            </div>
+        </div>
+
+        <div id="opml-preview-step" class="opml-preview-step" hidden>
+            <div class="opml-quota-bar" id="opml-quota-bar" role="status" hidden>
+                <div class="opml-quota-info">
+                    <span class="opml-quota-dot" aria-hidden="true"></span>
+                    <span id="opml-quota-text"></span>
+                </div>
+                <a href="/settings" class="opml-upgrade-link" id="opml-upgrade-link">Upgrade plan</a>
+            </div>
+
+            <div class="opml-toolbar">
+                <div class="opml-filter-tabs" role="tablist" aria-label="Filter imported feeds" id="opml-filter-tabs">
+                    <button type="button" role="tab" aria-selected="true" class="opml-filter-tab is-active" data-filter="all" onclick="setOpmlFilter('all')">
+                        All <span class="opml-tab-count" id="opml-count-all">0</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" class="opml-filter-tab" data-filter="ready" onclick="setOpmlFilter('ready')">
+                        Ready <span class="opml-tab-count" id="opml-count-ready">0</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" class="opml-filter-tab" data-filter="duplicate" onclick="setOpmlFilter('duplicate')">
+                        Duplicate <span class="opml-tab-count" id="opml-count-duplicate">0</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" class="opml-filter-tab" data-filter="invalid" onclick="setOpmlFilter('invalid')">
+                        Invalid <span class="opml-tab-count" id="opml-count-invalid">0</span>
+                    </button>
+                </div>
+                <button type="button" class="btn-sm opml-health-btn" id="opml-health-btn" onclick="checkOpmlFeedHealth()">Check feed health</button>
+            </div>
+
+            <div class="opml-table-wrap">
+                <table class="opml-preview-table" id="opml-preview-table">
+                    <thead>
+                        <tr>
+                            <th scope="col" class="opml-col-select"><span class="sr-only">Select</span></th>
+                            <th scope="col">Feed</th>
+                            <th scope="col">Folder</th>
+                            <th scope="col" class="opml-col-status">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="opml-preview-tbody"></tbody>
+                </table>
+            </div>
+
+            <div class="opml-drawer-footer">
+                <button type="button" class="btn-secondary" id="opml-cancel-btn" onclick="closeOpmlImportDrawer()">Cancel</button>
+                <button type="button" class="btn-primary" id="opml-commit-btn" onclick="commitOpmlImport()">Import selected feeds</button>
+            </div>
+        </div>
+
+        <div id="opml-summary-step" class="opml-summary-step" hidden>
+            <div class="alert alert-success opml-summary-banner" id="opml-summary-banner" role="status"></div>
+            <div class="opml-table-wrap">
+                <table class="opml-preview-table" id="opml-summary-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Feed</th>
+                            <th scope="col">Folder</th>
+                            <th scope="col" class="opml-col-status">Result</th>
+                        </tr>
+                    </thead>
+                    <tbody id="opml-summary-tbody"></tbody>
+                </table>
+            </div>
+            <div class="opml-drawer-footer">
+                <button type="button" class="btn-secondary" onclick="resetOpmlImportDrawer()">Import another file</button>
+                <button type="button" class="btn-primary" onclick="window.location.href='/feeds'">View feeds</button>
+            </div>
+        </div>
+    </div>
+</section>
 
 {% if request.query_params.get('status') == 'added' %}
 <div class="alert alert-success alert-next-step" role="status">

@@ -23,6 +23,7 @@ import uuid
 import secrets
 import secrets as _secrets
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -30,7 +31,7 @@ from urllib.parse import quote, urlsplit, urlparse, urlencode
 
 import httpx
 
-from fastapi import FastAPI, Request, Form, HTTPException, Query, UploadFile, File, BackgroundTasks
+from fastapi import FastAPI, Request, Form, HTTPException, Query, UploadFile, File, BackgroundTasks, Body
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 import xml.etree.ElementTree as ElementTree
 from xml.sax.saxutils import quoteattr
@@ -6144,6 +6145,450 @@ def export_opml(request: Request):
     )
 
 
+_OPML_MAX_BYTES = 2_000_000
+_OPML_MAX_OUTLINES = 1000
+_OPML_MAX_DEPTH = 10
+_OPML_HEALTH_MAX_URLS = 50
+_OPML_HEALTH_WORKERS = 4
+
+
+def _opml_local_tag(elem) -> str:
+    tag = elem.tag
+    return tag.split("}", 1)[1] if "}" in tag else tag
+
+
+def _read_opml_content(opml: str, file: UploadFile | None) -> tuple[str, str]:
+    """Read and validate raw OPML bytes/text from an upload or pasted string.
+
+    Returns ``(content_str, source_label)``. Raises ``ValueError`` with a
+    plain-language message on empty, oversized, or non-UTF-8 inputs.
+    """
+    if file is not None and file.filename:
+        raw_bytes = file.file.read(_OPML_MAX_BYTES + 1)
+        if len(raw_bytes) > _OPML_MAX_BYTES:
+            raise ValueError("OPML file exceeds 2 MB limit")
+        if not raw_bytes.strip():
+            raise ValueError("OPML file is empty")
+        try:
+            content_str = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("OPML file is not valid UTF-8 text") from exc
+        return content_str, file.filename
+    if opml and opml.strip():
+        if len(opml.encode("utf-8")) > _OPML_MAX_BYTES:
+            raise ValueError("OPML content exceeds 2 MB limit")
+        return opml, "Pasted OPML"
+    raise ValueError("No OPML data or file provided")
+
+
+def _parse_opml_xml_root(content_str: str):
+    """Reject DOCTYPE/ENTITY declarations and parse OPML XML safely."""
+    # Reject DTD/entity declarations before parsing: ElementTree doesn't fetch
+    # external entities, but a <!DOCTYPE> subset can still trigger entity
+    # expansion (billion-laughs) DoS.
+    upper = content_str.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise ValueError("OPML must not contain a DOCTYPE or entity declarations")
+    try:
+        return ElementTree.fromstring(content_str)
+    except ElementTree.ParseError as exc:
+        raise ValueError("Invalid OPML XML") from exc
+
+
+def _extract_opml_outlines(root) -> list[dict]:
+    """Walk OPML outlines without DB writes, returning normalized feed entries."""
+    outlines: list[dict] = []
+    total_outlines = 0
+
+    def walk(node, current_folder: str, depth: int):
+        nonlocal total_outlines
+        if depth > _OPML_MAX_DEPTH:
+            return
+        for child in node:
+            if _opml_local_tag(child).lower() != "outline":
+                continue
+            total_outlines += 1
+            if total_outlines > _OPML_MAX_OUTLINES:
+                break
+            xml_url = (child.get("xmlUrl") or child.get("xmlurl") or "").strip()
+            if xml_url:
+                title = (child.get("title") or child.get("text") or "").strip() or xml_url
+                outlines.append(
+                    {
+                        "title": title,
+                        "raw_url": xml_url,
+                        "folder": current_folder,
+                    }
+                )
+            else:
+                folder_name = (child.get("title") or child.get("text") or "").strip()
+                folder_name = " ".join(folder_name.split())[:60]
+                next_folder = folder_name if folder_name else current_folder
+                walk(child, next_folder, depth + 1)
+
+    body_elem = None
+    for child in root:
+        if _opml_local_tag(child).lower() == "body":
+            body_elem = child
+            break
+    walk(body_elem if body_elem is not None else root, "", 1)
+    return outlines
+
+
+def _opml_quota_info(db, uid: int) -> dict:
+    """Return feed quota metadata for OPML preview/commit UI."""
+    current_feeds = db.execute(
+        "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
+        (uid,),
+    ).fetchone()["c"]
+    if not settings.MULTI:
+        return {
+            "plan": "single",
+            "current_feeds": current_feeds,
+            "max_feeds": 0,
+            "remaining_slots": None,
+            "unlimited": True,
+            "upgrade_url": "/settings",
+        }
+    plan = _user_plan(db, uid)
+    max_feeds = plans.limit_for(plan, "max_feeds")
+    if not max_feeds:
+        return {
+            "plan": plan,
+            "current_feeds": current_feeds,
+            "max_feeds": 0,
+            "remaining_slots": None,
+            "unlimited": True,
+            "upgrade_url": "/settings",
+        }
+    remaining = max(0, max_feeds - current_feeds)
+    return {
+        "plan": plan,
+        "current_feeds": current_feeds,
+        "max_feeds": max_feeds,
+        "remaining_slots": remaining,
+        "unlimited": False,
+        "upgrade_url": "/settings",
+    }
+
+
+@app.post("/api/feeds/opml/preview")
+def preview_opml(
+    request: Request,
+    opml: str = Form(""),
+    file: UploadFile = File(None),
+):
+    """Parse and classify an OPML upload/paste without writing to the database."""
+    uid = current_user_id(request)
+    try:
+        content_str, filename = _read_opml_content(opml, file)
+        root = _parse_opml_xml_root(content_str)
+    except ValueError as exc:
+        msg = str(exc)
+        return JSONResponse({"ok": False, "error": msg, "detail": msg}, status_code=400)
+
+    outlines = _extract_opml_outlines(root)
+    with get_db() as db:
+        existing_urls = {
+            r["url"]
+            for r in db.execute(
+                "SELECT url FROM feeds WHERE deleted_at IS NULL AND user_id = ?", (uid,)
+            ).fetchall()
+        }
+        quota = _opml_quota_info(db, uid)
+
+    seen_urls: set[str] = set()
+    items: list[dict] = []
+    counts = {"ready": 0, "duplicate": 0, "invalid": 0}
+
+    for idx, entry in enumerate(outlines):
+        raw_url = entry["raw_url"]
+        title = entry["title"]
+        folder = entry["folder"]
+        try:
+            valid_url = validate_url(raw_url)
+        except HTTPException as exc:
+            counts["invalid"] += 1
+            items.append(
+                {
+                    "index": idx,
+                    "title": title,
+                    "url": raw_url,
+                    "folder": folder,
+                    "status": "invalid",
+                    "reason": str(exc.detail or "Invalid feed URL"),
+                }
+            )
+            continue
+
+        if valid_url in existing_urls:
+            counts["duplicate"] += 1
+            items.append(
+                {
+                    "index": idx,
+                    "title": title,
+                    "url": valid_url,
+                    "folder": folder,
+                    "status": "duplicate",
+                    "reason": "Already subscribed",
+                }
+            )
+            continue
+
+        if valid_url in seen_urls:
+            counts["duplicate"] += 1
+            items.append(
+                {
+                    "index": idx,
+                    "title": title,
+                    "url": valid_url,
+                    "folder": folder,
+                    "status": "duplicate",
+                    "reason": "Duplicate in OPML file",
+                }
+            )
+            continue
+
+        seen_urls.add(valid_url)
+        counts["ready"] += 1
+        items.append(
+            {
+                "index": idx,
+                "title": title,
+                "url": valid_url,
+                "folder": folder,
+                "status": "ready",
+                "reason": "",
+            }
+        )
+
+    return {
+        "ok": True,
+        "filename": filename,
+        "total": len(items),
+        "counts": counts,
+        "feeds": items,
+        "quota": quota,
+    }
+
+
+@app.post("/api/feeds/opml/health")
+def check_opml_health(
+    request: Request,
+    payload: dict = Body(...),
+):
+    """On-demand SSRF-safe health check for selected OPML feed URLs."""
+    current_user_id(request)
+    raw_urls = payload.get("urls") if isinstance(payload, dict) else None
+    if not isinstance(raw_urls, list):
+        return JSONResponse(
+            {"ok": False, "error": "Provide a list of feed URLs to check.", "detail": "Provide a list of feed URLs to check."},
+            status_code=400,
+        )
+
+    deduped_urls: list[str] = []
+    seen: set[str] = set()
+    for u in raw_urls:
+        if not isinstance(u, str):
+            continue
+        cleaned = u.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            deduped_urls.append(cleaned)
+        if len(deduped_urls) >= _OPML_HEALTH_MAX_URLS:
+            break
+
+    if not deduped_urls:
+        return JSONResponse(
+            {"ok": False, "error": "Select at least one feed to check.", "detail": "Select at least one feed to check."},
+            status_code=400,
+        )
+
+    def _probe(url: str) -> tuple[str, dict]:
+        try:
+            valid_url = validate_url(url)
+        except HTTPException as exc:
+            return url, {"ok": False, "error": str(exc.detail or "Invalid URL")}
+        try:
+            feed_data = fetch_feed(valid_url)
+            return url, {
+                "ok": True,
+                "title": feed_data.get("title") or "",
+                "item_count": len(feed_data.get("items") or []),
+                "error": "",
+            }
+        except SSRFError as exc:
+            return url, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return url, {"ok": False, "error": str(exc) or "Could not reach feed"}
+
+    results: dict[str, dict] = {}
+    worker_count = min(_OPML_HEALTH_WORKERS, len(deduped_urls))
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        for url, outcome in pool.map(_probe, deduped_urls):
+            results[url] = outcome
+
+    return {"ok": True, "results": results}
+
+
+@app.post("/api/feeds/opml/commit")
+def commit_opml_import(
+    request: Request,
+    payload: dict = Body(...),
+):
+    """Insert only selected valid feeds and create only referenced folders."""
+    uid = current_user_id(request)
+    raw_feeds = payload.get("feeds") if isinstance(payload, dict) else None
+    if not isinstance(raw_feeds, list) or not raw_feeds:
+        return JSONResponse(
+            {"ok": False, "error": "Select at least one feed to import.", "detail": "Select at least one feed to import."},
+            status_code=400,
+        )
+    if len(raw_feeds) > _OPML_MAX_OUTLINES:
+        return JSONResponse(
+            {"ok": False, "error": f"Cannot import more than {_OPML_MAX_OUTLINES} feeds at once.", "detail": f"Cannot import more than {_OPML_MAX_OUTLINES} feeds at once."},
+            status_code=400,
+        )
+
+    results: list[dict] = []
+    counts = {"imported": 0, "duplicate": 0, "invalid": 0, "capped": 0}
+
+    with get_db() as db:
+        plan = _user_plan(db, uid) if settings.MULTI else "single"
+        reader_allowed = not settings.MULTI or plans.reader_enabled(plan)
+        existing_urls = {
+            r["url"]
+            for r in db.execute(
+                "SELECT url FROM feeds WHERE deleted_at IS NULL AND user_id = ?", (uid,)
+            ).fetchall()
+        }
+        folder_rows = db.execute(
+            "SELECT id, name FROM folders WHERE user_id = ?", (uid,)
+        ).fetchall()
+        folders_by_lower = {r["name"].lower(): r["id"] for r in folder_rows}
+
+        for entry in raw_feeds:
+            if not isinstance(entry, dict):
+                counts["invalid"] += 1
+                results.append(
+                    {"title": "", "url": "", "folder": "", "status": "invalid", "reason": "Malformed feed entry"}
+                )
+                continue
+
+            raw_url = str(entry.get("url") or "").strip()
+            raw_title = str(entry.get("title") or "").strip()
+            raw_folder = " ".join(str(entry.get("folder") or "").split())[:60]
+
+            try:
+                valid_url = validate_url(raw_url)
+            except HTTPException as exc:
+                counts["invalid"] += 1
+                results.append(
+                    {
+                        "title": raw_title or raw_url,
+                        "url": raw_url,
+                        "folder": raw_folder,
+                        "status": "invalid",
+                        "reason": str(exc.detail or "Invalid feed URL"),
+                    }
+                )
+                continue
+
+            title = raw_title or valid_url
+
+            if valid_url in existing_urls:
+                counts["duplicate"] += 1
+                results.append(
+                    {
+                        "title": title,
+                        "url": valid_url,
+                        "folder": raw_folder,
+                        "status": "duplicate",
+                        "reason": "Already subscribed",
+                    }
+                )
+                continue
+
+            if settings.MULTI:
+                count = db.execute(
+                    "SELECT COUNT(*) AS c FROM feeds WHERE user_id = ? AND deleted_at IS NULL",
+                    (uid,),
+                ).fetchone()["c"]
+                try:
+                    plans.check_feed_allowance(count, plan)
+                except PlanError as exc:
+                    counts["capped"] += 1
+                    results.append(
+                        {
+                            "title": title,
+                            "url": valid_url,
+                            "folder": raw_folder,
+                            "status": "capped",
+                            "reason": str(exc),
+                        }
+                    )
+                    continue
+
+            folder_id: int | None = None
+            if raw_folder:
+                low_name = raw_folder.lower()
+                if low_name in folders_by_lower:
+                    folder_id = folders_by_lower[low_name]
+                else:
+                    max_pos = db.execute(
+                        "SELECT COALESCE(MAX(position), 0) AS m FROM folders WHERE user_id = ?",
+                        (uid,),
+                    ).fetchone()["m"]
+                    new_fid = db.execute(
+                        "INSERT INTO folders (user_id, name, position) VALUES (?, ?, ?) RETURNING id",
+                        (uid, raw_folder, max_pos + 1),
+                    ).fetchone()["id"]
+                    folders_by_lower[low_name] = new_fid
+                    folder_id = new_fid
+
+            row = db.execute(
+                "INSERT INTO feeds (name, url, read_enabled, user_id, folder_id)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(user_id, url) WHERE deleted_at IS NULL DO NOTHING",
+                (title, valid_url, 1 if reader_allowed else 0, uid, folder_id),
+            )
+            if row.rowcount == 0:
+                counts["duplicate"] += 1
+                results.append(
+                    {
+                        "title": title,
+                        "url": valid_url,
+                        "folder": raw_folder,
+                        "status": "duplicate",
+                        "reason": "Already subscribed",
+                    }
+                )
+            else:
+                existing_urls.add(valid_url)
+                counts["imported"] += 1
+                results.append(
+                    {
+                        "title": title,
+                        "url": valid_url,
+                        "folder": raw_folder,
+                        "status": "imported",
+                        "reason": "",
+                    }
+                )
+
+        quota = _opml_quota_info(db, uid)
+
+    if counts["imported"] > 0:
+        _saved_search_counts_cache.invalidate(uid)
+
+    return {
+        "ok": True,
+        "counts": counts,
+        "results": results,
+        "quota": quota,
+    }
+
+
 @app.post("/api/feeds/opml")
 def import_opml(
     request: Request,
@@ -6152,31 +6597,11 @@ def import_opml(
 ):
     """Bulk-add feeds from an OPML document or file upload (issue #11, Tier 2 & Phase 1)."""
     uid = current_user_id(request)
-    content_str = ""
-    if file is not None and file.filename:
-        raw_bytes = file.file.read(2_000_001)
-        if len(raw_bytes) > 2_000_000:
-            raise HTTPException(status_code=400, detail="OPML file exceeds 2 MB limit")
-        try:
-            content_str = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            raise HTTPException(status_code=400, detail="OPML file is not valid UTF-8 text")
-    elif opml:
-        if len(opml.encode("utf-8")) > 2_000_000:
-            raise HTTPException(status_code=400, detail="OPML content exceeds 2 MB limit")
-        content_str = opml
-    else:
-        raise HTTPException(status_code=400, detail="No OPML data or file provided")
-
-    # Reject DTD/entity declarations before parsing: ElementTree doesn't fetch
-    # external entities, but a <!DOCTYPE> subset can still trigger entity
-    # expansion (billion-laughs) DoS.
-    if "<!DOCTYPE" in content_str.upper() or "<!ENTITY" in content_str.upper():
-        raise HTTPException(status_code=400, detail="OPML must not contain a DOCTYPE or entity declarations")
     try:
-        root = ElementTree.fromstring(content_str)
-    except ElementTree.ParseError:
-        raise HTTPException(status_code=400, detail="Invalid OPML XML")
+        content_str, _source = _read_opml_content(opml, file)
+        root = _parse_opml_xml_root(content_str)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     with get_db() as db:
         reader_allowed = not settings.MULTI or plans.reader_enabled(_user_plan(db, uid))

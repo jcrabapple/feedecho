@@ -3025,3 +3025,559 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     syncNavMode();
 })();
+
+/* ---------- Inline OPML Preview & Selective Feed Picker (/feeds) ---------- */
+(function () {
+    const state = {
+        filename: '',
+        feeds: [],
+        counts: { ready: 0, duplicate: 0, invalid: 0 },
+        quota: null,
+        selected: new Set(),
+        filter: 'all',
+        health: {},
+        busy: false,
+    };
+
+    function el(id) {
+        return document.getElementById(id);
+    }
+
+    function setError(message) {
+        const box = el('opml-drawer-error');
+        if (!box) return;
+        if (message) {
+            box.textContent = message;
+            box.hidden = false;
+        } else {
+            box.textContent = '';
+            box.hidden = true;
+        }
+    }
+
+    function showStep(step) {
+        const upload = el('opml-upload-step');
+        const preview = el('opml-preview-step');
+        const summary = el('opml-summary-step');
+        const pill = el('opml-drawer-file-pill');
+        const resetBtn = el('opml-reset-btn');
+        if (upload) upload.hidden = step !== 'upload';
+        if (preview) preview.hidden = step !== 'preview';
+        if (summary) summary.hidden = step !== 'summary';
+        if (pill) pill.hidden = step !== 'preview';
+        if (resetBtn) resetBtn.hidden = step !== 'preview';
+    }
+
+    function getRemainingSlots() {
+        if (!state.quota || state.quota.unlimited || state.quota.remaining_slots === null || state.quota.remaining_slots === undefined) {
+            return null;
+        }
+        return Math.max(0, Number(state.quota.remaining_slots));
+    }
+
+    function updateQuotaBar() {
+        const bar = el('opml-quota-bar');
+        const text = el('opml-quota-text');
+        const upgradeLink = el('opml-upgrade-link');
+        if (!bar || !text) return;
+
+        const remaining = getRemainingSlots();
+        const readyCount = state.counts.ready || 0;
+        if (remaining === null || (readyCount <= remaining && remaining > 0)) {
+            bar.hidden = true;
+            return;
+        }
+
+        const planName = (state.quota && state.quota.plan) ? state.quota.plan : 'plan';
+        const selectedCount = state.selected.size;
+        const maxFeeds = (state.quota && state.quota.max_feeds) ? state.quota.max_feeds : remaining;
+        const currentFeeds = (state.quota && state.quota.current_feeds) ? state.quota.current_feeds : 0;
+        const overflow = Math.max(0, readyCount - remaining);
+
+        let summaryText = '';
+        if (remaining === 0) {
+            summaryText = `0 of ${maxFeeds} ${planName} feed slots remaining (${currentFeeds} in use) · ${readyCount} ${readyCount === 1 ? 'feed requires' : 'feeds require'} an upgrade`;
+        } else if (currentFeeds === 0) {
+            summaryText = `${selectedCount} of ${remaining} ${planName} feed slots selected · ${overflow} remaining ${overflow === 1 ? 'feed requires' : 'feeds require'} an upgrade`;
+        } else {
+            summaryText = `${selectedCount} of ${remaining} remaining ${planName} feed slots selected (${maxFeeds} max) · ${overflow} remaining ${overflow === 1 ? 'feed requires' : 'feeds require'} an upgrade`;
+        }
+        text.textContent = summaryText;
+        if (upgradeLink && state.quota && state.quota.upgrade_url) {
+            upgradeLink.href = state.quota.upgrade_url;
+        }
+        bar.hidden = false;
+    }
+
+    function updateCommitButton() {
+        const btn = el('opml-commit-btn');
+        const healthBtn = el('opml-health-btn');
+        const count = state.selected.size;
+        if (btn) {
+            btn.disabled = state.busy || count === 0;
+            btn.textContent = count === 1 ? 'Import 1 selected feed' : `Import ${count} selected feeds`;
+        }
+        if (healthBtn) {
+            healthBtn.disabled = state.busy || count === 0;
+        }
+    }
+
+    function updateFilterTabs() {
+        const countAll = el('opml-count-all');
+        const countReady = el('opml-count-ready');
+        const countDup = el('opml-count-duplicate');
+        const countInv = el('opml-count-invalid');
+        if (countAll) countAll.textContent = String(state.feeds.length);
+        if (countReady) countReady.textContent = String(state.counts.ready || 0);
+        if (countDup) countDup.textContent = String(state.counts.duplicate || 0);
+        if (countInv) countInv.textContent = String(state.counts.invalid || 0);
+
+        const tabs = document.querySelectorAll('#opml-filter-tabs .opml-filter-tab');
+        tabs.forEach(function (tab) {
+            const active = tab.dataset.filter === state.filter;
+            tab.classList.toggle('is-active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+    }
+
+    function createStatusBadge(feed) {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        const health = state.health[feed.url];
+        if (feed.status === 'ready') {
+            if (health && health.ok === true) {
+                badge.classList.add('badge-success');
+                badge.textContent = 'Healthy';
+            } else if (health && health.ok === false) {
+                badge.classList.add('badge-warning');
+                badge.textContent = 'Unreachable';
+            } else {
+                badge.classList.add('badge-success');
+                badge.textContent = 'Ready';
+            }
+        } else if (feed.status === 'duplicate') {
+            badge.classList.add('badge-muted');
+            badge.textContent = 'Duplicate';
+        } else {
+            badge.classList.add('badge-danger');
+            badge.textContent = 'Invalid';
+        }
+        return badge;
+    }
+
+    function renderPreviewTable() {
+        const tbody = el('opml-preview-tbody');
+        if (!tbody) return;
+        tbody.textContent = '';
+
+        const remaining = getRemainingSlots();
+        const atQuota = remaining !== null && state.selected.size >= remaining;
+
+        const filtered = state.feeds.filter(function (f) {
+            if (state.filter === 'all') return true;
+            return f.status === state.filter;
+        });
+
+        if (filtered.length === 0) {
+            const tr = document.createElement('tr');
+            tr.className = 'opml-empty-row';
+            const td = document.createElement('td');
+            td.colSpan = 4;
+            td.textContent = state.feeds.length === 0
+                ? 'No feed subscriptions found in this OPML file.'
+                : `No ${state.filter} feeds in this OPML file.`;
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            updateQuotaBar();
+            updateCommitButton();
+            return;
+        }
+
+        filtered.forEach(function (feed) {
+            const tr = document.createElement('tr');
+            const isChecked = state.selected.has(feed.index);
+            const isReady = feed.status === 'ready';
+            const lockedByQuota = isReady && !isChecked && atQuota;
+            const disabled = !isReady || lockedByQuota;
+
+            if (lockedByQuota) {
+                tr.classList.add('is-quota-locked');
+            } else if (!isReady) {
+                tr.classList.add('is-disabled-row');
+            }
+
+            // Checkbox cell
+            const tdSel = document.createElement('td');
+            tdSel.className = 'opml-col-select';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.className = 'opml-checkbox';
+            cb.checked = isChecked;
+            cb.disabled = disabled;
+            cb.setAttribute(
+                'aria-label',
+                lockedByQuota ? `${feed.title} (disabled at quota)` : `Select ${feed.title}`
+            );
+            cb.addEventListener('change', function () {
+                window.toggleOpmlFeed(feed.index, cb.checked);
+            });
+            tdSel.appendChild(cb);
+            tr.appendChild(tdSel);
+
+            // Feed cell
+            const tdFeed = document.createElement('td');
+            const titleEl = document.createElement('div');
+            titleEl.className = 'opml-feed-title';
+            titleEl.textContent = feed.title;
+            titleEl.title = feed.url;
+            tdFeed.appendChild(titleEl);
+
+            const health = state.health[feed.url];
+            if (health && health.ok === false && health.error) {
+                const reasonEl = document.createElement('span');
+                reasonEl.className = 'opml-feed-reason';
+                reasonEl.textContent = `Health check failed: ${health.error}`;
+                tdFeed.appendChild(reasonEl);
+            } else if (feed.reason) {
+                const reasonEl = document.createElement('span');
+                reasonEl.className = feed.status === 'invalid' ? 'opml-feed-reason is-error' : 'opml-feed-meta';
+                reasonEl.textContent = feed.reason;
+                tdFeed.appendChild(reasonEl);
+            }
+            tr.appendChild(tdFeed);
+
+            // Folder cell
+            const tdFolder = document.createElement('td');
+            tdFolder.className = 'opml-folder-cell';
+            tdFolder.textContent = feed.folder || '—';
+            tr.appendChild(tdFolder);
+
+            // Status cell
+            const tdStatus = document.createElement('td');
+            tdStatus.className = 'opml-col-status';
+            tdStatus.appendChild(createStatusBadge(feed));
+            tr.appendChild(tdStatus);
+
+            tbody.appendChild(tr);
+        });
+
+        updateQuotaBar();
+        updateCommitButton();
+    }
+
+    function applyPreviewData(data) {
+        state.filename = data.filename || 'OPML file';
+        state.feeds = Array.isArray(data.feeds) ? data.feeds : [];
+        state.counts = data.counts || { ready: 0, duplicate: 0, invalid: 0 };
+        state.quota = data.quota || null;
+        state.selected = new Set();
+        state.filter = 'all';
+        state.health = {};
+
+        const remaining = getRemainingSlots();
+        let selectedSoFar = 0;
+        state.feeds.forEach(function (feed) {
+            if (feed.status !== 'ready') return;
+            if (remaining === null || selectedSoFar < remaining) {
+                state.selected.add(feed.index);
+                selectedSoFar += 1;
+            }
+        });
+
+        const pill = el('opml-drawer-file-pill');
+        if (pill) {
+            const n = state.feeds.length;
+            pill.textContent = `${state.filename} (${n} ${n === 1 ? 'feed' : 'feeds'})`;
+        }
+
+        setError('');
+        showStep('preview');
+        updateFilterTabs();
+        renderPreviewTable();
+    }
+
+    async function runPreviewRequest(formData) {
+        if (state.busy) return;
+        state.busy = true;
+        setError('');
+        const pasteBtn = el('opml-paste-preview-btn');
+        const originalText = pasteBtn ? pasteBtn.textContent : '';
+        if (pasteBtn) {
+            pasteBtn.disabled = true;
+            pasteBtn.textContent = 'Parsing…';
+        }
+        try {
+            const resp = await fetch('/api/feeds/opml/preview', {
+                method: 'POST',
+                body: formData,
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok || !data || !data.ok) {
+                setError(getActionErrorMessage(resp, data, 'Could not parse OPML file.'));
+                showStep('upload');
+                return;
+            }
+            applyPreviewData(data);
+        } catch (err) {
+            setError('Failed to preview OPML: ' + (err && err.message ? err.message : 'Network error'));
+            showStep('upload');
+        } finally {
+            state.busy = false;
+            if (pasteBtn) {
+                pasteBtn.disabled = false;
+                pasteBtn.textContent = originalText;
+            }
+            updateCommitButton();
+        }
+    }
+
+    function renderSummary(data) {
+        const banner = el('opml-summary-banner');
+        const tbody = el('opml-summary-tbody');
+        const counts = data.counts || { imported: 0, duplicate: 0, invalid: 0, capped: 0 };
+
+        if (banner) {
+            banner.textContent = '';
+            const span = document.createElement('span');
+            const parts = [];
+            parts.push(`${counts.imported} ${counts.imported === 1 ? 'feed' : 'feeds'} imported`);
+            if (counts.duplicate) parts.push(`${counts.duplicate} duplicate`);
+            if (counts.invalid) parts.push(`${counts.invalid} invalid`);
+            if (counts.capped) parts.push(`${counts.capped} skipped by plan cap`);
+            span.textContent = 'Import complete: ' + parts.join(', ') + '.';
+            banner.appendChild(span);
+
+            if (counts.capped > 0) {
+                const link = document.createElement('a');
+                link.href = (data.quota && data.quota.upgrade_url) ? data.quota.upgrade_url : '/settings';
+                link.className = 'opml-upgrade-link';
+                link.textContent = 'Upgrade plan';
+                banner.appendChild(link);
+            }
+        }
+
+        if (tbody) {
+            tbody.textContent = '';
+            const results = Array.isArray(data.results) ? data.results : [];
+            results.forEach(function (item) {
+                const tr = document.createElement('tr');
+
+                const tdFeed = document.createElement('td');
+                const titleEl = document.createElement('div');
+                titleEl.className = 'opml-feed-title';
+                titleEl.textContent = item.title || item.url;
+                titleEl.title = item.url || '';
+                tdFeed.appendChild(titleEl);
+                if (item.reason) {
+                    const reasonEl = document.createElement('span');
+                    reasonEl.className = item.status === 'invalid' ? 'opml-feed-reason is-error' : 'opml-feed-meta';
+                    reasonEl.textContent = item.reason;
+                    tdFeed.appendChild(reasonEl);
+                }
+                tr.appendChild(tdFeed);
+
+                const tdFolder = document.createElement('td');
+                tdFolder.className = 'opml-folder-cell';
+                tdFolder.textContent = item.folder || '—';
+                tr.appendChild(tdFolder);
+
+                const tdStatus = document.createElement('td');
+                tdStatus.className = 'opml-col-status';
+                const badge = document.createElement('span');
+                badge.className = 'badge';
+                if (item.status === 'imported') {
+                    badge.classList.add('badge-success');
+                    badge.textContent = 'Imported';
+                } else if (item.status === 'duplicate') {
+                    badge.classList.add('badge-muted');
+                    badge.textContent = 'Duplicate';
+                } else if (item.status === 'capped') {
+                    badge.classList.add('badge-warning');
+                    badge.textContent = 'Plan cap';
+                } else {
+                    badge.classList.add('badge-danger');
+                    badge.textContent = 'Invalid';
+                }
+                tdStatus.appendChild(badge);
+                tr.appendChild(tdStatus);
+
+                tbody.appendChild(tr);
+            });
+        }
+
+        setError('');
+        showStep('summary');
+    }
+
+    window.openOpmlImportDrawer = function () {
+        const drawer = el('opml-import-drawer');
+        if (!drawer) return;
+        const addDrawer = el('add-feed-drawer');
+        if (addDrawer && addDrawer.open) {
+            addDrawer.open = false;
+        }
+        drawer.hidden = false;
+        if (state.feeds.length === 0) {
+            showStep('upload');
+        }
+        drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const fileInput = el('opml-drawer-file');
+        if (fileInput && !el('opml-upload-step').hidden) {
+            setTimeout(function () { fileInput.focus(); }, 60);
+        }
+    };
+
+    window.closeOpmlImportDrawer = function () {
+        const drawer = el('opml-import-drawer');
+        if (!drawer) return;
+        drawer.hidden = true;
+        setError('');
+    };
+
+    window.resetOpmlImportDrawer = function () {
+        state.filename = '';
+        state.feeds = [];
+        state.counts = { ready: 0, duplicate: 0, invalid: 0 };
+        state.quota = null;
+        state.selected = new Set();
+        state.filter = 'all';
+        state.health = {};
+        const fileInput = el('opml-drawer-file');
+        if (fileInput) fileInput.value = '';
+        const pasteInput = el('opml-drawer-paste');
+        if (pasteInput) pasteInput.value = '';
+        setError('');
+        showStep('upload');
+        if (fileInput) fileInput.focus();
+    };
+
+    window.previewOpmlFromFile = function (input) {
+        if (!input || !input.files || !input.files.length) return;
+        const fd = new FormData();
+        fd.append('file', input.files[0]);
+        runPreviewRequest(fd);
+    };
+
+    window.previewOpmlFromText = function () {
+        const pasteInput = el('opml-drawer-paste');
+        const text = pasteInput ? pasteInput.value : '';
+        if (!text.trim()) {
+            setError('Please paste OPML XML or choose a file to preview.');
+            return;
+        }
+        const fd = new FormData();
+        fd.append('opml', text);
+        runPreviewRequest(fd);
+    };
+
+    window.setOpmlFilter = function (filter) {
+        state.filter = filter || 'all';
+        updateFilterTabs();
+        renderPreviewTable();
+    };
+
+    window.toggleOpmlFeed = function (index, checked) {
+        const remaining = getRemainingSlots();
+        if (checked) {
+            if (remaining !== null && state.selected.size >= remaining) {
+                renderPreviewTable();
+                return;
+            }
+            state.selected.add(index);
+        } else {
+            state.selected.delete(index);
+        }
+        renderPreviewTable();
+    };
+
+    window.checkOpmlFeedHealth = async function () {
+        if (state.busy || state.selected.size === 0) return;
+        const urls = [];
+        state.feeds.forEach(function (feed) {
+            if (state.selected.has(feed.index) && feed.status === 'ready') {
+                urls.push(feed.url);
+            }
+        });
+        if (!urls.length) return;
+
+        const healthBtn = el('opml-health-btn');
+        const origLabel = healthBtn ? healthBtn.textContent : 'Check feed health';
+        state.busy = true;
+        setError('');
+        if (healthBtn) {
+            healthBtn.disabled = true;
+            healthBtn.textContent = 'Checking health…';
+        }
+        updateCommitButton();
+        try {
+            const resp = await fetch('/api/feeds/opml/health', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ urls: urls }),
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok || !data || !data.ok) {
+                setError(getActionErrorMessage(resp, data, 'Feed health check failed.'));
+                return;
+            }
+            const results = data.results || {};
+            Object.keys(results).forEach(function (u) {
+                state.health[u] = results[u];
+            });
+            renderPreviewTable();
+        } catch (err) {
+            setError('Feed health check failed: ' + (err && err.message ? err.message : 'Network error'));
+        } finally {
+            state.busy = false;
+            if (healthBtn) {
+                healthBtn.textContent = origLabel;
+            }
+            updateCommitButton();
+        }
+    };
+
+    window.commitOpmlImport = async function () {
+        if (state.busy || state.selected.size === 0) return;
+        const selectedFeeds = [];
+        state.feeds.forEach(function (feed) {
+            if (state.selected.has(feed.index) && feed.status === 'ready') {
+                selectedFeeds.push({
+                    title: feed.title,
+                    url: feed.url,
+                    folder: feed.folder || '',
+                });
+            }
+        });
+        if (!selectedFeeds.length) {
+            setError('Select at least one feed to import.');
+            return;
+        }
+
+        const btn = el('opml-commit-btn');
+        state.busy = true;
+        setError('');
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Importing…';
+        }
+        try {
+            const resp = await fetch('/api/feeds/opml/commit', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ feeds: selectedFeeds }),
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok || !data || !data.ok) {
+                setError(getActionErrorMessage(resp, data, 'Could not import selected feeds.'));
+                return;
+            }
+            renderSummary(data);
+        } catch (err) {
+            setError('Import failed: ' + (err && err.message ? err.message : 'Network error'));
+        } finally {
+            state.busy = false;
+            updateCommitButton();
+        }
+    };
+})();
+

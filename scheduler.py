@@ -619,8 +619,10 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
 
     if feed_data.get("not_modified"):
         # The feed is unchanged since the stored validators: nothing parsed,
-        # nothing to deliver, cursor untouched.
+        # nothing to deliver, cursor untouched — still sweep due retries.
         _update_last_fetched(feed_id, lease_token)
+        if echoes:
+            _retry_due_failures(feed_id, echoes, feed_name=feed_name)
         return
 
     items = feed_data.get("items") or []
@@ -659,11 +661,13 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
             feed_name,
             items[0]["id"],
         )
+        _retry_due_failures(feed_id, echoes, feed_name=feed_name, fetched_items=items)
         return
 
     new_items = get_new_items(items, last_seen_id)
     if not new_items and not settings.ALLOW_BACKDATED_ENTRIES:
         _update_last_fetched(feed_id, lease_token)
+        _retry_due_failures(feed_id, echoes, feed_name=feed_name, fetched_items=items)
         return
 
     cursor_id = last_seen_id

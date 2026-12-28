@@ -30,6 +30,7 @@
     <label for="history-status">Status</label>
     <select name="status" id="history-status">
         <option value="">All statuses</option>
+        <option value="failed_all"{% if filters.status == 'failed_all' %} selected{% endif %}>All failed</option>
         <option value="success"{% if filters.status == 'success' %} selected{% endif %}>Success</option>
         <option value="failed"{% if filters.status == 'failed' %} selected{% endif %}>Failed</option>
         <option value="gave_up"{% if filters.status == 'gave_up' %} selected{% endif %}>Gave up</option>
@@ -40,6 +41,8 @@
     {% if filtered %}<a class="filter-clear" href="/history">Clear</a>{% endif %}
 </form>
 {% endif %}
+
+<div id="history-retry-banner" class="flash flash-ok" role="status" hidden></div>
 
 {% if posts %}
 <div class="data-table-wrapper">
@@ -86,7 +89,7 @@
                 <span class="badge badge-danger">Gave up</span>
                 {% else %}
                 <span class="badge badge-danger">Failed</span>
-                {% if post.attempt_count %}<br><small>attempt {{ post.attempt_count }}{% if post.next_retry_at %} · retry <time class="local-time" datetime="{{ post.next_retry_at | iso_utc }}">{{ post.next_retry_at | utc_text }} UTC</time>{% endif %}</small>{% endif %}
+                {% if post.attempt_count %}<br><small>attempt {{ post.attempt_count }}{% if post.next_retry_at %} · retry <time class="local-time" datetime="{{ post.next_retry_at | iso_utc }}">{{ post.next_retry_at | utc_text }} UTC</time>{% endif %}</small>{% elif post.next_retry_at %}<br><small>Retrying now…</small>{% endif %}
                 {% endif %}
             </td>
             <td data-label="Error"{% if not post.error_message %} class="cell-empty"{% endif %}><small>{{ post.error_message or '' }}</small></td>

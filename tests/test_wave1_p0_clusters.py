@@ -201,7 +201,7 @@ window.__feContrast = function(el) {
 class TestWave1CssAndTemplatePins:
     def test_cache_buster_v64_and_js_v61_preserved(self):
         base = _read("templates/base.html")
-        assert "style.css?v=72" in base
+        assert "style.css?v=73" in base
         assert "app.js?v=70" in base
 
     def test_base_link_banner_and_focus_rules_present(self):
@@ -773,7 +773,7 @@ class TestWave1BrowserRegressions:
         assert feeds_mobile["editW"] >= 44 and feeds_mobile["editH"] >= 44, feeds_mobile
 
         # Settings: Download backup <a class="btn-sm">
-        page.goto(f"{base}/settings", 390, 844, theme="dark")
+        page.goto(f"{base}/settings?tab=backup", 390, 844, theme="dark")
         backup_box = page.eval(
             """(() => {
                 const r = document.querySelector('a.btn-sm[href="/api/export"]').getBoundingClientRect();

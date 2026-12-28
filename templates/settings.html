@@ -2,6 +2,7 @@
 {% block title %}FeedEcho — Settings{% endblock %}
 {% block content %}
 {% set pending_card_focus = trial_pending and billing_enabled %}
+{% set show_billing_tab = billing_enabled or MULTI %}
 <div class="page-header">
     <div class="page-header-text">
         <div class="page-header-title">
@@ -69,7 +70,89 @@
         </form>
     </div>
 </section>
+
+{% if MULTI %}
+<section class="settings-card danger-zone">
+    <div class="settings-card-header">
+        <div>
+            <h2>Delete account</h2>
+            <p class="hint">Permanently deletes your account, every feed and echo, all connected destinations, and all stored credentials. This cannot be undone. Any active subscription is cancelled.</p>
+        </div>
+    </div>
+    {% if delete_error %}
+    <div class="alert alert-error" role="alert">{{ delete_error }}</div>
+    {% endif %}
+    <form method="post" action="/settings/delete-account" class="echo-form">
+        <div class="form-row">
+            <label for="delete-password" class="form-field--medium">Enter your password to confirm
+                <input type="password" id="delete-password" name="password" autocomplete="current-password" required>
+            </label>
+        </div>
+        <div class="form-footer form-footer--start">
+            <button type="submit" class="btn-danger">Delete my account</button>
+        </div>
+    </form>
+</section>
+{% endif %}
+
 {% else %}
+<nav class="settings-tabs" role="tablist" aria-label="Settings sections">
+    <button type="button" class="settings-tab{% if active_tab == 'delivery' %} is-active{% endif %}" role="tab" id="tab-delivery" aria-controls="panel-delivery" aria-selected="{{ 'true' if active_tab == 'delivery' else 'false' }}" tabindex="{{ '0' if active_tab == 'delivery' else '-1' }}" data-settings-tab="delivery">Delivery</button>
+    <button type="button" class="settings-tab{% if active_tab == 'smtp' %} is-active{% endif %}" role="tab" id="tab-smtp" aria-controls="panel-smtp" aria-selected="{{ 'true' if active_tab == 'smtp' else 'false' }}" tabindex="{{ '0' if active_tab == 'smtp' else '-1' }}" data-settings-tab="smtp">Email &amp; SMTP</button>
+    <button type="button" class="settings-tab{% if active_tab == 'alt-text' %} is-active{% endif %}" role="tab" id="tab-alt-text" aria-controls="panel-alt-text" aria-selected="{{ 'true' if active_tab == 'alt-text' else 'false' }}" tabindex="{{ '0' if active_tab == 'alt-text' else '-1' }}" data-settings-tab="alt-text">AI Alt Text</button>
+    <button type="button" class="settings-tab{% if active_tab == 'backup' %} is-active{% endif %}" role="tab" id="tab-backup" aria-controls="panel-backup" aria-selected="{{ 'true' if active_tab == 'backup' else 'false' }}" tabindex="{{ '0' if active_tab == 'backup' else '-1' }}" data-settings-tab="backup">Backup &amp; Data</button>
+    {% if show_billing_tab %}
+    <button type="button" class="settings-tab{% if active_tab == 'billing' %} is-active{% endif %}" role="tab" id="tab-billing" aria-controls="panel-billing" aria-selected="{{ 'true' if active_tab == 'billing' else 'false' }}" tabindex="{{ '0' if active_tab == 'billing' else '-1' }}" data-settings-tab="billing">Billing &amp; Account</button>
+    {% endif %}
+</nav>
+
+<div class="settings-tabpanel" role="tabpanel" id="panel-delivery" aria-labelledby="tab-delivery" data-tab-panel="delivery"{% if active_tab != 'delivery' %} hidden{% endif %}>
+<section class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h2>Retries &amp; Failure Notifications</h2>
+            <p class="hint">Failed deliveries retry automatically with exponential backoff. After the max attempts, the item is marked "Gave up" and the feed moves on. Notifications require SMTP to be configured on the Email &amp; SMTP tab.</p>
+        </div>
+    </div>
+
+    <form method="post" action="/api/settings/retry-notify" class="echo-form">
+        <div class="form-grid-2">
+            <div class="form-row">
+                <div class="form-field">
+                    <label for="retry-max-attempts">Max delivery attempts</label>
+                    <input type="number" id="retry-max-attempts" name="retry_max_attempts" value="{{ retry_notify.get('retry_max_attempts', '5') }}" min="0" max="100" aria-describedby="retry-max-attempts-hint">
+                    <span class="hint" id="retry-max-attempts-hint">0 = retry forever</span>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-field">
+                    <label for="retry-backoff">Retry backoff (minutes)</label>
+                    <input type="number" id="retry-backoff" name="retry_backoff_minutes" value="{{ retry_notify.get('retry_backoff_minutes', '5') }}" min="1" max="1440" aria-describedby="retry-backoff-hint">
+                    <span class="hint" id="retry-backoff-hint">First retry delay; doubles each attempt</span>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-field">
+                    <label for="notify-threshold">Notify after consecutive failures</label>
+                    <input type="number" id="notify-threshold" name="notify_failure_threshold" value="{{ retry_notify.get('notify_failure_threshold', '3') }}" min="0" max="100" aria-describedby="notify-threshold-hint">
+                    <span class="hint" id="notify-threshold-hint">0 = notifications off</span>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-field">
+                    <label for="notify-email">Notification email</label>
+                    <input type="email" id="notify-email" name="notify_email" value="{{ retry_notify.get('notify_email', '') }}" placeholder="defaults to first email account">
+                </div>
+            </div>
+        </div>
+        <div class="form-footer form-footer--start">
+            <button type="submit">Save Retry &amp; Notification Settings</button>
+        </div>
+    </form>
+</section>
+</div>
+
+<div class="settings-tabpanel" role="tabpanel" id="panel-smtp" aria-labelledby="tab-smtp" data-tab-panel="smtp"{% if active_tab != 'smtp' %} hidden{% endif %}>
 <section class="settings-card">
     <div class="settings-card-header">
         <div>
@@ -80,8 +163,10 @@
 
     {% if smtp_configured %}
     <div class="alert alert-success" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}).</div>
-    {% else %}
+    {% elif smtp_needed %}
     <div class="alert alert-warning" role="status">SMTP not configured. Email echoes will fail until this is set up.</div>
+    {% else %}
+    <div class="settings-note" role="note">Optional: configure an SMTP server only if you route feed items to email or enable failure alert emails.</div>
     {% endif %}
 
     <form method="post" action="/api/settings/smtp" class="echo-form">
@@ -136,51 +221,9 @@
         </form>
     </div>
 </section>
+</div>
 
-<section class="settings-card">
-    <div class="settings-card-header">
-        <div>
-            <h2>Retries &amp; Failure Notifications</h2>
-            <p class="hint">Failed deliveries retry automatically with exponential backoff. After the max attempts, the item is marked "Gave up" and the feed moves on. Notifications require SMTP to be configured above.</p>
-        </div>
-    </div>
-
-    <form method="post" action="/api/settings/retry-notify" class="echo-form">
-        <div class="form-grid-2">
-            <div class="form-row">
-                <div class="form-field">
-                    <label for="retry-max-attempts">Max delivery attempts</label>
-                    <input type="number" id="retry-max-attempts" name="retry_max_attempts" value="{{ retry_notify.get('retry_max_attempts', '5') }}" min="0" max="100" aria-describedby="retry-max-attempts-hint">
-                    <span class="hint" id="retry-max-attempts-hint">0 = retry forever</span>
-                </div>
-            </div>
-            <div class="form-row">
-                <div class="form-field">
-                    <label for="retry-backoff">Retry backoff (minutes)</label>
-                    <input type="number" id="retry-backoff" name="retry_backoff_minutes" value="{{ retry_notify.get('retry_backoff_minutes', '5') }}" min="1" max="1440" aria-describedby="retry-backoff-hint">
-                    <span class="hint" id="retry-backoff-hint">First retry delay; doubles each attempt</span>
-                </div>
-            </div>
-            <div class="form-row">
-                <div class="form-field">
-                    <label for="notify-threshold">Notify after consecutive failures</label>
-                    <input type="number" id="notify-threshold" name="notify_failure_threshold" value="{{ retry_notify.get('notify_failure_threshold', '3') }}" min="0" max="100" aria-describedby="notify-threshold-hint">
-                    <span class="hint" id="notify-threshold-hint">0 = notifications off</span>
-                </div>
-            </div>
-            <div class="form-row">
-                <div class="form-field">
-                    <label for="notify-email">Notification email</label>
-                    <input type="email" id="notify-email" name="notify_email" value="{{ retry_notify.get('notify_email', '') }}" placeholder="defaults to first email account">
-                </div>
-            </div>
-        </div>
-        <div class="form-footer form-footer--start">
-            <button type="submit">Save Retry &amp; Notification Settings</button>
-        </div>
-    </form>
-</section>
-
+<div class="settings-tabpanel" role="tabpanel" id="panel-alt-text" aria-labelledby="tab-alt-text" data-tab-panel="alt-text"{% if active_tab != 'alt-text' %} hidden{% endif %}>
 <section class="settings-card">
     <div class="settings-card-header">
         <div>
@@ -191,42 +234,48 @@
 
     {% if alt_text_configured %}
     <div class="alert alert-success" role="status">Vision API configured ({{ alt_text_settings.alt_text_ai_base_url }}, model: {{ alt_text_settings.alt_text_ai_model }}).</div>
-    {% else %}
+    {% elif alt_text_enabled %}
     <div class="alert alert-warning" role="status">Vision API not configured. Image attachments will be uploaded without alt text.</div>
+    {% else %}
+    <div class="settings-note" role="note">Optional: enable AI alt text only if you want FeedEcho to generate descriptions for attached images using a vision-capable API.</div>
     {% endif %}
 
     <form method="post" action="/api/settings/alt-text" class="echo-form">
         <div class="check-group">
             <div class="check-field">
-                <input type="checkbox" id="alt-text-enabled" name="alt_text_ai_enabled" value="1" {{ 'checked' if alt_text_settings.get('alt_text_ai_enabled') == '1' else '' }} aria-describedby="alt-text-enabled-hint">
+                <input type="checkbox" id="alt-text-enabled" name="alt_text_ai_enabled" value="1" {{ 'checked' if alt_text_enabled else '' }} aria-describedby="alt-text-enabled-hint" aria-controls="alt-text-config-fields" aria-expanded="{{ 'true' if alt_text_has_config else 'false' }}">
                 <label for="alt-text-enabled">Enable AI alt text</label>
                 <span class="hint" id="alt-text-enabled-hint">Generate alt text for attached images before they are posted to your connected accounts.</span>
             </div>
         </div>
-        <div class="form-row">
-            <label>API Base URL
-                <input type="text" name="alt_text_ai_base_url" value="{{ alt_text_settings.get('alt_text_ai_base_url', '') }}" placeholder="https://api.openai.com/v1">
-            </label>
-            <label>Model
-                <input type="text" name="alt_text_ai_model" value="{{ alt_text_settings.get('alt_text_ai_model', '') }}" placeholder="gpt-4o-mini">
-            </label>
-        </div>
-        <div class="form-row">
-            <div class="form-field form-field--medium">
-                <label for="alt-text-api-key">API Key</label>
-                <input type="password" id="alt-text-api-key" name="alt_text_ai_api_key" value="" placeholder="{{ 'Stored' if alt_text_has_api_key else 'sk-...' }}" autocomplete="off"{% if alt_text_has_api_key %} aria-describedby="alt-text-api-key-hint"{% endif %}>
-                {% if alt_text_has_api_key %}
-                <span class="hint" id="alt-text-api-key-hint">An API key is stored. Enter a new key to replace it.</span>
-                {% endif %}
+        <div id="alt-text-config-fields" class="alt-text-config-fields" data-has-stored="{{ '1' if (alt_text_configured or alt_text_has_api_key or alt_text_settings.get('alt_text_ai_model')) else '0' }}"{% if not alt_text_has_config %} hidden{% endif %}>
+            <div class="form-row">
+                <label>API Base URL
+                    <input type="text" name="alt_text_ai_base_url" value="{{ alt_text_settings.get('alt_text_ai_base_url', '') }}" placeholder="https://api.openai.com/v1">
+                </label>
+                <label>Model
+                    <input type="text" name="alt_text_ai_model" value="{{ alt_text_settings.get('alt_text_ai_model', '') }}" placeholder="gpt-4o-mini">
+                </label>
+            </div>
+            <div class="form-row">
+                <div class="form-field form-field--medium">
+                    <label for="alt-text-api-key">API Key</label>
+                    <input type="password" id="alt-text-api-key" name="alt_text_ai_api_key" value="" placeholder="{{ 'Stored' if alt_text_has_api_key else 'sk-...' }}" autocomplete="off"{% if alt_text_has_api_key %} aria-describedby="alt-text-api-key-hint"{% endif %}>
+                    {% if alt_text_has_api_key %}
+                    <span class="hint" id="alt-text-api-key-hint">An API key is stored. Enter a new key to replace it.</span>
+                    {% endif %}
+                </div>
             </div>
         </div>
         <div class="form-footer form-footer--start">
             <button type="submit">Save Alt Text Settings</button>
-            <button type="button" class="btn-sm" onclick="testAltText(this)" style="margin: 0;">Test Vision API</button>
+            <button type="button" class="btn-sm" id="alt-text-test-btn" onclick="testAltText(this)" style="margin: 0;"{% if not alt_text_has_config %} hidden{% endif %}>Test Vision API</button>
         </div>
     </form>
 </section>
+</div>
 
+<div class="settings-tabpanel" role="tabpanel" id="panel-backup" aria-labelledby="tab-backup" data-tab-panel="backup"{% if active_tab != 'backup' %} hidden{% endif %}>
 <section class="settings-card">
     <div class="settings-card-header">
         <div>
@@ -250,7 +299,10 @@
         </form>
     </div>
 </section>
+</div>
 
+{% if show_billing_tab %}
+<div class="settings-tabpanel" role="tabpanel" id="panel-billing" aria-labelledby="tab-billing" data-tab-panel="billing"{% if active_tab != 'billing' %} hidden{% endif %}>
 {% if billing_enabled %}
 <section id="billing" class="settings-card">
     <div class="settings-card-header">
@@ -309,7 +361,6 @@
     {% endif %}
 </section>
 {% endif %}
-{% endif %}
 
 {% if MULTI %}
 <section class="settings-card danger-zone">
@@ -333,6 +384,9 @@
         </div>
     </form>
 </section>
+{% endif %}
+</div>
+{% endif %}
 {% endif %}
 
 <script>
@@ -362,11 +416,82 @@
         yearlyBtn.addEventListener('click', function () { setPlan(true); });
     }
 
+    const tabs = Array.from(document.querySelectorAll('.settings-tab[data-settings-tab]'));
+    const panels = Array.from(document.querySelectorAll('.settings-tabpanel[data-tab-panel]'));
+    const validTabs = new Set(tabs.map(function (t) { return t.dataset.settingsTab; }));
+
+    function activateTab(slug, updateUrl) {
+        if (!validTabs.has(slug)) return;
+        tabs.forEach(function (t) {
+            const active = t.dataset.settingsTab === slug;
+            t.classList.toggle('is-active', active);
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
+            t.setAttribute('tabindex', active ? '0' : '-1');
+        });
+        panels.forEach(function (p) {
+            p.hidden = p.dataset.tabPanel !== slug;
+        });
+        if (updateUrl && window.history && history.replaceState) {
+            const u = new URL(window.location.href);
+            u.searchParams.set('tab', slug);
+            u.hash = '';
+            history.replaceState(null, '', u.pathname + u.search);
+        }
+    }
+
+    function syncFromHash() {
+        const hash = (window.location.hash || '').replace(/^#/, '');
+        if (validTabs.has(hash)) {
+            activateTab(hash, false);
+        }
+    }
+
+    if (tabs.length) {
+        tabs.forEach(function (tab, idx) {
+            tab.addEventListener('click', function () {
+                activateTab(tab.dataset.settingsTab, true);
+            });
+            tab.addEventListener('keydown', function (ev) {
+                let target = null;
+                if (ev.key === 'ArrowRight') {
+                    target = tabs[(idx + 1) % tabs.length];
+                } else if (ev.key === 'ArrowLeft') {
+                    target = tabs[(idx - 1 + tabs.length) % tabs.length];
+                } else if (ev.key === 'Home') {
+                    target = tabs[0];
+                } else if (ev.key === 'End') {
+                    target = tabs[tabs.length - 1];
+                }
+                if (target) {
+                    ev.preventDefault();
+                    target.focus();
+                    activateTab(target.dataset.settingsTab, true);
+                }
+            });
+        });
+        syncFromHash();
+        window.addEventListener('hashchange', syncFromHash);
+    }
+
+    const altCheckbox = document.getElementById('alt-text-enabled');
+    const altFields = document.getElementById('alt-text-config-fields');
+    const altTestBtn = document.getElementById('alt-text-test-btn');
+    if (altCheckbox && altFields) {
+        const hasStored = altFields.dataset.hasStored === '1';
+        function syncAltTextDisclosure() {
+            const show = altCheckbox.checked || hasStored;
+            altFields.hidden = !show;
+            altCheckbox.setAttribute('aria-expanded', show ? 'true' : 'false');
+            if (altTestBtn) altTestBtn.hidden = !show;
+        }
+        altCheckbox.addEventListener('change', syncAltTextDisclosure);
+    }
+
     if (!window.history || !history.replaceState) return;
     const url = new URL(window.location.href);
     if (url.searchParams.has('status')) {
         url.searchParams.delete('status');
-        history.replaceState(null, '', url.pathname + (url.search || ''));
+        history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
     }
 })();
 </script>

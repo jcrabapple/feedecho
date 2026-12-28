@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}FeedEcho — Accounts{% endblock %}
 {% block content %}
+{% set total_accounts = (mastodon_accounts | length) + (email_accounts | length) + (bluesky_accounts | length) + (microblog_accounts | length) + (matrix_accounts | length) + (discord_accounts | length) + (telegram_accounts | length) + (webhook_accounts | length) + (github_accounts | length) + (tumblr_accounts | length) %}
 <div class="page-header">
     <div class="page-header-text">
         <div class="page-header-title">
@@ -8,9 +9,8 @@
         </div>
         <p class="page-header-subtitle">Connect social accounts, blogs, chat rooms, email addresses, webhooks, and GitHub repositories for FeedEcho to post to.</p>
     </div>
-    <div class="page-header-actions account-sections-toolbar">
-        <button type="button" class="btn-sm" onclick="setAccountSections(true)">Expand all</button>
-        <button type="button" class="btn-sm" onclick="setAccountSections(false)">Collapse all</button>
+    <div class="page-header-actions">
+        <button type="button" class="btn-primary" id="connect-destination-toggle" aria-expanded="false" aria-controls="connect-destination-panel">+ Connect destination</button>
     </div>
 </div>
 
@@ -102,23 +102,39 @@
 <div class="alert alert-success" role="status">Account credentials updated.</div>
 {% endif %}
 
-<details class="account-section"{% if mastodon_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Mastodon</span>
-        <span class="account-count{% if mastodon_accounts %} count-active{% endif %}">{% if mastodon_accounts %}{{ mastodon_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section class="oauth-section">
-            <h2>Connect Mastodon via OAuth</h2>
+<section id="connect-destination-panel" class="card connect-picker-panel" aria-labelledby="connect-picker-heading" hidden>
+    <div class="connect-picker-header">
+        <div>
+            <h2 id="connect-picker-heading">Connect a destination</h2>
+            <p class="hint" style="margin-bottom: 0;">Choose a provider to view its setup form.</p>
+        </div>
+        <button type="button" class="btn-sm" id="connect-destination-close">Close</button>
+    </div>
+
+    <div class="provider-picker-grid" role="tablist" aria-label="Destination providers">
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-mastodon" aria-controls="provider-panel-mastodon" aria-selected="false" data-provider="mastodon">Mastodon</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-email" aria-controls="provider-panel-email" aria-selected="false" data-provider="email">Email</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-bluesky" aria-controls="provider-panel-bluesky" aria-selected="false" data-provider="bluesky">Bluesky</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-microblog" aria-controls="provider-panel-microblog" aria-selected="false" data-provider="microblog">Micro.blog</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-matrix" aria-controls="provider-panel-matrix" aria-selected="false" data-provider="matrix">Matrix</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-discord" aria-controls="provider-panel-discord" aria-selected="false" data-provider="discord">Discord</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-webhook" aria-controls="provider-panel-webhook" aria-selected="false" data-provider="webhook">Webhook</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-github" aria-controls="provider-panel-github" aria-selected="false" data-provider="github">GitHub</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-telegram" aria-controls="provider-panel-telegram" aria-selected="false" data-provider="telegram">Telegram</button>
+        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-tumblr" aria-controls="provider-panel-tumblr" aria-selected="false" data-provider="tumblr">Tumblr</button>
+    </div>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-mastodon" aria-labelledby="provider-tab-mastodon" data-provider-panel="mastodon" hidden>
+        <div class="oauth-section">
+            <h3>Connect Mastodon via OAuth</h3>
             <p class="hint">Enter your Mastodon instance to connect with a single click.</p>
             <form method="get" action="/oauth/connect" class="inline-form stacked">
                 <label for="oauth-instance">Instance URL</label>
                 <input type="text" name="instance" id="oauth-instance" placeholder="https://dmv.community" required>
                 <button type="submit">Connect Account</button>
             </form>
-        </section>
-
-        <section class="manual-section">
+        </div>
+        <div class="manual-section">
             <details>
                 <summary>Or add Mastodon manually with a token</summary>
                 <form method="post" action="/api/accounts" class="inline-form stacked" style="margin-top: 0.75rem;">
@@ -133,30 +149,175 @@
                     <button type="submit">Add Account</button>
                 </form>
             </details>
-        </section>
+        </div>
+    </section>
 
-        {% if mastodon_accounts %}
-        <h2>Mastodon Accounts</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-email" aria-labelledby="provider-tab-email" data-provider-panel="email" hidden>
+        <h3>Add Email Address</h3>
+        <p class="hint">Route feed items to an email inbox instead of (or in addition to) Mastodon.</p>
+        {% if smtp_configured %}
+        <div class="alert alert-success" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}). Email destinations are ready to send.</div>
+        {% else %}
+        <div class="alert alert-warning" role="status">SMTP is not configured yet. <a href="/settings?tab=smtp">Configure SMTP in Settings</a> before sending email echoes.</div>
+        {% endif %}
+        <form method="post" action="/api/email-accounts" class="inline-form stacked">
+            <label for="email-acct-name">Name</label>
+            <input type="text" name="name" id="email-acct-name" placeholder="Name" required>
+            <label for="email-acct-address">Email address</label>
+            <input type="email" name="email" id="email-acct-address" placeholder="user@example.com" required>
+            <button type="submit">Add Email Address</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-bluesky" aria-labelledby="provider-tab-bluesky" data-provider-panel="bluesky" hidden>
+        <h3>Connect Bluesky</h3>
+        <p class="hint">Create an <strong>App Password</strong> in Bluesky (Settings &rarr; Privacy &amp; Security &rarr; App Passwords) and enter it here. It is stored {% if MULTI %}encrypted at rest and used only to post on your behalf{% else %}only in FeedEcho's local database{% endif %}. App passwords can post on your behalf but cannot change account settings or log in to the Bluesky app.</p>
+        <form method="post" action="/api/bluesky-accounts" class="inline-form stacked">
+            <label for="bsky-name">Display name</label>
+            <input type="text" name="name" id="bsky-name" placeholder="Display name">
+            <label for="bsky-handle">Bluesky handle</label>
+            <input type="text" name="handle" id="bsky-handle" placeholder="username.bsky.social" required>
+            <label for="bsky-app-password">App password</label>
+            <input type="password" name="app_password" id="bsky-app-password" placeholder="App password (xxxx-xxxx-xxxx-xxxx)" required>
+            <button type="submit">Connect Account</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-microblog" aria-labelledby="provider-tab-microblog" data-provider-panel="microblog" hidden>
+        <h3>Connect Micro.blog</h3>
+        <p class="hint">Create an <strong>App Token</strong> at micro.blog (Account &rarr; Edit Apps &rarr; Add Token, or <a href="https://micro.blog/account/apps" rel="noopener noreferrer">micro.blog/account/apps</a>) and paste it here. FeedEcho discovers every blog the token can post to and connects each one. Tokens can post on your behalf but cannot change account settings.</p>
+        <form method="post" action="/api/microblog-accounts" class="inline-form stacked">
+            <label for="microblog-token">Micro.blog app token</label>
+            <input type="password" name="token" id="microblog-token" placeholder="Micro.blog app token" required autocomplete="off">
+            <button type="submit">Connect Blogs</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-matrix" aria-labelledby="provider-tab-matrix" data-provider-panel="matrix" hidden>
+        <h3>Connect Matrix</h3>
+        <p class="hint">Post feed items into a Matrix room. Log the account you want to post as into any client, copy its <strong>access token</strong> (Element: Settings &rarr; Help &amp; About &rarr; Access Token), and give the room's ID or alias. That account must already be in the room — FeedEcho posts as it, it never joins rooms for you. Connect one room per form submission.</p>
+        <form method="post" action="/api/matrix-accounts" class="inline-form stacked">
+            <label for="matrix-homeserver">Homeserver</label>
+            <input type="text" name="homeserver" id="matrix-homeserver" placeholder="https://matrix.org" required>
+            <label for="matrix-token">Access token</label>
+            <input type="password" name="access_token" id="matrix-token" placeholder="Access token" required autocomplete="off">
+            <label for="matrix-room">Room ID or alias</label>
+            <input type="text" name="room" id="matrix-room" placeholder="#feeds:example.org" required>
+            <label for="matrix-name">Display name (optional)</label>
+            <input type="text" name="name" id="matrix-name" placeholder="Feeds room">
+            <button type="submit">Connect Room</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-discord" aria-labelledby="provider-tab-discord" data-provider-panel="discord" hidden>
+        <h3>Connect Discord</h3>
+        <p class="hint">Post feed items into a Discord channel via a webhook. In Discord, open the channel you want FeedEcho to post to, then Server Settings (or channel settings) &rarr; Integrations &rarr; Webhooks &rarr; New Webhook &rarr; Copy Webhook URL, and paste it here. The webhook URL is a secret — anyone who has it can post to that channel, so treat it like a token.</p>
+        <form method="post" action="/api/discord-accounts" class="inline-form stacked">
+            <label for="discord-webhook-url">Webhook URL</label>
+            <input type="password" name="webhook_url" id="discord-webhook-url" placeholder="https://discord.com/api/webhooks/…" required autocomplete="off">
+            <label for="discord-name">Display name (optional)</label>
+            <input type="text" name="name" id="discord-name" placeholder="Announcements channel">
+            <button type="submit">Connect Discord Webhook</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-webhook" aria-labelledby="provider-tab-webhook" data-provider-panel="webhook" hidden>
+        <h3>Connect Webhook</h3>
+        <p class="hint">Post feed items as JSON to any HTTP endpoint. Works with Slack and Mattermost incoming webhooks, ntfy and Gotify notifications, Zapier or n8n, or anything you run yourself. Each item arrives as one JSON object: <code>text</code> (your template output) plus <code>title</code>, <code>link</code>, <code>summary</code>, <code>content</code>, <code>content_link</code>, <code>author</code>, <code>published</code>, <code>tags</code>, <code>image_url</code>, <code>image_alt</code>, <code>id</code>, and <code>feed_name</code>. Custom headers are optional and go in one per line, like <code>Authorization: Bearer &lt;token&gt;</code> — header values are stored like credentials and are never shown again.</p>
+        <form method="post" action="/api/webhook-accounts" class="inline-form stacked">
+            <label for="webhook-url">Webhook URL</label>
+            <input type="password" name="url" id="webhook-url" placeholder="https://hooks.example.com/feedecho" required autocomplete="off">
+            <label for="webhook-name">Display name (optional)</label>
+            <input type="text" name="name" id="webhook-name" placeholder="n8n workflow">
+            <label for="webhook-headers">Headers (optional)</label>
+            <textarea name="headers_text" id="webhook-headers" rows="3" placeholder="Authorization: Bearer &lt;token&gt;&#10;X-Custom-Header: value"></textarea>
+            <label for="webhook-body-template">Custom JSON body (optional)</label>
+            {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
+            {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects. Leave blank to keep any stored template on reconnect; enter <code>{}</code> to remove one.</p>{% endraw %}
+            <button type="submit">Connect Webhook</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-github" aria-labelledby="provider-tab-github" data-provider-panel="github" hidden>
+        <h3>Connect GitHub</h3>
+        <p class="hint">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repo+branch updates the stored row, a blank token field keeps the stored token, and <code>{}</code> removes it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
+        <form method="post" action="/api/github-accounts" class="inline-form stacked">
+            <label for="github-repo">Repository</label>
+            <input type="text" name="repo" id="github-repo" placeholder="owner/repo" required autocomplete="off">
+            <label for="github-branch">Branch</label>
+            <input type="text" name="branch" id="github-branch" placeholder="main" autocomplete="off">
+            <label for="github-token">Personal access token</label>
+            <input type="password" name="token" id="github-token" placeholder="github_pat_…" autocomplete="off">
+            <label for="github-name">Display name (optional)</label>
+            <input type="text" name="name" id="github-name" placeholder="Blog content repo">
+            <label for="github-committer-name">Committer name (optional)</label>
+            <input type="text" name="committer_name" id="github-committer-name" placeholder="FeedEcho">
+            <label for="github-committer-email">Committer email (optional)</label>
+            <input type="text" name="committer_email" id="github-committer-email" placeholder="feedecho@example.com">
+            <p class="hint">The committer fields control the author line on the commits FeedEcho creates. Leave both blank to commit as the token's own GitHub user; filling only one falls back to the token identity (GitHub requires both).</p>
+            <button type="submit">Connect GitHub</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-telegram" aria-labelledby="provider-tab-telegram" data-provider-panel="telegram" hidden>
+        <h3>Connect Telegram</h3>
+        <p class="hint">Post feed items into a Telegram chat or channel via a bot. Create a bot with @BotFather (use /newbot and copy the API token), add the bot to the chat you want FeedEcho to post to (for channels, make it an admin), then paste the token and the chat ID here. The token is a secret — treat it like a password.</p>
+        <form method="post" action="/api/telegram-accounts" class="inline-form stacked">
+            <label for="telegram-bot-token">Bot token</label>
+            <input type="password" name="bot_token" id="telegram-bot-token" placeholder="123456789:AAE…" required autocomplete="off">
+            <label for="telegram-chat-id">Chat ID or @channelname</label>
+            <input type="text" name="chat_id" id="telegram-chat-id" placeholder="@mychannel or -1001234567890" required autocomplete="off">
+            <label for="telegram-name">Display name (optional)</label>
+            <input type="text" name="name" id="telegram-name" placeholder="Announcements channel">
+            <button type="submit">Connect Telegram Bot</button>
+        </form>
+    </section>
+
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-tumblr" aria-labelledby="provider-tab-tumblr" data-provider-panel="tumblr" hidden>
+        <div class="oauth-section">
+            <h3>Connect Tumblr via OAuth 2.0</h3>
+            {% if tumblr_oauth_configured %}
+            <p class="hint">Connect your Tumblr account with one click. FeedEcho discovers every blog on your account and refreshes OAuth tokens automatically.</p>
+            <form method="get" action="/oauth/tumblr/connect" class="inline-form stacked">
+                <button type="submit">Connect with Tumblr</button>
+            </form>
+            {% else %}
+            {% if not MULTI or is_admin %}
+            <p class="hint">To enable Tumblr connections, register an OAuth application at <a href="https://www.tumblr.com/oauth/apps" rel="noopener noreferrer">tumblr.com/oauth/apps</a> with redirect URL <code>{{ tumblr_callback_url }}</code>, then set <code>FEEDECHO_TUMBLR_CLIENT_ID</code> and <code>FEEDECHO_TUMBLR_CLIENT_SECRET</code> and restart FeedEcho.</p>
+            {% else %}
+            <p class="hint">Tumblr OAuth is not currently configured on this server.</p>
+            {% endif %}
+            {% endif %}
+        </div>
+    </section>
+</section>
+
+{% if total_accounts > 0 %}
+<section class="destinations-section" aria-labelledby="destinations-heading">
+    <div class="destinations-header">
+        <h2 id="destinations-heading">Destinations</h2>
+        <span class="account-count count-active">{{ total_accounts }} connected</span>
+    </div>
+    <div class="data-table-wrapper">
+    <table class="data-table destinations-table">
         <thead>
             <tr>
-                <th scope="col">Handle</th>
-                <th scope="col">Name</th>
-                <th scope="col">Instance</th>
+                <th scope="col">Provider</th>
+                <th scope="col">Destination</th>
+                <th scope="col">Target</th>
                 <th scope="col">Added</th>
                 <th scope="col">Actions</th>
             </tr>
         </thead>
         <tbody>
             {% for account in mastodon_accounts %}
-            <tr>
-                <td data-label="Handle"><code>@{{ account.username }}@{{ account.instance | replace('https://', '') }}</code></td>
-                <td data-label="Name">{{ account.name }}</td>
-                <td data-label="Instance">{{ account.instance }}</td>
+            <tr data-provider="mastodon">
+                <td data-label="Provider"><span class="badge badge-muted">Mastodon</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>@{{ account.username }}@{{ account.instance | replace('https://', '') }}</code></td>
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
-                    <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', {{ account.id }}, btn))">Test</button>
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', {{ account.id }}, btn))">Test</button>
                     {% if booster_configured %}
                     <form method="post" action="/api/accounts/{{ account.id }}/booster" class="inline">
                         <button type="submit" class="btn-sm{% if account.booster_enabled %} btn-success{% endif %}"
@@ -171,566 +332,211 @@
                 </td>
             </tr>
             {% endfor %}
+
+            {% for account in email_accounts %}
+            <tr data-provider="email">
+                <td data-label="Provider"><span class="badge badge-muted">Email</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target">{{ account.email }}</td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <form method="post" action="/api/email-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this email address? Any echo that delivers to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in bluesky_accounts %}
+            <tr data-provider="bluesky">
+                <td data-label="Provider"><span class="badge badge-muted">Bluesky</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>@{{ account.handle }}</code></td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('bluesky', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update credentials</summary>
+                        <form method="post" action="/api/accounts/bluesky/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-bluesky-{{ account.id }}">New app password</label>
+                            <input type="password" name="app_password" id="rotate-bluesky-{{ account.id }}" value="" placeholder="xxxx-xxxx-xxxx-xxxx" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/bluesky-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this account? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in microblog_accounts %}
+            <tr data-provider="microblog">
+                <td data-label="Provider"><span class="badge badge-muted">Micro.blog</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>{{ account.uid }}</code></td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('microblog', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update token</summary>
+                        <form method="post" action="/api/accounts/microblog/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-microblog-{{ account.id }}">New app token</label>
+                            <input type="password" name="token" id="rotate-microblog-{{ account.id }}" value="" placeholder="Micro.blog app token" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/microblog-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this blog? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in matrix_accounts %}
+            <tr data-provider="matrix">
+                <td data-label="Provider"><span class="badge badge-muted">Matrix</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>{{ account.room_id }}</code>{% if account.matrix_user_id %}<br><small><code>{{ account.matrix_user_id }}</code> · {{ account.homeserver }}</small>{% else %}<br><small>{{ account.homeserver }}</small>{% endif %}</td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('matrix', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update token</summary>
+                        <form method="post" action="/api/accounts/matrix/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-matrix-{{ account.id }}">New access token</label>
+                            <input type="password" name="access_token" id="rotate-matrix-{{ account.id }}" value="" placeholder="Matrix access token" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/matrix-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this room? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in discord_accounts %}
+            <tr data-provider="discord">
+                <td data-label="Provider"><span class="badge badge-muted">Discord</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target">{% if account.channel_id %}<code>{{ account.channel_id }}</code>{% else %}—{% endif %}</td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('discord', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update URL</summary>
+                        <form method="post" action="/api/accounts/discord/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-discord-{{ account.id }}">New webhook URL</label>
+                            <input type="password" name="webhook_url" id="rotate-discord-{{ account.id }}" value="" placeholder="https://discord.com/api/webhooks/…" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/discord-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this webhook? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in webhook_accounts %}
+            <tr data-provider="webhook">
+                <td data-label="Provider"><span class="badge badge-muted">Webhook</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>{{ account.url_display }}</code>{% if account.header_names or account.has_body %}<br><small>{% if account.header_names %}Headers: {{ account.header_names }}{% endif %}{% if account.header_names and account.has_body %} · {% endif %}{% if account.has_body %}Custom body{% endif %}</small>{% endif %}</td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('webhook', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update credentials</summary>
+                        <form method="post" action="/api/accounts/webhook/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-webhook-url-{{ account.id }}">New webhook URL (optional)</label>
+                            <input type="password" name="url" id="rotate-webhook-url-{{ account.id }}" value="" placeholder="https://hooks.example.com/feedecho" autocomplete="off">
+                            <label for="rotate-webhook-headers-{{ account.id }}">New headers (optional; {} clears)</label>
+                            <textarea name="headers_text" id="rotate-webhook-headers-{{ account.id }}" rows="2" autocomplete="off"></textarea>
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/webhook-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this webhook? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in github_accounts %}
+            <tr data-provider="github">
+                <td data-label="Provider"><span class="badge badge-muted">GitHub</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>{{ account.repo }}</code> <small>(<code>{{ account.branch }}</code>)</small></td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('github', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update token</summary>
+                        <form method="post" action="/api/accounts/github/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-github-{{ account.id }}">New personal access token</label>
+                            <input type="password" name="token" id="rotate-github-{{ account.id }}" value="" placeholder="github_pat_…" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/github-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this GitHub repository? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in telegram_accounts %}
+            <tr data-provider="telegram">
+                <td data-label="Provider"><span class="badge badge-muted">Telegram</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target"><code>{{ account.chat_id }}</code></td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('telegram', {{ account.id }}, btn))">Test</button>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update token</summary>
+                        <form method="post" action="/api/accounts/telegram/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-telegram-{{ account.id }}">New bot token</label>
+                            <input type="password" name="bot_token" id="rotate-telegram-{{ account.id }}" value="" placeholder="123456789:AAE…" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
+                    <form method="post" action="/api/telegram-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Telegram account? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+
+            {% for account in tumblr_accounts %}
+            <tr data-provider="tumblr">
+                <td data-label="Provider"><span class="badge badge-muted">Tumblr</span></td>
+                <td data-label="Destination">{{ account.name }}</td>
+                <td data-label="Target">{% if account.blog_url %}<a href="{{ account.blog_url | safe_url }}" target="_blank" rel="noopener noreferrer"><code>{{ account.blog_name }}</code></a>{% else %}<code>{{ account.blog_name }}</code>{% endif %}</td>
+                <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
+                <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('tumblr', {{ account.id }}, btn))">Test</button>
+                    {% if tumblr_oauth_configured %}
+                    <a href="/oauth/tumblr/connect" class="btn-sm">Reconnect</a>
+                    {% endif %}
+                    <form method="post" action="/api/tumblr-accounts/{{ account.id }}/delete" class="inline">
+                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Tumblr blog? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
         </tbody>
-        </table>
-        </div>
-        {% endif %}
+    </table>
     </div>
-</details>
-
-<details class="account-section"{% if email_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Email</span>
-        <span class="account-count{% if email_accounts %} count-active{% endif %}">{% if email_accounts %}{{ email_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Add Email Address</h2>
-            <p class="hint">Route feed items to an email inbox instead of (or in addition to) Mastodon. <a href="/settings">Configure SMTP first.</a></p>
-            <form method="post" action="/api/email-accounts" class="inline-form stacked">
-                <label for="email-acct-name">Name</label>
-                <input type="text" name="name" id="email-acct-name" placeholder="Name" required>
-                <label for="email-acct-address">Email address</label>
-                <input type="email" name="email" id="email-acct-address" placeholder="user@example.com" required>
-                <button type="submit">Add Email Address</button>
-            </form>
-        </section>
-
-        {% if email_accounts %}
-        <h2>Email Addresses</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Email</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in email_accounts %}
-                <tr>
-                    <td data-label="Name">{{ account.name }}</td>
-                    <td data-label="Email">{{ account.email }}</td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <form method="post" action="/api/email-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this email address? Any echo that delivers to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if bluesky_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Bluesky</span>
-        <span class="account-count{% if bluesky_accounts %} count-active{% endif %}">{% if bluesky_accounts %}{{ bluesky_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect Bluesky</h2>
-            <p class="hint">Create an <strong>App Password</strong> in Bluesky (Settings → Privacy &amp; Security → App Passwords) and enter it here. It is stored {% if MULTI %}encrypted at rest and used only to post on your behalf{% else %}only in FeedEcho's local database{% endif %}. App passwords can post on your behalf but cannot change account settings or log in to the Bluesky app.</p>
-            <form method="post" action="/api/bluesky-accounts" class="inline-form stacked">
-                <label for="bsky-name">Display name</label>
-                <input type="text" name="name" id="bsky-name" placeholder="Display name">
-                <label for="bsky-handle">Bluesky handle</label>
-                <input type="text" name="handle" id="bsky-handle" placeholder="username.bsky.social" required>
-                <label for="bsky-app-password">App password</label>
-                <input type="password" name="app_password" id="bsky-app-password" placeholder="App password (xxxx-xxxx-xxxx-xxxx)" required>
-                <button type="submit">Connect Account</button>
-            </form>
-        </section>
-
-        {% if bluesky_accounts %}
-        <h2>Bluesky Accounts</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Handle</th>
-                    <th scope="col">Name</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in bluesky_accounts %}
-                <tr>
-                    <td data-label="Handle"><code>@{{ account.handle }}</code></td>
-                    <td data-label="Name">{{ account.name }}</td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('bluesky', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update credentials</summary>
-                            <form method="post" action="/api/accounts/bluesky/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-bluesky-{{ account.id }}">New app password</label>
-                                <input type="password" name="app_password" id="rotate-bluesky-{{ account.id }}" value="" placeholder="xxxx-xxxx-xxxx-xxxx" required autocomplete="off">
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/bluesky-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this account? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if microblog_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Micro.blog</span>
-        <span class="account-count{% if microblog_accounts %} count-active{% endif %}">{% if microblog_accounts %}{{ microblog_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect Micro.blog</h2>
-            <p class="hint">Create an <strong>App Token</strong> at micro.blog (Account → Edit Apps → Add Token, or <a href="https://micro.blog/account/apps" rel="noopener noreferrer">micro.blog/account/apps</a>) and paste it here. FeedEcho discovers every blog the token can post to and connects each one. Tokens can post on your behalf but cannot change account settings.</p>
-            <form method="post" action="/api/microblog-accounts" class="inline-form stacked">
-                <label for="microblog-token">Micro.blog app token</label>
-                <input type="password" name="token" id="microblog-token" placeholder="Micro.blog app token" required autocomplete="off">
-                <button type="submit">Connect Blogs</button>
-            </form>
-        </section>
-
-        {% if microblog_accounts %}
-        <h2>Micro.blog Blogs</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Blog</th>
-                    <th scope="col">URL</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in microblog_accounts %}
-                <tr>
-                    <td data-label="Blog">{{ account.name }}</td>
-                    <td data-label="URL"><code>{{ account.uid }}</code></td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('microblog', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update token</summary>
-                            <form method="post" action="/api/accounts/microblog/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-microblog-{{ account.id }}">New app token</label>
-                                <input type="password" name="token" id="rotate-microblog-{{ account.id }}" value="" placeholder="Micro.blog app token" required autocomplete="off">
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/microblog-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this blog? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if matrix_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Matrix</span>
-        <span class="account-count{% if matrix_accounts %} count-active{% endif %}">{% if matrix_accounts %}{{ matrix_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect Matrix</h2>
-            <p class="hint">Post feed items into a Matrix room. Log the account you want to post as into any client, copy its <strong>access token</strong> (Element: Settings → Help &amp; About → Access Token), and give the room's ID or alias. That account must already be in the room — FeedEcho posts as it, it never joins rooms for you. Connect one room per form submission.</p>
-            <form method="post" action="/api/matrix-accounts" class="inline-form stacked">
-                <label for="matrix-homeserver">Homeserver</label>
-                <input type="text" name="homeserver" id="matrix-homeserver" placeholder="https://matrix.org" required>
-                <label for="matrix-token">Access token</label>
-                <input type="password" name="access_token" id="matrix-token" placeholder="Access token" required autocomplete="off">
-                <label for="matrix-room">Room ID or alias</label>
-                <input type="text" name="room" id="matrix-room" placeholder="#feeds:example.org" required>
-                <label for="matrix-name">Display name (optional)</label>
-                <input type="text" name="name" id="matrix-name" placeholder="Feeds room">
-                <button type="submit">Connect Room</button>
-            </form>
-        </section>
-
-        {% if matrix_accounts %}
-        <h2>Matrix Rooms</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Room</th>
-                    <th scope="col">Posts as</th>
-                    <th scope="col">Homeserver</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in matrix_accounts %}
-                <tr>
-                    <td data-label="Room">{{ account.name }}<br><small><code>{{ account.room_id }}</code></small></td>
-                    <td data-label="Posts as"><code>{{ account.matrix_user_id or '—' }}</code></td>
-                    <td data-label="Homeserver">{{ account.homeserver }}</td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('matrix', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update token</summary>
-                            <form method="post" action="/api/accounts/matrix/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-matrix-{{ account.id }}">New access token</label>
-                                <input type="password" name="access_token" id="rotate-matrix-{{ account.id }}" value="" placeholder="Matrix access token" required autocomplete="off">
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/matrix-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this room? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if discord_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Discord</span>
-        <span class="account-count{% if discord_accounts %} count-active{% endif %}">{% if discord_accounts %}{{ discord_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect Discord</h2>
-            <p class="hint">Post feed items into a Discord channel via a webhook. In Discord, open the channel you want FeedEcho to post to, then Server Settings (or channel settings) → Integrations → Webhooks → New Webhook → Copy Webhook URL, and paste it here. The webhook URL is a secret — anyone who has it can post to that channel, so treat it like a token.</p>
-            <form method="post" action="/api/discord-accounts" class="inline-form stacked">
-                <label for="discord-webhook-url">Webhook URL</label>
-                <input type="password" name="webhook_url" id="discord-webhook-url" placeholder="https://discord.com/api/webhooks/…" required autocomplete="off">
-                <label for="discord-name">Display name (optional)</label>
-                <input type="text" name="name" id="discord-name" placeholder="Announcements channel">
-                <button type="submit">Connect Discord Webhook</button>
-            </form>
-        </section>
-
-        {% if discord_accounts %}
-        <h2>Discord Webhooks</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Channel ID</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in discord_accounts %}
-                <tr>
-                    <td data-label="Name">{{ account.name }}</td>
-                    <td data-label="Channel ID">{% if account.channel_id %}<code>{{ account.channel_id }}</code>{% else %}—{% endif %}</td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('discord', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update URL</summary>
-                            <form method="post" action="/api/accounts/discord/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-discord-{{ account.id }}">New webhook URL</label>
-                                <input type="password" name="webhook_url" id="rotate-discord-{{ account.id }}" value="" placeholder="https://discord.com/api/webhooks/…" required autocomplete="off">
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/discord-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this webhook? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if webhook_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Webhook</span>
-        <span class="account-count{% if webhook_accounts %} count-active{% endif %}">{% if webhook_accounts %}{{ webhook_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect Webhook</h2>
-            <p class="hint">Post feed items as JSON to any HTTP endpoint. Works with Slack and Mattermost incoming webhooks, ntfy and Gotify notifications, Zapier or n8n, or anything you run yourself. Each item arrives as one JSON object: <code>text</code> (your template output) plus <code>title</code>, <code>link</code>, <code>summary</code>, <code>content</code>, <code>content_link</code>, <code>author</code>, <code>published</code>, <code>tags</code>, <code>image_url</code>, <code>image_alt</code>, <code>id</code>, and <code>feed_name</code>. Custom headers are optional and go in one per line, like <code>Authorization: Bearer &lt;token&gt;</code> — header values are stored like credentials and are never shown again.</p>
-            <form method="post" action="/api/webhook-accounts" class="inline-form stacked">
-                <label for="webhook-url">Webhook URL</label>
-                <input type="password" name="url" id="webhook-url" placeholder="https://hooks.example.com/feedecho" required autocomplete="off">
-                <label for="webhook-name">Display name (optional)</label>
-                <input type="text" name="name" id="webhook-name" placeholder="n8n workflow">
-                <label for="webhook-headers">Headers (optional)</label>
-                <textarea name="headers_text" id="webhook-headers" rows="3" placeholder="Authorization: Bearer &lt;token&gt;&#10;X-Custom-Header: value"></textarea>
-                <label for="webhook-body-template">Custom JSON body (optional)</label>
-                {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
-                {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects. Leave blank to keep any stored template on reconnect; enter <code>{}</code> to remove one.</p>{% endraw %}
-                <button type="submit">Connect Webhook</button>
-            </form>
-        </section>
-
-        {% if webhook_accounts %}
-        <h2>Webhooks</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">URL</th>
-                    <th scope="col">Headers</th>
-                    <th scope="col">Body</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in webhook_accounts %}
-                <tr>
-                    <td data-label="Name">{{ account.name }}</td>
-                    <td data-label="URL"><code>{{ account.url_display }}</code></td>
-                    <td data-label="Headers">{% if account.header_names %}<small>{{ account.header_names }}</small>{% else %}—{% endif %}</td>
-                    <td data-label="Body">{% if account.has_body %}<small>custom</small>{% else %}—{% endif %}</td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('webhook', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update credentials</summary>
-                            <form method="post" action="/api/accounts/webhook/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-webhook-url-{{ account.id }}">New webhook URL (optional)</label>
-                                <input type="password" name="url" id="rotate-webhook-url-{{ account.id }}" value="" placeholder="https://hooks.example.com/feedecho" autocomplete="off">
-                                <label for="rotate-webhook-headers-{{ account.id }}">New headers (optional; {} clears)</label>
-                                <textarea name="headers_text" id="rotate-webhook-headers-{{ account.id }}" rows="2" autocomplete="off"></textarea>
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/webhook-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this webhook? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if github_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">GitHub</span>
-        <span class="account-count{% if github_accounts %} count-active{% endif %}">{% if github_accounts %}{{ github_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect GitHub</h2>
-            <p class="hint">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repo+branch updates the stored row, a blank token field keeps the stored token, and <code>{}</code> removes it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
-            <form method="post" action="/api/github-accounts" class="inline-form stacked">
-                <label for="github-repo">Repository</label>
-                <input type="text" name="repo" id="github-repo" placeholder="owner/repo" required autocomplete="off">
-                <label for="github-branch">Branch</label>
-                <input type="text" name="branch" id="github-branch" placeholder="main" autocomplete="off">
-                <label for="github-token">Personal access token</label>
-                <input type="password" name="token" id="github-token" placeholder="github_pat_…" autocomplete="off">
-                <label for="github-name">Display name (optional)</label>
-                <input type="text" name="name" id="github-name" placeholder="Blog content repo">
-                <label for="github-committer-name">Committer name (optional)</label>
-                <input type="text" name="committer_name" id="github-committer-name" placeholder="FeedEcho">
-                <label for="github-committer-email">Committer email (optional)</label>
-                <input type="text" name="committer_email" id="github-committer-email" placeholder="feedecho@example.com">
-                <p class="hint">The committer fields control the author line on the commits FeedEcho creates. Leave both blank to commit as the token's own GitHub user; filling only one falls back to the token identity (GitHub requires both).</p>
-                <button type="submit">Connect GitHub</button>
-            </form>
-        </section>
-
-        {% if github_accounts %}
-        <h2>GitHub Repositories</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Repository</th>
-                    <th scope="col">Branch</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in github_accounts %}
-                <tr>
-                    <td data-label="Name">{{ account.name }}</td>
-                    <td data-label="Repository"><code>{{ account.repo }}</code></td>
-                    <td data-label="Branch"><code>{{ account.branch }}</code></td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('github', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update token</summary>
-                            <form method="post" action="/api/accounts/github/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-github-{{ account.id }}">New personal access token</label>
-                                <input type="password" name="token" id="rotate-github-{{ account.id }}" value="" placeholder="github_pat_…" required autocomplete="off">
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/github-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this GitHub repository? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if telegram_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Telegram</span>
-        <span class="account-count{% if telegram_accounts %} count-active{% endif %}">{% if telegram_accounts %}{{ telegram_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section>
-            <h2>Connect Telegram</h2>
-            <p class="hint">Post feed items into a Telegram chat or channel via a bot. Create a bot with @BotFather (use /newbot and copy the API token), add the bot to the chat you want FeedEcho to post to (for channels, make it an admin), then paste the token and the chat ID here. The token is a secret — treat it like a password.</p>
-            <form method="post" action="/api/telegram-accounts" class="inline-form stacked">
-                <label for="telegram-bot-token">Bot token</label>
-                <input type="password" name="bot_token" id="telegram-bot-token" placeholder="123456789:AAE…" required autocomplete="off">
-                <label for="telegram-chat-id">Chat ID or @channelname</label>
-                <input type="text" name="chat_id" id="telegram-chat-id" placeholder="@mychannel or -1001234567890" required autocomplete="off">
-                <label for="telegram-name">Display name (optional)</label>
-                <input type="text" name="name" id="telegram-name" placeholder="Announcements channel">
-                <button type="submit">Connect Telegram Bot</button>
-            </form>
-        </section>
-
-        {% if telegram_accounts %}
-        <h2>Telegram Chats</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Chat ID</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in telegram_accounts %}
-                <tr>
-                    <td data-label="Name">{{ account.name }}</td>
-                    <td data-label="Chat ID"><code>{{ account.chat_id }}</code></td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('telegram', {{ account.id }}, btn))">Test</button>
-                        <details class="account-rotate">
-                            <summary class="btn-sm">Update token</summary>
-                            <form method="post" action="/api/accounts/telegram/{{ account.id }}/credentials" class="account-rotate-form">
-                                <label for="rotate-telegram-{{ account.id }}">New bot token</label>
-                                <input type="password" name="bot_token" id="rotate-telegram-{{ account.id }}" value="" placeholder="123456789:AAE…" required autocomplete="off">
-                                <button type="submit" class="btn-sm btn-primary">Save</button>
-                            </form>
-                        </details>
-                        <form method="post" action="/api/telegram-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Telegram account? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-<details class="account-section"{% if tumblr_accounts %} open{% endif %}>
-    <summary>
-        <span class="account-section-title">Tumblr</span>
-        <span class="account-count{% if tumblr_accounts %} count-active{% endif %}">{% if tumblr_accounts %}{{ tumblr_accounts | length }} connected{% else %}Not connected{% endif %}</span>
-    </summary>
-    <div class="account-section-body">
-        <section class="oauth-section">
-            <h2>Connect Tumblr via OAuth 2.0</h2>
-            {% if tumblr_oauth_configured %}
-            <p class="hint">Connect your Tumblr account with one click. FeedEcho discovers every blog on your account and refreshes OAuth tokens automatically.</p>
-            <form method="get" action="/oauth/tumblr/connect" class="inline-form stacked">
-                <button type="submit">Connect with Tumblr</button>
-            </form>
-            {% else %}
-            {% if not MULTI or is_admin %}
-            <p class="hint">To enable Tumblr connections, register an OAuth application at <a href="https://www.tumblr.com/oauth/apps" rel="noopener noreferrer">tumblr.com/oauth/apps</a> with redirect URL <code>{{ tumblr_callback_url }}</code>, then set <code>FEEDECHO_TUMBLR_CLIENT_ID</code> and <code>FEEDECHO_TUMBLR_CLIENT_SECRET</code> and restart FeedEcho.</p>
-            {% else %}
-            <p class="hint">Tumblr OAuth is not currently configured on this server.</p>
-            {% endif %}
-            {% endif %}
-        </section>
-
-        {% if tumblr_accounts %}
-        <h2>Tumblr Blogs</h2>
-        <div class="data-table-wrapper">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th scope="col">Blog</th>
-                    <th scope="col">Handle</th>
-                    <th scope="col">Added</th>
-                    <th scope="col">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for account in tumblr_accounts %}
-                <tr>
-                    <td data-label="Blog">{{ account.name }}</td>
-                    <td data-label="Handle">{% if account.blog_url %}<a href="{{ account.blog_url | safe_url }}" target="_blank" rel="noopener noreferrer"><code>{{ account.blog_name }}</code></a>{% else %}<code>{{ account.blog_name }}</code>{% endif %}</td>
-                    <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
-                    <td data-label="Actions" class="action-cell">
-                        <button class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('tumblr', {{ account.id }}, btn))">Test</button>
-                        {% if tumblr_oauth_configured %}
-                        <a href="/oauth/tumblr/connect" class="btn-sm">Reconnect</a>
-                        {% endif %}
-                        <form method="post" action="/api/tumblr-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Tumblr blog? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        </div>
-        {% endif %}
-    </div>
-</details>
-
-{% if not mastodon_accounts and not email_accounts and not bluesky_accounts and not microblog_accounts and not matrix_accounts and not discord_accounts and not telegram_accounts and not webhook_accounts and not github_accounts and not tumblr_accounts %}
-<p class="empty-state">No accounts yet. Connect a Mastodon instance, Bluesky account, micro.blog blog, Tumblr blog, Matrix room, Discord webhook, Telegram chat, generic webhook, or GitHub repository above, or add an email address above.</p>
+</section>
+{% else %}
+<section class="card destinations-empty-state" aria-labelledby="destinations-empty-heading">
+    <h2 id="destinations-empty-heading">No accounts yet.</h2>
+    <p class="empty-state" style="margin: 0.35rem 0 1rem; padding: 0; text-align: left;">Connect a Mastodon instance, Bluesky account, Micro.blog blog, Tumblr blog, Matrix room, Discord webhook, Telegram chat, generic webhook, GitHub repository, or email address to start cross-posting your feeds.</p>
+    <button type="button" class="btn-primary" data-open-connect-picker>+ Connect destination</button>
+</section>
 {% endif %}
 
 <script>
@@ -738,18 +544,87 @@
 // refresh or on a shared/bookmarked URL. Show the message once, then clean
 // the URL so the state it announces is not re-announced.
 (function () {
-    if (!window.history || !history.replaceState) return;
     const url = new URL(window.location.href);
-    if (url.searchParams.has('status')) {
+    const initialProvider = url.searchParams.get('connect');
+    if (window.history && history.replaceState && url.searchParams.has('status')) {
         url.searchParams.delete('status');
-        history.replaceState(null, '', url.pathname + (url.search || ''));
+        history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
+    }
+
+    const toggleBtn = document.getElementById('connect-destination-toggle');
+    const closeBtn = document.getElementById('connect-destination-close');
+    const panel = document.getElementById('connect-destination-panel');
+    if (!panel) return;
+
+    const providerBtns = Array.from(panel.querySelectorAll('.provider-picker-btn[data-provider]'));
+    const providerPanels = Array.from(panel.querySelectorAll('.provider-setup-panel[data-provider-panel]'));
+
+    function selectProvider(slug) {
+        providerBtns.forEach(function (btn) {
+            const active = btn.dataset.provider === slug;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        providerPanels.forEach(function (p) {
+            p.hidden = p.dataset.providerPanel !== slug;
+        });
+    }
+
+    function setPickerOpen(open, focusFirst) {
+        panel.hidden = !open;
+        if (toggleBtn) {
+            toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        if (open && focusFirst && providerBtns.length) {
+            const activeBtn = providerBtns.find(function (b) { return b.classList.contains('is-active'); }) || providerBtns[0];
+            activeBtn.focus();
+        }
+    }
+
+    if (toggleBtn) {
+        toggleBtn.addEventListener('click', function () {
+            setPickerOpen(panel.hidden, true);
+        });
+    }
+    if (closeBtn) {
+        closeBtn.addEventListener('click', function () {
+            setPickerOpen(false, false);
+            if (toggleBtn) toggleBtn.focus();
+        });
+    }
+    document.querySelectorAll('[data-open-connect-picker]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            setPickerOpen(true, true);
+            panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+    });
+
+    providerBtns.forEach(function (btn, idx) {
+        btn.addEventListener('click', function () {
+            selectProvider(btn.dataset.provider);
+        });
+        btn.addEventListener('keydown', function (ev) {
+            if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
+                ev.preventDefault();
+                const next = providerBtns[(idx + 1) % providerBtns.length];
+                next.focus();
+                selectProvider(next.dataset.provider);
+            } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
+                ev.preventDefault();
+                const prev = providerBtns[(idx - 1 + providerBtns.length) % providerBtns.length];
+                prev.focus();
+                selectProvider(prev.dataset.provider);
+            } else if (ev.key === 'Escape') {
+                setPickerOpen(false, false);
+                if (toggleBtn) toggleBtn.focus();
+            }
+        });
+    });
+
+    if (initialProvider && providerBtns.some(function (b) { return b.dataset.provider === initialProvider; })) {
+        setPickerOpen(true, false);
+        selectProvider(initialProvider);
     }
 })();
-
-function setAccountSections(open) {
-    document.querySelectorAll('details.account-section').forEach(function (el) {
-        el.open = open;
-    });
-}
 </script>
 {% endblock %}

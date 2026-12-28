@@ -4218,4 +4218,197 @@ button.badge-error-toggle:hover {
     }
 }
 
+/* ---------- Settings Domain Tabs & Muted Status Notes ---------- */
+.settings-tabs {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    border-bottom: 1px solid var(--border);
+    margin: 0.25rem 0 1.25rem;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+}
+
+.settings-tabs::-webkit-scrollbar {
+    display: none;
+}
+
+button.settings-tab {
+    appearance: none;
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    box-shadow: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 500;
+    margin: 0;
+    padding: 0.65rem 0.15rem;
+    white-space: nowrap;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+button.settings-tab:hover {
+    background: transparent;
+    color: var(--text);
+}
+
+button.settings-tab.is-active {
+    color: var(--primary);
+    font-weight: 700;
+    border-bottom-color: var(--primary);
+}
+
+button.settings-tab:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset-inset);
+    border-radius: var(--radius-sm);
+}
+
+.settings-tabpanel[hidden] {
+    display: none;
+}
+
+.settings-note {
+    margin-bottom: 1.15rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-light);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    line-height: 1.5;
+}
+
+.alt-text-config-fields {
+    margin-top: 0.85rem;
+}
+
+.alt-text-config-fields[hidden] {
+    display: none;
+}
+
+/* ---------- Accounts: Active Destinations & Connect Picker ---------- */
+.destinations-section {
+    margin-bottom: 1.25rem;
+}
+
+.destinations-header {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    margin-bottom: 0.75rem;
+}
+
+.destinations-header h2 {
+    margin: 0;
+    font-size: 1.05rem;
+}
+
+.destinations-empty-state {
+    padding: 1.5rem;
+}
+
+.destinations-empty-state h2 {
+    margin: 0 0 0.35rem;
+    font-size: 1.05rem;
+}
+
+.connect-picker-panel {
+    margin-bottom: 1.25rem;
+}
+
+.connect-picker-panel[hidden] {
+    display: none;
+}
+
+.connect-picker-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+}
+
+.connect-picker-header h2 {
+    margin: 0 0 0.2rem;
+    font-size: 1.05rem;
+}
+
+.connect-picker-header .btn-sm {
+    margin: 0;
+    flex-shrink: 0;
+}
+
+.provider-picker-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-bottom: 0.9rem;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+button.provider-picker-btn {
+    background: var(--surface-light);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    box-shadow: none;
+    padding: 0.45rem 0.85rem;
+    font-size: 0.85rem;
+    font-weight: 550;
+    cursor: pointer;
+    min-height: 36px;
+    margin: 0;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+button.provider-picker-btn:hover {
+    background: var(--primary-wash);
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+button.provider-picker-btn.is-active {
+    background: var(--primary);
+    color: var(--primary-contrast);
+    border-color: var(--primary);
+    font-weight: 650;
+}
+
+.provider-setup-panel {
+    margin-top: 1rem;
+}
+
+.provider-setup-panel[hidden] {
+    display: none;
+}
+
+.provider-setup-panel h3 {
+    margin: 0 0 0.4rem;
+    font-size: 0.98rem;
+}
+
+.provider-setup-panel .manual-section {
+    margin-top: 1rem;
+}
+
+@media (max-width: 640px) {
+    .settings-tabs {
+        gap: 1rem;
+    }
+    .settings-tab {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+    }
+    .provider-picker-btn {
+        min-height: 44px;
+    }
+}
+
+
 

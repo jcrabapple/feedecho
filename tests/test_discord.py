@@ -644,7 +644,7 @@ class TestDiscordRoutes:
             )
         r = multi_client.get("/accounts")
         assert r.status_code == 200
-        assert "Discord Webhooks" in r.text
+        assert 'data-provider="discord"' in r.text
         assert "Feed Bot" in r.text
         # The credential itself must never be rendered back.
         assert WEBHOOK_URL not in r.text

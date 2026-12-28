@@ -785,7 +785,7 @@ class TestMatrixRoutes:
             )
         r = multi_client.get("/accounts")
         assert r.status_code == 200
-        assert "Matrix Rooms" in r.text
+        assert 'data-provider="matrix"' in r.text
         assert "!abc:example.org" in r.text
 
     def test_echoes_page_offers_matrix_destination(self, multi_client):

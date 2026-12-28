@@ -7724,6 +7724,14 @@ def add_echo(
     return_to: str = Form("/echoes"),
 ):
     uid = current_user_id(request)
+    if not isinstance(destinations, (list, tuple)):
+        destinations = []
+    if not isinstance(destination_type, str):
+        destination_type = None
+    if not isinstance(email_render_html, str):
+        email_render_html = ""
+    if not isinstance(matrix_render_html, str):
+        matrix_render_html = ""
     has_destinations_param = any(part.strip() for entry in destinations for part in entry.split(","))
 
     if has_destinations_param:

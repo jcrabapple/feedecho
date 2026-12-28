@@ -21,6 +21,7 @@ import time
 import uuid
 import secrets
 import secrets as _secrets
+from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -1017,6 +1018,16 @@ def _require_reader(db, uid: int) -> None:
         raise HTTPException(status_code=402, detail="The RSS reader requires a paid plan")
 
 
+def _count_destinations(db, uid: int) -> int:
+    """Return total connected destination rows across all destination types."""
+    return sum(
+        db.execute(
+            f"SELECT COUNT(*) AS c FROM {t} WHERE user_id = ?", (uid,)
+        ).fetchone()["c"]
+        for t in DESTINATION_TABLES
+    )
+
+
 def _check_destination_cap(db, uid: int) -> None:
     """Raise PlanError when one more connected account exceeds the plan.
 
@@ -1026,13 +1037,7 @@ def _check_destination_cap(db, uid: int) -> None:
     """
     if not settings.MULTI:
         return
-    total = sum(
-        db.execute(
-            f"SELECT COUNT(*) AS c FROM {t} WHERE user_id = ?", (uid,)
-        ).fetchone()["c"]
-        for t in DESTINATION_TABLES
-    )
-    plans.check_destination_allowance(total, _user_plan(db, uid))
+    plans.check_destination_allowance(_count_destinations(db, uid), _user_plan(db, uid))
 
 
 def _prefers_html(request: Request) -> bool:
@@ -7937,6 +7942,92 @@ def _display_instance(instance: str) -> str:
     return instance
 
 
+def _start_oauth_connect(
+    request: Request,
+    build_authorize_url: Callable[[str], str],
+    *,
+    error_message: str,
+    log_message: str,
+    log_args: tuple = (),
+) -> Response:
+    """Create or reuse the OAuth session cookie and redirect to the provider."""
+    # This cookie is independent from shared-secret auth. It ties the OAuth
+    # callback to the browser session that initiated the flow.
+    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE) or _secrets.token_urlsafe(32)
+
+    try:
+        auth_url = build_authorize_url(oauth_session)
+    except Exception:
+        logger.exception(log_message, *log_args)
+        return _render_accounts_error(request, error_message)
+
+    response = RedirectResponse(url=auth_url, status_code=302)
+    response.set_cookie(
+        key=OAUTH_SESSION_COOKIE,
+        value=oauth_session,
+        max_age=OAUTH_SESSION_MAX_AGE,
+        httponly=True,
+        # FORCE_SECURE_COOKIE exists because the scheme reads http behind
+        # Caddy; the session cookie honours it and so must this one.
+        secure=request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE,
+        samesite="lax",
+        path="/oauth",
+    )
+    return response
+
+
+def _validate_oauth_callback(
+    request: Request, code: str, state: str, *,
+    is_valid_target: Callable[[str], bool], invalid_target_detail: str,
+) -> tuple[str, int | None]:
+    """Validate OAuth callback parameters, session cookie, state, and tenant binding."""
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="Missing code or state parameter")
+
+    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
+    if not oauth_session:
+        raise HTTPException(
+            status_code=400,
+            detail="OAuth session is missing or expired. Start the connection again.",
+        )
+
+    try:
+        target, state_user_id = verify_state(state, oauth_session)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, expired, already-used, or session-mismatched OAuth state.",
+        )
+
+    if not is_valid_target(target):
+        raise HTTPException(status_code=400, detail=invalid_target_detail)
+
+    # In multi mode the state must be bound to a user. A NULL user_id
+    # (legacy row) would otherwise attribute the account to tenant 1.
+    if settings.MULTI and state_user_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="OAuth session is not bound to a user. Start the connection again.",
+        )
+
+    return target, state_user_id
+
+
+def _oauth_error_response(request: Request, message: str, *, clear_cookie: bool = True) -> HTMLResponse:
+    """Render an OAuth error page, optionally clearing the OAuth session cookie."""
+    response = _render_oauth_error(request, message)
+    if clear_cookie:
+        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+    return response
+
+
+def _oauth_success_redirect(url: str) -> RedirectResponse:
+    """Redirect after a successful OAuth callback and clear the session cookie."""
+    response = RedirectResponse(url=url, status_code=303)
+    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+    return response
+
+
 @app.get("/oauth/connect")
 def oauth_connect(request: Request, instance: str = ""):
     """Start a session-bound Mastodon OAuth authorization flow."""
@@ -7979,36 +8070,13 @@ def oauth_connect(request: Request, instance: str = ""):
     parsed = urlparse(instance)
     instance = f"{parsed.scheme}://{parsed.netloc}"
 
-    # This cookie is independent from shared-secret auth. It ties the OAuth
-    # callback to the browser session that initiated the flow.
-    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
-    if not oauth_session:
-        oauth_session = _secrets.token_urlsafe(32)
-
-    try:
-        auth_url = get_authorize_url(
-            instance, oauth_session, user_id=current_user_id(request)
-        )
-    except Exception:
-        logger.exception("OAuth connect failed for %s", instance)
-        return _render_accounts_error(
-            request,
-            "Failed to start OAuth authorization. Verify the instance URL and try again.",
-        )
-
-    response = RedirectResponse(url=auth_url, status_code=302)
-    response.set_cookie(
-        key=OAUTH_SESSION_COOKIE,
-        value=oauth_session,
-        max_age=OAUTH_SESSION_MAX_AGE,
-        httponly=True,
-        # FORCE_SECURE_COOKIE exists because the scheme reads http behind
-        # Caddy; the session cookie honours it and so must this one.
-        secure=request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE,
-        samesite="lax",
-        path="/oauth",
+    return _start_oauth_connect(
+        request,
+        lambda oauth_session: get_authorize_url(instance, oauth_session, user_id=current_user_id(request)),
+        error_message="Failed to start OAuth authorization. Verify the instance URL and try again.",
+        log_message="OAuth connect failed for %s",
+        log_args=(instance,),
     )
-    return response
 
 
 @app.get("/oauth/callback")
@@ -8024,53 +8092,25 @@ def oauth_callback(
         # request.state.user_id is unset and current_user_id() would raise
         # 401 in multi mode — on exactly the paths that exist to report a
         # failure to the user.
-        return _render_oauth_error(
-            request, "Authorization was denied by the OAuth provider."
-        )
-
-    if not code or not state:
-        raise HTTPException(status_code=400, detail="Missing code or state parameter")
-
-    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
-    if not oauth_session:
-        raise HTTPException(
-            status_code=400,
-            detail="OAuth session is missing or expired. Start the connection again.",
-        )
-
-    try:
-        instance, state_user_id = verify_state(state, oauth_session)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid, expired, already-used, or session-mismatched OAuth state.",
+        return _oauth_error_response(
+            request, "Authorization was denied by the OAuth provider.", clear_cookie=False
         )
 
     # Reject non-Mastodon OAuth states (e.g. a Tumblr OAuth state replayed
     # against the Mastodon callback).
-    if instance == tumblr.OAUTH_STATE_PROVIDER or not instance.startswith("https://"):
-        raise HTTPException(
-            status_code=400,
-            detail="OAuth state does not belong to a Mastodon connection.",
-        )
-
-    # In multi mode the state must be bound to a user. A NULL user_id
-    # (legacy row) would otherwise attribute the account to tenant 1.
-    if settings.MULTI and state_user_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail="OAuth session is not bound to a user. Start the connection again.",
-        )
+    instance, state_user_id = _validate_oauth_callback(
+        request, code, state,
+        is_valid_target=lambda target: target != tumblr.OAUTH_STATE_PROVIDER and target.startswith("https://"),
+        invalid_target_detail="OAuth state does not belong to a Mastodon connection.",
+    )
 
     try:
         token_data = exchange_code(instance, code)
     except Exception:
         logger.exception("OAuth token exchange failed for %s", instance)
-        response = _render_oauth_error(
-            request, "OAuth token exchange failed. Please try connecting again."
+        return _oauth_error_response(
+            request, "OAuth token exchange failed. Please try connecting again.", clear_cookie=True
         )
-        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
-        return response
 
     access_token = token_data.get("access_token")
     if not isinstance(access_token, str) or not access_token:
@@ -8097,7 +8137,7 @@ def oauth_callback(
             try:
                 _check_destination_cap(db, state_user_id or 1)
             except PlanError as e:
-                return _render_oauth_error(request, str(e))
+                return _oauth_error_response(request, str(e), clear_cookie=False)
         db.execute(
             """
             INSERT INTO accounts (name, username, instance, access_token, user_id)
@@ -8109,9 +8149,7 @@ def oauth_callback(
             (display_name, username, instance, security.encrypt_secret(access_token), state_user_id or 1),
         )
 
-    response = RedirectResponse(url="/accounts?status=connected", status_code=303)
-    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
-    return response
+    return _oauth_success_redirect("/accounts?status=connected")
 
 
 @app.get("/oauth/tumblr/connect")
@@ -8124,34 +8162,14 @@ def tumblr_oauth_connect(request: Request):
             "Set FEEDECHO_TUMBLR_CLIENT_ID and FEEDECHO_TUMBLR_CLIENT_SECRET.",
         )
 
-    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
-    if not oauth_session:
-        oauth_session = _secrets.token_urlsafe(32)
-
-    try:
-        auth_url = tumblr.get_authorize_url(
-            oauth_session,
-            _tumblr_callback_url(request),
-            user_id=current_user_id(request),
-        )
-    except Exception:
-        logger.exception("Tumblr OAuth connect failed")
-        return _render_accounts_error(
-            request,
-            "Failed to start Tumblr authorization. Check the server configuration and try again.",
-        )
-
-    response = RedirectResponse(url=auth_url, status_code=302)
-    response.set_cookie(
-        key=OAUTH_SESSION_COOKIE,
-        value=oauth_session,
-        max_age=OAUTH_SESSION_MAX_AGE,
-        httponly=True,
-        secure=request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE,
-        samesite="lax",
-        path="/oauth",
+    return _start_oauth_connect(
+        request,
+        lambda oauth_session: tumblr.get_authorize_url(
+            oauth_session, _tumblr_callback_url(request), user_id=current_user_id(request)
+        ),
+        error_message="Failed to start Tumblr authorization. Check the server configuration and try again.",
+        log_message="Tumblr OAuth connect failed",
     )
-    return response
 
 
 @app.get("/oauth/tumblr/callback")
@@ -8163,54 +8181,27 @@ def tumblr_oauth_callback(
 ):
     """Handle a one-time, session-bound Tumblr OAuth 2.0 callback."""
     if error:
-        response = _render_oauth_error(
-            request, "Authorization was denied by Tumblr."
-        )
-        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
-        return response
-
-    if not code or not state:
-        raise HTTPException(status_code=400, detail="Missing code or state parameter")
-
-    oauth_session = request.cookies.get(OAUTH_SESSION_COOKIE)
-    if not oauth_session:
-        raise HTTPException(
-            status_code=400,
-            detail="OAuth session is missing or expired. Start the connection again.",
+        return _oauth_error_response(
+            request, "Authorization was denied by Tumblr.", clear_cookie=True
         )
 
-    try:
-        provider, state_user_id = verify_state(state, oauth_session)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid, expired, already-used, or session-mismatched OAuth state.",
-        )
-
-    if provider != tumblr.OAUTH_STATE_PROVIDER:
-        raise HTTPException(
-            status_code=400,
-            detail="OAuth state does not belong to a Tumblr connection.",
-        )
-
-    if settings.MULTI and state_user_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail="OAuth session is not bound to a user. Start the connection again.",
-        )
+    _, state_user_id = _validate_oauth_callback(
+        request, code, state,
+        is_valid_target=lambda target: target == tumblr.OAUTH_STATE_PROVIDER,
+        invalid_target_detail="OAuth state does not belong to a Tumblr connection.",
+    )
 
     try:
         tokens = tumblr.exchange_code(code, _tumblr_callback_url(request))
         tumblr_user, blogs = tumblr.fetch_user_blogs(tokens["access_token"])
     except Exception as exc:
         logger.exception("Tumblr OAuth token exchange / blog discovery failed")
-        response = _render_oauth_error(
+        return _oauth_error_response(
             request,
             f"Tumblr authorization failed: {exc}" if isinstance(exc, tumblr.TumblrError)
             else "Tumblr authorization failed. Please try connecting again.",
+            clear_cookie=True,
         )
-        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
-        return response
 
     uid = state_user_id or 1
     enc_access = security.encrypt_secret(tokens["access_token"])
@@ -8232,25 +8223,19 @@ def tumblr_oauth_callback(
         }
         new_blog_count = sum(1 for b in blogs if b["uuid"] not in existing_uuids)
         if settings.MULTI and new_blog_count:
-            current_total = sum(
-                db.execute(
-                    f"SELECT COUNT(*) AS c FROM {t} WHERE user_id = ?", (uid,)
-                ).fetchone()["c"]
-                for t in DESTINATION_TABLES
-            )
+            current_total = _count_destinations(db, uid)
             plan = _user_plan(db, uid)
             cap = plans.limit_for(plan, "max_destinations")
             if cap and current_total + new_blog_count > cap:
                 room = max(0, cap - current_total)
-                response = _render_oauth_error(
+                return _oauth_error_response(
                     request,
                     f"Your plan allows {cap} connected accounts and this Tumblr account covers "
                     f"{len(blogs)} blog{'s' if len(blogs) != 1 else ''} "
                     f"({new_blog_count} new, {room} would fit). "
                     "Upgrade or disconnect accounts to connect them all.",
+                    clear_cookie=True,
                 )
-                response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
-                return response
 
         for blog in blogs:
             db.execute(
@@ -8281,9 +8266,7 @@ def tumblr_oauth_callback(
                 ),
             )
 
-    response = RedirectResponse(url="/accounts?status=tumblr_connected", status_code=303)
-    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
-    return response
+    return _oauth_success_redirect("/accounts?status=tumblr_connected")
 
 
 # ── Misc ─────────────────────────────────────────────────────────────────────

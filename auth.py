@@ -268,6 +268,18 @@ def _set_session_cookie(
     )
 
 
+def clear_session_cookies(response, request: Request) -> None:
+    """Delete both multi-mode and single-mode session cookies with matching flags.
+
+    A cookie set with Secure is not reliably evicted by a deletion that omits
+    Secure on WebKit/Safari — matching the login flags ensures the browser
+    removes the stale cookie immediately.
+    """
+    secure = request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE
+    for name in (COOKIE_NAME, AUTH_COOKIE_NAME):
+        response.delete_cookie(name, secure=secure, httponly=True, samesite="lax")
+
+
 def _render_auth(request: Request, template: str, status_code: int = 200, **kwargs):
     from app import render
 
@@ -323,6 +335,15 @@ def _normalize_email(email: str) -> str:
     if domain in ("gmail.com", "googlemail.com"):
         local = local.replace(".", "")
     return f"{local}@{domain}"
+
+
+def find_user_by_email(db, raw_email: str, columns: str = "id"):
+    """Look up a user by canonicalized email address."""
+    canonical = _normalize_email(raw_email)
+    return db.execute(
+        f"SELECT {columns} FROM users WHERE email = ?",
+        (canonical,),
+    ).fetchone()
 
 
 _TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
@@ -422,9 +443,7 @@ def register_submit(
 
     try:
         with get_db() as db:
-            existing = db.execute(
-                "SELECT id FROM users WHERE email = ?", (email,)
-            ).fetchone()
+            existing = find_user_by_email(db, email, "id")
             if existing:
                 return _render_auth(
                     request,
@@ -482,9 +501,7 @@ def register_submit(
                         invites_required=invites.invites_required(),
                     )
                 raise
-            user = db.execute(
-                "SELECT id FROM users WHERE email = ?", (email,)
-            ).fetchone()
+            user = find_user_by_email(db, email, "id")
 
             # Invite gate: consume AFTER the user row exists, SAME transaction.
             # The single conditional UPDATE stamps used_by with the new user's
@@ -622,6 +639,7 @@ def _login_multi_mode(request: Request, email: str, password: str, next_url: str
     """Email + password + session login (multi-tenant behavior)."""
     target = safe_next_url(next_url)
     next_param = "" if target == "/" else target
+    typed_email = email.strip()
     ip = _client_ip(request)
     if _throttled(ip):
         return _render_auth(
@@ -629,16 +647,16 @@ def _login_multi_mode(request: Request, email: str, password: str, next_url: str
             "login.html",
             multi=True,
             error="Too many failed attempts. Try again in a few minutes.",
+            email=typed_email,
             next_url=next_param,
         )
 
-    email = email.strip().lower()
     with get_db() as db:
-        user = db.execute(
-            "SELECT id, email, password_hash, suspended, session_epoch"
-            " FROM users WHERE email = ?",
-            (email,),
-        ).fetchone()
+        user = find_user_by_email(
+            db,
+            typed_email,
+            "id, email, password_hash, suspended, session_epoch",
+        )
     if user is None:
         # Pay the same scrypt cost as a known-email attempt so response
         # timing does not reveal whether an account exists.
@@ -646,19 +664,19 @@ def _login_multi_mode(request: Request, email: str, password: str, next_url: str
         _record_failure(ip)
         return _render_auth(
             request, "login.html", multi=True, error="Invalid email or password",
-            next_url=next_param,
+            email=typed_email, next_url=next_param,
         )
     if not verify_password(password, user["password_hash"]):
         _record_failure(ip)
         return _render_auth(
             request, "login.html", multi=True, error="Invalid email or password",
-            next_url=next_param,
+            email=typed_email, next_url=next_param,
         )
     _clear_failures(ip)
     if user["suspended"]:
         return _render_auth(
             request, "login.html", multi=True, error="This account is suspended.",
-            next_url=next_param,
+            email=typed_email, next_url=next_param,
         )
 
     response = RedirectResponse(url=target, status_code=302)
@@ -700,9 +718,7 @@ def logout(request: Request):
     # session cookie, and even though the epoch bump below makes the server
     # reject it, the browser re-sends it until the user clears it. Matching
     # the flags removes the cookie for real.
-    _secure = request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE
-    for name in (COOKIE_NAME, AUTH_COOKIE_NAME):
-        response.delete_cookie(name, secure=_secure, httponly=True, samesite="lax")
+    clear_session_cookies(response, request)
     # S10a: bump session_epoch so all existing sessions for this user are
     # invalidated immediately. The cookie is deleted either way, but this
     # also kills any session token an attacker may have stored before the
@@ -779,16 +795,13 @@ def forgot_submit(
     background_tasks: BackgroundTasks | None = None,
 ):
     _require_multi()
-    email = email.strip().lower()
     # Uniform response: never reveal whether an account exists. The email
     # dispatch happens in a background task (see _send_reset_email), so
     # the response time is identical for known and unknown addresses.
     ip = _client_ip(request)
     if not _forgot_throttled(ip):
         with get_db() as db:
-            user = db.execute(
-                "SELECT id, email FROM users WHERE email = ?", (email,)
-            ).fetchone()
+            user = find_user_by_email(db, email, "id, email")
         if user is not None:
             _record_forgot(ip)
             if background_tasks is not None:

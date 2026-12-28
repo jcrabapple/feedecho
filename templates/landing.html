@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}FeedEcho — your feeds, echoed everywhere{% endblock %}
 {% block content %}
+{% if MULTI and request.query_params.get('verified') %}
+<div class="flash flash-ok" role="status">Email verified. Thanks!</div>
+{% endif %}
 <section class="landing-hero">
     <div class="landing-hero-text">
         <h1>Your feeds,<br>echoed everywhere.</h1>

@@ -5,7 +5,7 @@
     <div class="page-header-text">
         <div class="page-header-title">
             <h1>Feeds</h1>
-            {% if feeds %}<span class="count-pill">{{ feeds | length }}</span>{% endif %}
+            {% if total_feed_count %}<span class="count-pill">{{ total_feed_count }}</span>{% endif %}
         </div>
         <p class="page-header-subtitle">RSS, Atom, and JSON feeds FeedEcho monitors for new items.</p>
     </div>
@@ -45,7 +45,7 @@
 </script>
 {% endif %}
 
-<details class="page-drawer" id="add-feed-drawer"{% if not feeds or add_url %} open{% endif %}>
+<details class="page-drawer" id="add-feed-drawer"{% if not total_feed_count or add_url %} open{% endif %}>
     <summary class="page-drawer-summary">Add a new feed</summary>
     <div class="page-drawer-body">
         <form method="post" action="/api/feeds" class="inline-form add-feed-form" data-add-url="{{ add_url | e }}" data-add-name="{{ add_name | e }}">
@@ -82,6 +82,21 @@
     </div>
 </details>
 
+{% if failing_feed_count > 0 %}
+<div class="feed-health-banner" role="status">
+    <div class="feed-health-banner-text">
+        <svg class="icon feed-health-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>
+            <strong>{{ failing_feed_count }} feed{{ '' if failing_feed_count == 1 else 's' }} need{{ 's' if failing_feed_count == 1 else '' }} attention</strong> — scheduled polling is backing off.{% if any_feed_alerted %} Alert email sent.{% endif %}
+        </span>
+    </div>
+    <div class="health-filter-group" role="group" aria-label="Filter feeds">
+        <a href="/feeds" class="health-filter-btn{% if health_filter != 'error' %} is-active{% endif %}"{% if health_filter != 'error' %} aria-current="true"{% endif %}>All feeds ({{ total_feed_count }})</a>
+        <a href="/feeds?health=error" class="health-filter-btn{% if health_filter == 'error' %} is-active{% endif %}"{% if health_filter == 'error' %} aria-current="true"{% endif %}>Needs attention ({{ failing_feed_count }})</a>
+    </div>
+</div>
+{% endif %}
+
 {% if feeds %}
 <div class="data-table-wrapper">
 <table class="data-table">
@@ -96,7 +111,9 @@
         </tr>
     </thead>
     <tbody>
+        {% set ns = namespace(shown_first_error=false) %}
         {% for feed in feeds %}
+        {% set is_expanded = false %}
         <tr id="feed-row-{{ feed.id }}"
             data-name="{{ feed.name | e }}"
             data-url="{{ feed.url | e }}"
@@ -109,7 +126,18 @@
                 <div class="feed-name-cell">
                     <span>{{ feed.name }}</span>
                     {% if feed.paused %}<span class="badge badge-warning">Paused</span>{% endif %}
-                    {% if feed.last_error %}<span class="badge badge-warning" title="Last fetch failed: {{ feed.last_error }}" aria-label="Fetch warning"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
+                    {% if feed.last_error %}
+                    {% set is_expanded = (health_filter == 'error') or (not ns.shown_first_error) %}
+                    {% set ns.shown_first_error = true %}
+                    <button type="button"
+                            class="badge badge-warning badge-error-toggle"
+                            aria-expanded="{{ 'true' if is_expanded else 'false' }}"
+                            aria-controls="feed-error-row-{{ feed.id }}"
+                            onclick="toggleFeedErrorRow({{ feed.id }}, this)">
+                        <span>Fetch error{% if feed.consecutive_errors %} ({{ feed.consecutive_errors }}){% endif %}</span>
+                        <svg class="icon badge-error-caret" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 6l4 4 4-4H4z"/></svg>
+                    </button>
+                    {% endif %}
                 </div>
             </td>
             <td data-label="URL"><a class="feed-url-link" href="{{ feed.url | safe_url }}" target="_blank" rel="noopener" title="{{ feed.url | e }}"><small>{{ feed.url }}</small></a></td>
@@ -143,10 +171,31 @@
                 </form>
             </td>
         </tr>
+        {% if feed.last_error %}
+        <tr id="feed-error-row-{{ feed.id }}" class="feed-error-detail-row"{% if not is_expanded %} hidden{% endif %}>
+            <td colspan="6">
+                <div class="feed-error-detail">
+                    <div class="feed-error-detail-text">
+                        <p class="feed-error-message">{{ feed.last_error }}</p>
+                        <p class="feed-error-meta">
+                            {% set err_count = feed.consecutive_errors or 1 %}
+                            {{ err_count }} consecutive failure{{ '' if err_count == 1 else 's' }}{% if feed_retry_labels.get(feed.id) %} &middot; Next automatic retry {{ feed_retry_labels[feed.id] }}{% endif %}{% if feed.id in alerted_feeds %} &middot; Alert emailed{% endif %}
+                        </p>
+                    </div>
+                    <div class="feed-error-detail-actions">
+                        <button type="button" class="btn-sm btn-primary" onclick="withBusy(this, (btn) => retryFeedNow({{ feed.id }}, btn))">Retry now</button>
+                        <button type="button" class="btn-sm" onclick="editFeed({{ feed.id }}, 'url')">Edit URL</button>
+                    </div>
+                </div>
+            </td>
+        </tr>
+        {% endif %}
         {% endfor %}
     </tbody>
 </table>
 </div>
+{% elif health_filter == 'error' %}
+<p class="empty-state">All feeds are healthy. <a href="/feeds">View all feeds</a>.</p>
 {% else %}
 <p class="empty-state">No feeds yet. Add one above to get started.</p>
 {% endif %}

@@ -17,6 +17,7 @@ notifications are silently skipped.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from database import get_db
@@ -28,6 +29,29 @@ logger = logging.getLogger("feedecho.notify")
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_BACKOFF_MINUTES = 5
 DEFAULT_NOTIFY_THRESHOLD = 3
+
+_URL_CREDS_RE = re.compile(r"(https?://)([^/\s@]+)@", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
+_SECRET_PARAM_RE = re.compile(
+    r"([?&](?:token|access_token|api_key|apikey|key|secret|password|auth)=)[^&\s]+",
+    re.IGNORECASE,
+)
+
+
+def sanitize_error_message(message: str | None, max_len: int = 300) -> str:
+    """Return a single-line, credential-redacted error summary safe for UI and emails."""
+    if not message:
+        return ""
+    text = str(message).strip()
+    if "Traceback (most recent call last):" in text:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        text = lines[-1] if lines else "Unexpected error"
+    else:
+        text = " ".join(text.split())
+    text = _URL_CREDS_RE.sub(r"\1***@", text)
+    text = _BEARER_RE.sub(r"\1***", text)
+    text = _SECRET_PARAM_RE.sub(r"\1***", text)
+    return text[:max_len]
 
 
 def _now() -> datetime:
@@ -114,7 +138,7 @@ def _consecutive_failures(echo_id: int) -> int:
         ).fetchall()
     count = 0
     for row in rows:
-        if row["status"] == "failed":
+        if row["status"] in ("failed", "gave_up"):
             count += max(1, row["attempt_count"])
         else:
             break
@@ -176,8 +200,15 @@ def _echo_label(echo_id: int) -> str:
     return f"echo #{echo_id} ({row['feed_name']} → {row['destination_type']})"
 
 
-def record_failure(echo_id: int) -> None:
-    """Track a delivery failure; send an alert email at the threshold."""
+def record_failure(
+    echo_id: int,
+    *,
+    permanent: bool = False,
+    error: str | None = None,
+) -> None:
+    """Track a delivery failure; send an alert email immediately on permanent
+    failures or once consecutive failures reach the configured threshold.
+    """
     owner = _echo_owner(echo_id)
     if owner is None:
         # Stale echo_id: never touch tenant 1's settings or alert address.
@@ -189,8 +220,11 @@ def record_failure(echo_id: int) -> None:
     if threshold <= 0:
         return
 
+    if _notify_state(echo_id, owner):
+        return
+
     failures = _consecutive_failures(echo_id)
-    if failures < threshold or _notify_state(echo_id, owner):
+    if not permanent and failures < threshold:
         return
 
     if not get_smtp_settings(user_id=owner):
@@ -202,22 +236,39 @@ def record_failure(echo_id: int) -> None:
         return
 
     label = _echo_label(echo_id)
+    clean_error = sanitize_error_message(error, max_len=240)
+    if permanent:
+        cause_line = f"Cause: {clean_error}\n\n" if clean_error else ""
+        body = (
+            f"{label} encountered a permanent delivery failure and stopped posting.\n\n"
+            f"{cause_line}"
+            f"Reconnect your destination credentials on the Accounts page or check "
+            f"History in FeedEcho for details.\n\n"
+            f"You'll get one follow-up email when it recovers."
+        )
+    else:
+        body = (
+            f"{label} has failed {failures} consecutive deliveries.\n\n"
+            f"Check History in FeedEcho for the error details. Common causes:\n"
+            f"- expired or revoked Mastodon token\n"
+            f"- SMTP credentials changed\n"
+            f"- destination unreachable\n\n"
+            f"You'll get one follow-up email when it recovers."
+        )
     try:
         send_email(
             to_email=address,
             subject=f"FeedEcho: {label} failing",
-            body=(
-                f"{label} has failed {failures} consecutive deliveries.\n\n"
-                f"Check History in FeedEcho for the error details. Common causes:\n"
-                f"- expired or revoked Mastodon token\n"
-                f"- SMTP credentials changed\n"
-                f"- destination unreachable\n\n"
-                f"You'll get one follow-up email when it recovers."
-            ),
+            body=body,
             user_id=owner,
         )
         _set_notify_state(echo_id, _now_str(), owner)
-        logger.info("Failure notification sent for echo %s (%s failures)", echo_id, failures)
+        logger.info(
+            "Failure notification sent for echo %s (%s failures, permanent=%s)",
+            echo_id,
+            failures,
+            permanent,
+        )
     except Exception:
         logger.exception("Failed to send failure notification for echo %s", echo_id)
 
@@ -254,3 +305,166 @@ def record_success(echo_id: int) -> None:
         logger.info("Recovery notification sent for echo %s", echo_id)
     except Exception:
         logger.exception("Failed to send recovery notification for echo %s", echo_id)
+
+
+def _feed_owner(feed_id: int) -> int | None:
+    """The user who owns a feed; None if the row no longer exists."""
+    with get_db() as db:
+        row = db.execute(
+            "SELECT user_id FROM feeds WHERE id = ? AND deleted_at IS NULL",
+            (feed_id,),
+        ).fetchone()
+    return row["user_id"] if row else None
+
+
+def _feed_notify_state(feed_id: int, user_id: int) -> str | None:
+    with get_db() as db:
+        row = db.execute(
+            "SELECT value FROM settings WHERE key = ? AND user_id = ?",
+            (f"notify_alerted_feed_{feed_id}", user_id),
+        ).fetchone()
+    return row["value"] if row else None
+
+
+def _set_feed_notify_state(feed_id: int, value: str | None, user_id: int) -> None:
+    key = f"notify_alerted_feed_{feed_id}"
+    with get_db() as db:
+        if value is None:
+            db.execute(
+                "DELETE FROM settings WHERE key = ? AND user_id = ?",
+                (key, user_id),
+            )
+        else:
+            db.execute(
+                "INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                (user_id, key, value),
+            )
+
+
+def alerted_feed_ids(user_id: int) -> set[int]:
+    """Return the set of feed IDs that currently have an active health alert."""
+    prefix = "notify_alerted_feed_"
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT key FROM settings WHERE user_id = ? AND key LIKE ?",
+            (user_id, f"{prefix}%"),
+        ).fetchall()
+    result: set[int] = set()
+    for row in rows:
+        suffix = row["key"][len(prefix):]
+        if suffix.isdigit():
+            result.add(int(suffix))
+    return result
+
+
+def _feed_label(feed_id: int) -> str:
+    with get_db() as db:
+        row = db.execute(
+            "SELECT name FROM feeds WHERE id = ?",
+            (feed_id,),
+        ).fetchone()
+    if not row or not row["name"]:
+        return f"feed #{feed_id}"
+    return f'feed "{row["name"]}"'
+
+
+def record_feed_failure(
+    feed_id: int,
+    consecutive_errors: int | None = None,
+    error: str | None = None,
+) -> None:
+    """Send one feed-health alert email when consecutive fetch errors reach the threshold."""
+    owner = _feed_owner(feed_id)
+    if owner is None:
+        logger.warning("record_feed_failure: feed %s no longer exists; skipping alert", feed_id)
+        return
+    threshold = get_setting_int(
+        "notify_failure_threshold", DEFAULT_NOTIFY_THRESHOLD, user_id=owner
+    )
+    if threshold <= 0:
+        return
+
+    if consecutive_errors is None:
+        with get_db() as db:
+            row = db.execute(
+                "SELECT consecutive_errors, last_error FROM feeds WHERE id = ?",
+                (feed_id,),
+            ).fetchone()
+        if not row:
+            return
+        consecutive_errors = int(row["consecutive_errors"] or 0)
+        if error is None:
+            error = row["last_error"]
+
+    if consecutive_errors < threshold or _feed_notify_state(feed_id, owner):
+        return
+
+    if not get_smtp_settings(user_id=owner):
+        logger.warning(
+            "Feed failure notification suppressed for feed %s: SMTP not configured",
+            feed_id,
+        )
+        return
+
+    address = _notify_address(owner)
+    if not address:
+        return
+
+    label = _feed_label(feed_id)
+    clean_error = sanitize_error_message(error, max_len=240)
+    error_line = f"Last error: {clean_error}\n\n" if clean_error else ""
+    try:
+        send_email(
+            to_email=address,
+            subject=f"FeedEcho: {label} failing to fetch",
+            body=(
+                f"FeedEcho could not fetch {label} for {consecutive_errors} consecutive checks.\n\n"
+                f"{error_line}"
+                f"Scheduled polling is backing off automatically. Open the Feeds page in "
+                f"FeedEcho to inspect the error, retry immediately, or update the feed URL.\n\n"
+                f"You'll get one follow-up email when the feed recovers."
+            ),
+            user_id=owner,
+        )
+        _set_feed_notify_state(feed_id, _now_str(), owner)
+        logger.info(
+            "Feed failure notification sent for feed %s (%s consecutive errors)",
+            feed_id,
+            consecutive_errors,
+        )
+    except Exception:
+        logger.exception("Failed to send feed failure notification for feed %s", feed_id)
+
+
+def record_feed_success(feed_id: int) -> None:
+    """Send one recovery email if this feed previously triggered a health alert."""
+    owner = _feed_owner(feed_id)
+    if owner is None:
+        return
+    alerted_at = _feed_notify_state(feed_id, owner)
+    if not alerted_at:
+        return
+
+    _set_feed_notify_state(feed_id, None, owner)
+
+    if not get_smtp_settings(user_id=owner):
+        return
+    address = _notify_address(owner)
+    if not address:
+        return
+
+    label = _feed_label(feed_id)
+    try:
+        send_email(
+            to_email=address,
+            subject=f"FeedEcho: {label} recovered",
+            body=(
+                f"{label} is fetching again (alert was raised at {alerted_at} UTC).\n"
+                f"Normal polling has resumed. No action needed."
+            ),
+            user_id=owner,
+        )
+        logger.info("Feed recovery notification sent for feed %s", feed_id)
+    except Exception:
+        logger.exception("Failed to send feed recovery notification for feed %s", feed_id)

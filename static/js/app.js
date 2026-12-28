@@ -115,6 +115,34 @@ async function fetchNow(feedId, btn) {
     }
 }
 
+function toggleFeedErrorRow(feedId, btn) {
+    const detailRow = document.getElementById(`feed-error-row-${feedId}`);
+    if (!detailRow) return;
+    const isNowHidden = !detailRow.hidden;
+    detailRow.hidden = isNowHidden;
+    if (btn) {
+        btn.setAttribute('aria-expanded', isNowHidden ? 'false' : 'true');
+    }
+}
+
+async function retryFeedNow(feedId, btn) {
+    try {
+        const resp = await fetch(`/api/feeds/${feedId}/fetch`, { method: 'POST' });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Retry failed'), 'error');
+            return;
+        }
+        if (data.success) {
+            reloadPreservingScroll();
+        } else {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Retry failed'), 'error');
+        }
+    } catch (e) {
+        showStatus(btn, 'Request failed: ' + e.message, 'error');
+    }
+}
+
 async function generatePokeUrl(feedId, btn) {
     const input = document.getElementById(`poke-url-${feedId}`);
     try {
@@ -176,7 +204,7 @@ async function pauseFeed(feedId, btn) {
     }
 }
 
-function editFeed(feedId) {
+function editFeed(feedId, focusField) {
     const row = document.getElementById(`feed-row-${feedId}`);
     if (!row) return;
 
@@ -261,7 +289,10 @@ function editFeed(feedId) {
 
     // innerHTML replacement above destroyed the focused Edit button; drop
     // focus into the form it opened instead of leaving it on <body>.
-    row.querySelector('input, select, textarea')?.focus();
+    const targetInput = focusField
+        ? row.querySelector(`input[name="${focusField}"], select[name="${focusField}"]`)
+        : null;
+    (targetInput || row.querySelector('input, select, textarea'))?.focus();
 }
 
 function removeFeedMuteChip(feedId, kwToRemove, btnEl) {

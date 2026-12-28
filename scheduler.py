@@ -131,7 +131,10 @@ from notify import (
     max_attempts,
     next_retry_delay,
     record_failure,
+    record_feed_failure,
+    record_feed_success,
     record_success,
+    sanitize_error_message,
 )
 import telegram
 from telegram import (
@@ -406,18 +409,66 @@ def _update_last_fetched(feed_id: int, lease_token: str) -> None:
         )
 
 
-def _set_feed_error(feed_id: int, lease_token: str, message: str) -> None:
+MAX_FEED_BACKOFF_MINUTES = 24 * 60
+
+
+def _feed_backoff_until(poll_interval: int | None, consecutive_errors: int) -> str:
+    """Compute exponential backoff timestamp (capped at 24h) for a failing feed."""
+    try:
+        base = max(1, int(poll_interval or 15))
+    except (ValueError, TypeError):
+        base = 15
+    delay = min(base * (2 ** max(0, consecutive_errors - 1)), MAX_FEED_BACKOFF_MINUTES)
+    return (datetime.now(timezone.utc) + timedelta(minutes=delay)).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def _is_in_backoff(next_check_after) -> bool:
+    """True if next_check_after is a valid UTC timestamp in the future."""
+    if not next_check_after:
+        return False
+    dt = as_utc_naive(next_check_after)
+    if dt is None:
+        return False
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    return dt > now_naive
+
+
+def _set_feed_error(
+    feed_id: int,
+    lease_token: str,
+    message: str,
+    consecutive_errors: int = 1,
+    next_check_after: str | None = None,
+    error_at: str | None = None,
+) -> None:
+    clean = sanitize_error_message(message, max_len=300)
     with get_db() as db:
         db.execute(
-            "UPDATE feeds SET last_error = ? WHERE id = ? AND lease_token = ?",
-            (message[:300], feed_id, lease_token),
+            """
+            UPDATE feeds
+               SET last_error = ?,
+                   consecutive_errors = ?,
+                   next_check_after = ?,
+                   last_error_at = ?
+             WHERE id = ? AND lease_token = ?
+            """,
+            (clean, consecutive_errors, next_check_after, error_at or _now(), feed_id, lease_token),
         )
 
 
 def _clear_feed_error(feed_id: int, lease_token: str) -> None:
     with get_db() as db:
         db.execute(
-            "UPDATE feeds SET last_error = NULL WHERE id = ? AND lease_token = ?",
+            """
+            UPDATE feeds
+               SET last_error = NULL,
+                   consecutive_errors = 0,
+                   next_check_after = NULL,
+                   last_error_at = NULL
+             WHERE id = ? AND lease_token = ?
+            """,
             (feed_id, lease_token),
         )
 
@@ -532,7 +583,7 @@ def _store_feed_items(feed_id: int, items: list[dict]) -> None:
         prune_feed_items(db, feed_id)
 
 
-def check_feed(feed_id: int) -> None:
+def check_feed(feed_id: int, *, force: bool = False) -> None:
     """Fetch and deliver new feed items under an exclusive per-feed lease."""
     lease_token = secrets.token_urlsafe(32)
 
@@ -541,13 +592,16 @@ def check_feed(feed_id: int) -> None:
         return
 
     try:
-        _check_feed_with_lease(feed_id, lease_token)
+        _check_feed_with_lease(feed_id, lease_token, force=force)
     finally:
         _release_feed_lease(feed_id, lease_token)
 
 
-def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
+def _check_feed_with_lease(
+    feed_id: int, lease_token: str, *, force: bool = False
+) -> None:
     paused_name = None
+    backoff_until = None
     with get_db() as db:
         feed = db.execute(
             "SELECT * FROM feeds WHERE id = ? AND deleted_at IS NULL", (feed_id,)
@@ -558,6 +612,8 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
 
         if feed["paused"]:
             paused_name = feed["name"]
+        elif not force and _is_in_backoff(feed["next_check_after"]):
+            backoff_until = feed["next_check_after"]
         elif settings.MULTI:
             echoes = db.execute(
                 "SELECT e.*, u.plan FROM echoes e JOIN users u ON u.id = e.user_id"
@@ -576,6 +632,15 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
     if paused_name is not None:
         logger.info("Feed %s (%s): paused; skipping", feed_id, paused_name)
         _update_last_fetched(feed_id, lease_token)
+        return
+
+    if backoff_until is not None:
+        logger.info(
+            "Feed %s (%s): in error backoff until %s; skipping",
+            feed_id,
+            feed["name"],
+            backoff_until,
+        )
         return
 
     feed_url = feed["url"]
@@ -605,6 +670,7 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
         with _host_fetch_slot(feed_url):
             feed_data = fetch_feed(feed_url, **fetch_kwargs)
         _clear_feed_error(feed_id, lease_token)
+        record_feed_success(feed_id)
         _save_feed_validators(
             feed_id,
             lease_token,
@@ -613,8 +679,19 @@ def _check_feed_with_lease(feed_id: int, lease_token: str) -> None:
         )
     except Exception as exc:
         logger.exception("Feed %s (%s): fetch failed", feed_id, feed_name)
-        _set_feed_error(feed_id, lease_token, str(exc))
+        new_errors = int(feed["consecutive_errors"] or 0) + 1
+        next_after = _feed_backoff_until(feed["poll_interval"], new_errors)
+        clean_err = sanitize_error_message(str(exc), max_len=300)
+        _set_feed_error(
+            feed_id,
+            lease_token,
+            clean_err,
+            consecutive_errors=new_errors,
+            next_check_after=next_after,
+            error_at=_now(),
+        )
         _update_last_fetched(feed_id, lease_token)
+        record_feed_failure(feed_id, new_errors, clean_err)
         return
 
     if feed_data.get("not_modified"):
@@ -1550,7 +1627,10 @@ def _fail_post(
             (final, error_out, retry_at, _now(), posted_id, claim_token),
         )
 
-    record_failure(echo_id)
+    if permanent:
+        record_failure(echo_id, permanent=True, error=error)
+    else:
+        record_failure(echo_id)
     if final == "gave_up":
         logger.error(
             "Echo %s: item gave up after %s attempts: %s", echo_id, attempts, error
@@ -4650,7 +4730,7 @@ def check_all_feeds() -> None:
             # deleted. Single mode has no per-user state to check.
             feeds = db.execute(
                 """
-                SELECT f.id, f.name, f.poll_interval, f.last_fetched
+                SELECT f.id, f.name, f.poll_interval, f.last_fetched, f.next_check_after
                   FROM feeds f JOIN users u ON u.id = f.user_id
                  WHERE f.deleted_at IS NULL
                    AND u.suspended = 0
@@ -4661,11 +4741,14 @@ def check_all_feeds() -> None:
             ).fetchall()
         else:
             feeds = db.execute(
-                "SELECT id, name, poll_interval, last_fetched FROM feeds WHERE deleted_at IS NULL"
+                "SELECT id, name, poll_interval, last_fetched, next_check_after"
+                " FROM feeds WHERE deleted_at IS NULL"
             ).fetchall()
 
     due = []
     for feed in feeds:
+        if _is_in_backoff(feed["next_check_after"]):
+            continue
         if not feed["last_fetched"]:
             due.append(feed)
             continue

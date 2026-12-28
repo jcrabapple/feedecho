@@ -4020,3 +4020,202 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     }
 }
 
+/* ---------- Feed Health Banners & Inline Error Rows ---------- */
+.feed-health-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    padding: 0.65rem 1rem;
+    margin-bottom: 0.9rem;
+    border-radius: var(--radius);
+    background: var(--warning-wash);
+    border: 1px solid oklch(0.75 0.14 var(--hue-gold) / 0.45);
+    color: var(--text);
+    font-size: 0.86rem;
+}
+
+.feed-health-banner-text {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+}
+
+.feed-health-banner-icon {
+    color: var(--warning);
+    flex-shrink: 0;
+}
+
+.health-filter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.18rem;
+    border-radius: var(--radius-sm);
+    background: oklch(0.75 0.14 var(--hue-gold) / 0.12);
+    border: 1px solid oklch(0.75 0.14 var(--hue-gold) / 0.35);
+    flex-shrink: 0;
+}
+
+.health-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.28rem 0.65rem;
+    border-radius: calc(var(--radius-sm) - 2px);
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.health-filter-btn:hover {
+    color: var(--text);
+    text-decoration: none;
+}
+
+.health-filter-btn.is-active {
+    background: var(--surface);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+}
+
+button.badge-error-toggle {
+    cursor: pointer;
+    border: 1px solid oklch(0.75 0.14 var(--hue-gold) / 0.45);
+    background: var(--warning-wash);
+    color: var(--warning);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.35;
+    min-height: auto;
+    padding: 0.18rem 0.55rem;
+    border-radius: var(--radius-pill);
+    box-shadow: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+button.badge-error-toggle:hover {
+    background: var(--warning-wash);
+    border-color: var(--warning);
+}
+
+.badge-error-caret {
+    width: 0.78rem;
+    height: 0.78rem;
+    transition: transform 0.15s ease;
+}
+
+.badge-error-toggle[aria-expanded="false"] .badge-error-caret {
+    transform: rotate(-90deg);
+}
+
+.data-table tr[hidden] {
+    display: none;
+}
+
+.data-table tbody tr.feed-error-detail-row > td {
+    background: var(--warning-wash);
+    border-top: 1px solid oklch(0.75 0.14 var(--hue-gold) / 0.3);
+    padding: 0.75rem 1rem;
+}
+
+.data-table tbody tr.feed-error-detail-row:hover > td {
+    background: var(--warning-wash);
+}
+
+.feed-error-detail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+}
+
+.feed-error-detail-text {
+    min-width: 0;
+    flex: 1 1 20rem;
+}
+
+.feed-error-message {
+    margin: 0;
+    font-size: 0.86rem;
+    font-weight: 500;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.feed-error-meta {
+    margin: 0.25rem 0 0;
+    font-size: 0.78rem;
+    color: var(--warning);
+}
+
+.feed-error-detail-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.feed-error-detail-actions .btn-sm {
+    margin: 0;
+}
+
+.dashboard-health-banner {
+    margin-bottom: 1rem;
+}
+
+.dashboard-health-links {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem;
+}
+
+.reader-feed-error-banner {
+    margin-bottom: 0.9rem;
+}
+
+.reader-feed-error-banner-text {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.reader-feed-error-banner-text .icon {
+    flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+    .data-table tr[hidden] {
+        display: none !important;
+    }
+    .data-table tbody tr.feed-error-detail-row {
+        margin-top: -0.35rem;
+        border-color: oklch(0.75 0.14 var(--hue-gold) / 0.45);
+        background: var(--warning-wash);
+    }
+    .data-table tbody tr.feed-error-detail-row > td {
+        border-top: none;
+        padding: 0.65rem 0.85rem;
+    }
+    .feed-error-detail-actions {
+        width: 100%;
+    }
+    .feed-error-detail-actions .btn-sm,
+    .health-filter-btn {
+        min-height: 40px;
+        display: inline-flex;
+        align-items: center;
+    }
+}
+
+

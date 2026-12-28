@@ -5,7 +5,7 @@
     <h1>{{ code }}</h1>
     <p class="error-message">{{ message }}</p>
     <div class="error-actions">
-        {% if code == 402 %}
+        {% if code == 402 or show_upgrade %}
         <a href="{{ '/settings#billing' if billing_enabled else '/pricing' }}" class="error-action-primary">Upgrade plan</a>
         {% endif %}
         {% if code == 500 %}

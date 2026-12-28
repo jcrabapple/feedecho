@@ -38,7 +38,11 @@
 </div>
 
 {% if error %}
+{% if show_upgrade %}
+<div class="alert alert-error alert-next-step" role="alert"><span>{{ error }}</span><a href="{{ '/settings#billing' if billing_enabled else '/pricing' }}" class="alert-action-link">Upgrade plan</a></div>
+{% else %}
 <div class="alert alert-error" role="alert">{{ error }}</div>
+{% endif %}
 {% endif %}
 
 {% if deeplink_feed %}

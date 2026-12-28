@@ -382,3 +382,289 @@ def test_settings_smtp_test_form_wired_for_inline_fetch(error_client):
     assert 'action="/api/settings/smtp/test"' in r.text
     assert 'onsubmit="testSmtp(this, event); return false;"' in r.text
 
+
+def _seed_trial_user_cookie(client, monkeypatch, user_id: int, email: str):
+    import security
+    import settings
+
+    monkeypatch.setattr(settings, "MULTI", True)
+    monkeypatch.setattr(settings, "SESSION_SECRET", "s" * 48)
+    with database.get_db() as db:
+        db.execute(
+            "INSERT OR IGNORE INTO users (id, email, password_hash, email_verified, plan)"
+            " VALUES (?, ?, 'x', 1, 'trial')",
+            (user_id, email),
+        )
+    client.cookies.set("feedecho_session", security.sign_session(user_id, email))
+
+
+def test_accounts_plan_limit_shows_upgrade_link_and_non_plan_omits_it(error_client, monkeypatch):
+    import plans
+    import settings
+
+    uid = 201
+    _seed_trial_user_cookie(error_client, monkeypatch, uid, "acct-cap@example.com")
+    cap = plans.limit_for("trial", "max_destinations")
+    assert cap > 0
+    with database.get_db() as db:
+        for i in range(cap):
+            db.execute(
+                "INSERT INTO email_accounts (name, email, user_id) VALUES (?, ?, ?)",
+                (f"Dest {i}", f"dest{i}@example.com", uid),
+            )
+
+    try:
+        # Plan-limit error with billing enabled -> /settings#billing
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_billing = error_client.post(
+            "/api/email-accounts",
+            data={"name": "Over Cap", "email": "overcap@example.com"},
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_billing.status_code == 200
+        assert 'class="alert alert-error alert-next-step"' in r_billing.text
+        assert 'class="alert-action-link"' in r_billing.text
+        assert 'href="/settings#billing"' in r_billing.text
+        assert "Upgrade plan" in r_billing.text
+
+        # Plan-limit error with billing disabled -> /pricing
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        r_pricing = error_client.post(
+            "/api/email-accounts",
+            data={"name": "Over Cap", "email": "overcap@example.com"},
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_pricing.status_code == 200
+        assert 'class="alert alert-error alert-next-step"' in r_pricing.text
+        assert 'href="/pricing"' in r_pricing.text
+        assert "Upgrade plan" in r_pricing.text
+
+        # Non-plan validation error -> plain alert, no upgrade link
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_non_plan = error_client.post(
+            "/api/email-accounts",
+            data={"name": "Bad", "email": "not-an-email"},
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_non_plan.status_code == 200
+        assert '<div class="alert alert-error" role="alert">' in r_non_plan.text
+        assert "Upgrade plan" not in r_non_plan.text
+    finally:
+        error_client.cookies.clear()
+
+
+def test_echoes_deeplink_feed_cap_shows_upgrade_link_and_non_plan_omits_it(error_client, monkeypatch):
+    import plans
+    import settings
+
+    uid = 202
+    _seed_trial_user_cookie(error_client, monkeypatch, uid, "echo-cap@example.com")
+    cap = plans.limit_for("trial", "max_feeds")
+    assert cap > 0
+    with database.get_db() as db:
+        for i in range(cap):
+            db.execute(
+                "INSERT INTO feeds (name, url, poll_interval, user_id) VALUES (?, ?, 30, ?)",
+                (f"Feed {i}", f"https://example.com/feed-{i}.xml", uid),
+            )
+
+    monkeypatch.setattr(app_module, "_resolve_feed_url", lambda url: url)
+
+    try:
+        # Non-plan invalid URL error -> plain alert, no upgrade link
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_bad_url = error_client.get(
+            "/echoes/new?feed=ftp://example.com/bad.xml",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_bad_url.status_code == 200
+        assert '<div class="alert alert-error" role="alert">' in r_bad_url.text
+        assert "Upgrade plan" not in r_bad_url.text
+
+        # Feed-cap deeplink -> upgrade link to /settings#billing when billing enabled
+        monkeypatch.setattr(app_module, "validate_url", lambda url: url)
+        r_billing = error_client.get(
+            "/echoes/new?feed=https://example.com/over-cap.xml",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_billing.status_code == 200
+        assert 'class="alert alert-error alert-next-step"' in r_billing.text
+        assert 'class="alert-action-link"' in r_billing.text
+        assert 'href="/settings#billing"' in r_billing.text
+        assert "Upgrade plan" in r_billing.text
+
+        # Feed-cap deeplink -> upgrade link to /pricing when billing disabled
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        r_pricing = error_client.get(
+            "/echoes/new?feed=https://example.com/over-cap.xml",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_pricing.status_code == 200
+        assert 'class="alert alert-error alert-next-step"' in r_pricing.text
+        assert 'href="/pricing"' in r_pricing.text
+        assert "Upgrade plan" in r_pricing.text
+    finally:
+        error_client.cookies.clear()
+
+
+def test_feeds_opml_cap_summary_upgrade_link(error_client, monkeypatch):
+    import settings
+
+    # Single mode falls back to /pricing even if BILLING_ENABLED is True.
+    monkeypatch.setattr(settings, "MULTI", False)
+    monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+    r_single = error_client.get(
+        "/feeds?imported=1&duplicate=0&invalid=0&capped=2",
+        headers={"accept": BROWSER_ACCEPT},
+    )
+    assert r_single.status_code == 200
+    assert 'skipped by plan cap. <a href="/pricing">Upgrade plan</a>' in r_single.text
+    assert 'href="/settings#billing"' not in r_single.text
+
+    # Zero-capped and malformed non-numeric capped omit the upgrade link.
+    r_zero = error_client.get(
+        "/feeds?imported=2&duplicate=0&invalid=0&capped=0",
+        headers={"accept": BROWSER_ACCEPT},
+    )
+    assert r_zero.status_code == 200
+    assert "0 skipped by plan cap." in r_zero.text
+    assert "Upgrade plan" not in r_zero.text
+
+    r_bad = error_client.get(
+        "/feeds?imported=2&duplicate=0&invalid=0&capped=notanumber",
+        headers={"accept": BROWSER_ACCEPT},
+    )
+    assert r_bad.status_code == 200
+    assert "notanumber skipped by plan cap." in r_bad.text
+    assert "Upgrade plan" not in r_bad.text
+
+    # Multi mode toggles between /settings#billing and /pricing.
+    uid = 203
+    _seed_trial_user_cookie(error_client, monkeypatch, uid, "opml-cap@example.com")
+    try:
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_billing = error_client.get(
+            "/feeds?imported=1&duplicate=0&invalid=0&capped=3",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_billing.status_code == 200
+        assert 'skipped by plan cap. <a href="/settings#billing">Upgrade plan</a>' in r_billing.text
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        r_pricing = error_client.get(
+            "/feeds?imported=1&duplicate=0&invalid=0&capped=3",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_pricing.status_code == 200
+        assert 'skipped by plan cap. <a href="/pricing">Upgrade plan</a>' in r_pricing.text
+    finally:
+        error_client.cookies.clear()
+
+
+def test_oauth_plan_limit_shows_upgrade_link_and_ordinary_oauth_error_omits_it(
+    error_client, monkeypatch
+):
+    import plans
+    import settings
+    import tumblr
+
+    uid = 204
+    _seed_trial_user_cookie(error_client, monkeypatch, uid, "oauth-cap@example.com")
+    cap = plans.limit_for("trial", "max_destinations")
+    assert cap > 0
+    with database.get_db() as db:
+        for i in range(cap):
+            db.execute(
+                "INSERT INTO email_accounts (name, email, user_id) VALUES (?, ?, ?)",
+                (f"OAuth Dest {i}", f"oauthdest{i}@example.com", uid),
+            )
+
+    try:
+        # Ordinary OAuth failures omit the Upgrade plan CTA.
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_masto_denied = error_client.get(
+            "/oauth/callback?error=access_denied",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_masto_denied.status_code == 400
+        assert "OAuth failed" in r_masto_denied.text
+        assert "Upgrade plan" not in r_masto_denied.text
+
+        r_tumblr_denied = error_client.get(
+            "/oauth/tumblr/callback?error=access_denied",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_tumblr_denied.status_code == 400
+        assert "OAuth failed" in r_tumblr_denied.text
+        assert "Upgrade plan" not in r_tumblr_denied.text
+
+        # Mastodon OAuth callback hitting destination cap.
+        monkeypatch.setattr(
+            app_module,
+            "_validate_oauth_callback",
+            lambda *args, **kwargs: ("https://mastodon.example", uid),
+        )
+        monkeypatch.setattr(
+            app_module, "exchange_code", lambda instance, code: {"access_token": "tok"}
+        )
+        monkeypatch.setattr(
+            app_module,
+            "verify_credentials",
+            lambda instance, token: {"display_name": "Alice", "username": "alice"},
+        )
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_masto_billing = error_client.get(
+            "/oauth/callback?code=ok&state=ok",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_masto_billing.status_code == 400
+        assert "OAuth failed" in r_masto_billing.text
+        assert 'href="/settings#billing" class="error-action-primary">Upgrade plan</a>' in r_masto_billing.text
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        r_masto_pricing = error_client.get(
+            "/oauth/callback?code=ok&state=ok",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_masto_pricing.status_code == 400
+        assert 'href="/pricing" class="error-action-primary">Upgrade plan</a>' in r_masto_pricing.text
+
+        # Tumblr OAuth callback hitting destination cap.
+        monkeypatch.setattr(
+            app_module,
+            "_validate_oauth_callback",
+            lambda *args, **kwargs: (tumblr.OAUTH_STATE_PROVIDER, uid),
+        )
+        monkeypatch.setattr(
+            tumblr, "exchange_code", lambda code, cb: {"access_token": "t-tok", "refresh_token": ""}
+        )
+        monkeypatch.setattr(
+            tumblr,
+            "fetch_user_blogs",
+            lambda token: (
+                "tuser",
+                [{"name": "My Blog", "uuid": "blog-uuid-1", "url": "https://myblog.tumblr.com"}],
+            ),
+        )
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", True)
+        r_tumblr_billing = error_client.get(
+            "/oauth/tumblr/callback?code=ok&state=ok",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_tumblr_billing.status_code == 400
+        assert "OAuth failed" in r_tumblr_billing.text
+        assert 'href="/settings#billing" class="error-action-primary">Upgrade plan</a>' in r_tumblr_billing.text
+
+        monkeypatch.setattr(settings, "BILLING_ENABLED", False)
+        r_tumblr_pricing = error_client.get(
+            "/oauth/tumblr/callback?code=ok&state=ok",
+            headers={"accept": BROWSER_ACCEPT},
+        )
+        assert r_tumblr_pricing.status_code == 400
+        assert 'href="/pricing" class="error-action-primary">Upgrade plan</a>' in r_tumblr_pricing.text
+    finally:
+        error_client.cookies.clear()
+
+

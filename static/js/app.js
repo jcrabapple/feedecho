@@ -830,6 +830,19 @@ function toggleDestFields() {
         const row = cb.closest('.dest-block, .form-row');
         cb.disabled = !row || row.style.display === 'none';
     });
+    const mode = deliveryMode ? deliveryMode.value : 'instant';
+    const htmlAllowed = (destType === 'email' || destType === 'matrix') && mode === 'instant';
+    const htmlPresetBtn = form.querySelector('.template-preset-btn[data-preset="newsletter-html"]');
+    if (htmlPresetBtn) {
+        htmlPresetBtn.disabled = !htmlAllowed;
+        if (htmlAllowed) {
+            htmlPresetBtn.removeAttribute('title');
+        } else {
+            htmlPresetBtn.title = 'Available only for instant Email and Matrix echoes.';
+            htmlPresetBtn.classList.remove('is-active');
+        }
+    }
+    invalidateTemplatePreview(form);
 }
 if (document.getElementById('destination-type')) {
     toggleDestFields();
@@ -894,6 +907,8 @@ function toggleEditDest(echoId) {
         const row = cb.closest('.dest-block, .form-row');
         cb.disabled = !row || row.style.display === 'none';
     });
+    const editForm = document.getElementById(`edit-dest-type-${echoId}`)?.closest('form');
+    if (editForm) invalidateTemplatePreview(editForm);
 }
 
 function cancelEdit(echoId) {
@@ -926,7 +941,64 @@ const TEMPLATE_PRESETS = {
     'newsletter-html': '<h2><a href="{{ link }}">{{ title }}</a></h2>\n{{ content_html or summary }}',
 };
 
+function clearActiveTemplatePresets(textarea) {
+    const field = textarea?.closest('.form-field');
+    if (!field) return;
+    field.querySelectorAll('.template-preset-btn.is-active').forEach((btn) => {
+        btn.classList.remove('is-active');
+    });
+}
+
+const PREVIEW_INVALIDATING_FIELDS = new Set([
+    'destination_type',
+    'feed_id',
+    'template',
+    'filter_keywords',
+    'filter_mode',
+]);
+
+function invalidateTemplatePreview(formOrEl) {
+    if (!formOrEl) return;
+    const form = formOrEl.tagName === 'FORM'
+        ? formOrEl
+        : (typeof formOrEl.closest === 'function' ? formOrEl.closest('form') : null);
+    if (!form) return;
+    form.querySelectorAll('.template-preview').forEach((box) => box.remove());
+}
+
+function markTemplateCaretTouched(e) {
+    const target = e.target;
+    if (target && target.matches && target.matches('textarea[name="template"]')) {
+        target.dataset.caretTouched = '1';
+    }
+}
+
+document.addEventListener('focus', markTemplateCaretTouched, true);
+document.addEventListener('click', markTemplateCaretTouched);
+document.addEventListener('keyup', markTemplateCaretTouched);
+document.addEventListener('select', markTemplateCaretTouched);
+
+document.addEventListener('input', (e) => {
+    const target = e.target;
+    if (!target || !target.name) return;
+    if (target.matches && target.matches('textarea[name="template"]')) {
+        clearActiveTemplatePresets(target);
+    }
+    if (PREVIEW_INVALIDATING_FIELDS.has(target.name)) {
+        invalidateTemplatePreview(target);
+    }
+});
+
+document.addEventListener('change', (e) => {
+    const target = e.target;
+    if (!target || !target.name) return;
+    if (PREVIEW_INVALIDATING_FIELDS.has(target.name)) {
+        invalidateTemplatePreview(target);
+    }
+});
+
 function applyTemplatePreset(btn) {
+    if (btn.disabled) return;
     const key = btn.dataset.preset;
     const preset = TEMPLATE_PRESETS[key];
     if (typeof preset !== 'string') return;
@@ -936,12 +1008,23 @@ function applyTemplatePreset(btn) {
     if (!textarea) return;
 
     textarea.value = preset;
+    delete textarea.dataset.caretTouched;
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
 
     const group = btn.closest('.template-presets');
     if (group) {
         group.querySelectorAll('.template-preset-btn').forEach((other) => {
             other.classList.toggle('is-active', other === btn);
+        });
+    }
+
+    if (key === 'newsletter-html') {
+        const form = btn.closest('form') || document;
+        form.querySelectorAll('#echo-email-render-html, #echo-matrix-render-html').forEach((cb) => {
+            const row = cb.closest('.dest-block, .form-row');
+            if (!cb.disabled && row && row.style.display !== 'none') {
+                cb.checked = true;
+            }
         });
     }
 }
@@ -965,12 +1048,23 @@ function insertTemplateVar(btn) {
     if (!textarea) return;
 
     const token = btn.dataset.var || btn.textContent || '';
+    if (!token) return;
     const value = textarea.value || '';
-    const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
-    const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+    const caretTouched = textarea.dataset.caretTouched === '1';
+    const start = caretTouched && typeof textarea.selectionStart === 'number'
+        ? textarea.selectionStart
+        : value.length;
+    const end = caretTouched && typeof textarea.selectionEnd === 'number'
+        ? textarea.selectionEnd
+        : start;
 
-    textarea.value = value.slice(0, start) + token + value.slice(end);
-    const caret = start + token.length;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+    const suffix = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+    textarea.value = before + prefix + token + suffix + after;
+    const caret = before.length + prefix.length + token.length;
+    textarea.dataset.caretTouched = '1';
     textarea.focus();
     textarea.setSelectionRange(caret, caret);
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1034,9 +1128,10 @@ async function previewTemplate(btn) {
 
     try {
         const resp = await fetch('/api/preview', { method: 'POST', body });
-        const data = await resp.json();
-        if (!resp.ok || !data.success) {
-            box.innerHTML = `<p class="preview-error">${escapeHTML(data.error || resp.statusText)}</p>`;
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            const msg = getActionErrorMessage(resp, data, 'Preview failed');
+            box.innerHTML = `<p class="preview-error">${escapeHTML(msg)}</p>`;
             return;
         }
         if (!data.items || data.items.length === 0) {

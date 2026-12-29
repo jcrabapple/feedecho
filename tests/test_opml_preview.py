@@ -161,7 +161,7 @@ class TestOpmlHealthEndpoint:
         assert res["https://example.com/good.xml"]["ok"] is True
         assert res["https://example.com/good.xml"]["item_count"] == 1
         assert res["https://example.com/broken.xml"]["ok"] is False
-        assert "503" in res["https://example.com/broken.xml"]["error"]
+        assert res["https://example.com/broken.xml"]["error"] == "Could not reach feed"
         assert res["http://127.0.0.1/private.xml"]["ok"] is False
 
     def test_health_rejects_empty_list(self, opml_env):

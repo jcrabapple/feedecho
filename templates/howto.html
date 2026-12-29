@@ -22,17 +22,17 @@
     <p>A destination is an account, room, channel, or repository FeedEcho can post to. Ten kinds are supported.</p>
     <h3>Mastodon</h3>
     <ol class="howto-steps">
-        <li>Open <a href="/accounts">Accounts</a>.</li>
+        <li>Open <a href="/accounts">Destinations</a> (<code>/accounts</code>) and click <strong>+ Connect destination</strong>, then choose <strong>Mastodon</strong>.</li>
         <li>Under <strong>Connect Mastodon via OAuth</strong>, enter your instance URL (for example <code>https://mastodon.social</code>).</li>
         <li>Approve the authorization prompt on your instance. The account is added automatically.</li>
         <li>Optional: with the <strong>Boost</strong> button on the connected account, turn on FeedBooster — posts FeedEcho publishes to that account are also boosted by <code>@feedbooster@feedecho.net</code>. Follow the booster to see the boosts in your timeline. You can also turn Boost on for individual echoes on the Echoes page; the account-level and per-echo settings are mutually exclusive (the account setting boosts every echo to it, and the per-echo toggle is locked while it is on).</li>
     </ol>
     <h3>Bluesky</h3>
     <ol class="howto-steps">
-        <li>In the Bluesky app, open Settings → Privacy and security → App passwords and create one.</li>
-        <li>Under <strong>Connect Bluesky</strong>, enter your handle and the app password.</li>
-        <li>Click <strong>Connect</strong>. The handle is resolved to your personal data server automatically.</li>
-        <li>Use the <strong>Test</strong> button on the connected account to confirm it before relying on it.</li>
+        <li>If your install has a public HTTPS <code>FEEDECHO_BASE_URL</code>, enter your handle under <strong>Connect Bluesky via OAuth</strong> and click <strong>Connect with Bluesky</strong> to authorize with AT Protocol OAuth (no App Password needed; sessions refresh automatically).</li>
+        <li>Otherwise, expand <strong>Or connect Bluesky manually with an App Password</strong>, create one in Bluesky (Settings → Privacy and security → App passwords), and enter your handle and app password.</li>
+        <li>Click <strong>Connect Account</strong>. The handle is resolved to your personal data server automatically.</li>
+        <li>Use the <strong>Test</strong> button on the connected destination to confirm it before relying on it.</li>
     </ol>
     <h3>Micro.blog</h3>
     <ol class="howto-steps">
@@ -70,13 +70,13 @@
         <li>Under <strong>Connect Webhook</strong>, enter any HTTP endpoint that accepts JSON — Slack or Mattermost incoming webhooks, ntfy or Gotify, Zapier or n8n, or something you run yourself.</li>
         <li>Add optional headers, one per line, for authentication.</li>
         <li>Each item arrives as one JSON object; the Echoes page lists the fields you can use in your template.</li>
-        <li>Optional: give the endpoint a <strong>custom JSON body</strong> — the same template variables as an echo, rendered to a JSON object and checked when you connect. For push services, the shape brrr (brrr.now) expects is {% raw %}<code>{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}</code>{% endraw %}. Use the <code>tojson</code> filter with no surrounding quotes for any text value, so titles containing quotes or newlines stay valid JSON. Receivers that render markup can take {% raw %}<code>{{ content_html | tojson }}</code>{% endraw %} for the full sanitized article. Leave the field blank for the default payload; enter <code>{}</code> to remove a stored custom body.</li>
+        <li>Optional: give the endpoint a <strong>custom JSON body</strong> — the same template variables as an echo, rendered to a JSON object and checked when you connect. For push services, the shape brrr (brrr.now) expects is {% raw %}<code>{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}</code>{% endraw %}. Use the <code>tojson</code> filter with no surrounding quotes for any text value, so titles containing quotes or newlines stay valid JSON. Receivers that render markup can take {% raw %}<code>{{ content_html | tojson }}</code>{% endraw %} for the full sanitized article. Leave the field blank to keep any stored template when updating, or check <strong>Clear stored custom JSON body template</strong> to remove it (the legacy <code>{}</code> value still works for API callers).</li>
     </ol>
     <h3>GitHub</h3>
     <ol class="howto-steps">
-        <li>Create a fine-grained <a href="https://github.com/settings/personal-access-tokens/new" rel="noopener noreferrer">personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission.</li>
-        <li>Under <strong>Connect GitHub</strong>, paste the token with the repository (<code>owner/repo</code>) and branch. FeedEcho verifies the token, the repository, and the branch with read-only calls before saving — a token that cannot write is refused here, not on the first real item.</li>
-        <li>Treat the token like a password — anyone who has it can write to that repository. FeedEcho stores it encrypted and never shows it again; a blank token field on reconnect keeps the stored one, and <code>{}</code> removes it.</li>
+        <li>If your install has GitHub OAuth configured (<code>FEEDECHO_GITHUB_CLIENT_ID</code> and <code>FEEDECHO_GITHUB_CLIENT_SECRET</code>), click <strong>Connect with GitHub</strong>, approve access, and pick a writable repository and branch in the inline picker.</li>
+        <li>Otherwise, expand <strong>Or connect manually with a personal access token</strong>, create a fine-grained <a href="https://github.com/settings/personal-access-tokens/new" rel="noopener noreferrer">personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, and paste it with the repository (<code>owner/repo</code>) and branch. FeedEcho verifies the token, the repository, and the branch with read-only calls before saving — a token that cannot write is refused here, not on the first real item.</li>
+        <li>Treat the token like a password — anyone who has it can write to that repository. FeedEcho stores it encrypted and never shows it again; a blank token field on reconnect keeps the stored one, and checking <strong>Remove stored personal access token</strong> clears it.</li>
         <li>Create an echo to the GitHub destination and pick a <strong>file path template</strong> — for example {% raw %}<code>content/blog/{{ title | slug }}_{{ date_iso }}.md</code>{% endraw %}. The <code>slug</code> filter makes titles filename-safe (lowercase, spaces become dashes, punctuation dropped), and the path is checked when you save the echo. A file that already exists at the path is overwritten, so corrections update in place; nothing is ever deleted.</li>
         <li>Your <strong>echo template is the file body</strong> — write any front matter directly in it. A typical static-site post:</li>
     </ol>
@@ -102,7 +102,7 @@ tags: {{ tags }}
     <p>An echo connects one feed to one account with rules for what gets posted.</p>
     <ol class="howto-steps">
         <li>Open <a href="/echoes">Echoes</a> and fill in the <strong>New echo</strong> form at the top of the page.</li>
-        <li>Pick the <strong>feed</strong> and the <strong>account</strong>.</li>
+        <li>Pick the <strong>feed</strong> and check up to 5 <strong>destinations</strong> to create independent echoes in one step (or click <strong>Duplicate</strong> on any row to copy its settings to new destinations). Click <strong>Edit</strong> on an existing row to update it in the same drawer.</li>
         <li>Write a <strong>template</strong> for the post. Variables like {% raw %}<code>{{ title }}</code>{% endraw %} and {% raw %}<code>{{ link }}</code>{% endraw %} pull from each feed item — the Echoes page lists the full set of available variables. Filters are available too: {% raw %}<code>{{ title | slug }}</code>{% endraw %} makes a title filename-safe for GitHub path templates, <code>clean_url</code> strips tracking parameters, <code>utm(...)</code> appends UTM parameters, <code>hashtags(exclude=...)</code> converts a tag list to #hashtags while dropping the listed ones, and <code>strip_hashtags</code> removes inline #hashtags from post text (useful for Mastodon RSS feeds).</li>
         <li>Optional rules:
             <ul>
@@ -113,10 +113,10 @@ tags: {{ tags }}
                 <li><strong>Render body as HTML</strong> — email destinations, instant mode only: the email's HTML part is your template output as-is. Combine with {% raw %}<code>{{ content_html }}</code>{% endraw %} in the template to keep the article's formatting and links. Digests stay text-only.</li>
                 <li><strong>Links and hashtags</strong> — URLs in the post text stay clickable and <code>#hashtags</code> become real, searchable tags on Mastodon and Bluesky. On Bluesky, {% raw %}<code>{{ content_html }}</code>{% endraw %} also renders as clean text: links inside the article become clickable Bluesky links instead of raw HTML tags.</li>
                 <li><strong>Link cards</strong> — a Bluesky post without attached feed images gets a real link card for its first link: FeedEcho reads the page's Open Graph title and description and uses its <code>og:image</code> as the card thumbnail. A page without a thumbnail still shows a card; a page that cannot be fetched just posts without a card.</li>
-                <li><strong>Drip limit</strong> — cap the echo at N posts per hour; extra items wait in a queue and release as the window slides. 0 = off.</li>
+                <li><strong>Drip limit</strong> — cap the echo at N posts per hour; extra items wait as <em>Drip-waiting</em> and release as the window slides. 0 = off.</li>
                 <li><strong>Digest</strong> — email destinations only; batches items into one email per hour instead of sending per item.</li>
-                <li><strong>Auto-queue</strong> — instead of posting immediately, new items are scheduled into the <a href="/queue">curation queue</a> at your queue cadence and send automatically.</li>
-                <li><strong>Review</strong> — new items land in the queue as drafts for you to approve, edit, or discard before anything goes out.</li>
+                <li><strong>Auto-queue</strong> — instead of posting immediately, new items are scheduled into the <a href="/queue">Curation Queue</a> (accessible from the tab switcher at the top of Echoes) using each destination's interval, IANA timezone, active weekdays, and posting hours.</li>
+                <li><strong>Review</strong> — new items land in the queue as drafts with bulk actions, live grapheme/character counters, and optional scheduling until you approve them.</li>
             </ul>
         </li>
         <li>Click <strong>Create Echo</strong>. New feed items post on the next poll, subject to the drip limit you set.</li>
@@ -127,7 +127,8 @@ tags: {{ tags }}
     <h2>4. Read your feeds</h2>
     <p>FeedEcho also has a built-in <a href="/reader">Reader</a>, so you can read items in place instead of piping everything to your social accounts.</p>
     <ul>
-        <li><strong>Folders</strong> group feeds; import an OPML file from another reader to bring your subscriptions over.</li>
+        <li><strong>Folders &amp; OPML</strong> — group feeds in folders, manage them inline from the Reader sidebar (<strong>+ Feed</strong>, <strong>+ Folder</strong>, or <strong>Manage feeds &amp; folders</strong>), or click <strong>Import OPML</strong> on <a href="/feeds">Feeds</a> to preview, health-check, and selectively import subscriptions.</li>
+        <li><strong>Keyboard shortcuts &amp; full-text</strong> — press <code>?</code> to view shortcuts, including <code>v</code> (open original), <code>c</code> (compose or toggle full text), <code>/</code> (focus search), and <code>Shift+A</code> (mark all read). Full-text mode persists in your browser.</li>
         <li><strong>Unread and starred</strong> state is tracked per item, and <strong>saved searches</strong> keep the queries you use most.</li>
         <li><strong>Starred export</strong> — on the Starred tab, download every starred item as CSV or JSON (title, feed, author, link, and publish date) for backing up or piping elsewhere.</li>
         <li><strong>Compose desk</strong> — turn any item into a post without leaving the page: pick any of your connected destinations, tweak the pre-filled title + link text, optionally attach the item's image, then post now or add to the queue.</li>

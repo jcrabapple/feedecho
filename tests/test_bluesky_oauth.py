@@ -459,6 +459,11 @@ class TestBlueskyOAuthMultiModeCap:
             "resolve_did_identity",
             lambda did: ("newuser.bsky.social", "https://pds.example"),
         )
+        monkeypatch.setattr(
+            bluesky,
+            "resolve_pds",
+            lambda handle: ("did:plc:existing", "https://pds.example"),
+        )
 
         # 1) New handle at cap -> blocked
         oauth_session = "multi-bsky-session-1"

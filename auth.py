@@ -757,6 +757,17 @@ def logout(request: Request):
                     "UPDATE users SET session_epoch = session_epoch + 1 WHERE id = ?",
                     (uid,),
                 )
+                db.execute(
+                    "DELETE FROM github_oauth_sessions WHERE user_id = ?",
+                    (uid,),
+                )
+    response.delete_cookie(
+        "feedecho_github_oauth",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https" or settings.FORCE_SECURE_COOKIE,
+    )
     return response
 
 

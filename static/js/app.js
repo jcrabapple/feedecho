@@ -1035,19 +1035,32 @@ function updateEchoCadenceSummary() {
     if (dataEl && dataEl.textContent) {
         try { cadenceMap = JSON.parse(dataEl.textContent); } catch (_) { cadenceMap = {}; }
     }
-    const cfg = (destKey && cadenceMap[destKey]) || { interval_minutes: 240, active_hours: '09:00-21:00' };
+    const cfg = (destKey && cadenceMap[destKey]) || { interval_minutes: 240, active_hours: '09:00-21:00', timezone: '', active_days: '' };
     const intervalText = _formatCadenceInterval(cfg.interval_minutes);
     const activeHours = (cfg.active_hours || '').trim();
+    const cfgTz = (cfg.timezone || '').trim();
     let hoursText = '24h (posts any hour)';
     const winMatch = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(activeHours);
     if (winMatch) {
-        const tzOffset = new Date().getTimezoneOffset();
-        if (typeof _utcHmToLocal === 'function') {
-            const localStart = _utcHmToLocal(winMatch[1], tzOffset);
-            const localEnd = _utcHmToLocal(winMatch[2], tzOffset);
-            hoursText = `Active hours: ${localStart}\u2013${localEnd} local (${winMatch[1]}\u2013${winMatch[2]} UTC)`;
+        if (cfgTz) {
+            hoursText = `Active hours: ${winMatch[1]}\u2013${winMatch[2]} (${cfgTz})`;
         } else {
-            hoursText = `Active hours: ${winMatch[1]}\u2013${winMatch[2]} UTC`;
+            const tzOffset = new Date().getTimezoneOffset();
+            if (typeof _utcHmToLocal === 'function') {
+                const localStart = _utcHmToLocal(winMatch[1], tzOffset);
+                const localEnd = _utcHmToLocal(winMatch[2], tzOffset);
+                hoursText = `Active hours: ${localStart}\u2013${localEnd} local (${winMatch[1]}\u2013${winMatch[2]} UTC)`;
+            } else {
+                hoursText = `Active hours: ${winMatch[1]}\u2013${winMatch[2]} UTC`;
+            }
+        }
+    }
+    const rawDays = (cfg.active_days || '').trim();
+    if (rawDays && rawDays !== '1,2,3,4,5,6,7') {
+        const dayNames = { '1': 'Mon', '2': 'Tue', '3': 'Wed', '4': 'Thu', '5': 'Fri', '6': 'Sat', '7': 'Sun' };
+        const labels = rawDays.split(',').map((d) => dayNames[d.trim()]).filter(Boolean);
+        if (labels.length) {
+            hoursText += ` \u00b7 ${labels.join(', ')}`;
         }
     }
 
@@ -1300,8 +1313,8 @@ async function previewTemplate(btn) {
     const body = new FormData();
     body.append('template', templateField.value);
     body.append('feed_id', feedSelect.value);
-    if (destSelect && destSelect.value) {
-        body.append('destination_type', destSelect.value);
+    if (resolvedDestType) {
+        body.append('destination_type', resolvedDestType);
     }
     if (filterKeywordsInput && filterKeywordsInput.value.trim()) {
         body.append('filter_keywords', filterKeywordsInput.value);
@@ -2453,7 +2466,14 @@ function _queueUpdateRowStatusAndActions(row) {
         f.className = 'inline queue-action-form';
         f.dataset.queueAction = action;
         f.dataset.postId = postId;
-        if (confirmMsg) f.dataset.confirmMsg = confirmMsg;
+        if (confirmMsg) {
+            f.dataset.confirmTitle = confirmMsg;
+            f.dataset.confirm = confirmMsg.includes('failed')
+                ? 'This failed post will be removed from the queue.'
+                : 'This queued post will be cancelled and will not be sent.';
+            f.dataset.confirmLabel = 'Remove';
+            f.dataset.confirmDanger = '1';
+        }
         if (extraHtml) f.innerHTML = extraHtml;
         const b = document.createElement('button');
         b.type = 'submit';

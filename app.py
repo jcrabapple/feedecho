@@ -870,7 +870,9 @@ _FORM_ACTION_WIDE_PAGES = (
     "/oauth/connect",
     "/oauth/tumblr/connect",
     "/oauth/bluesky/connect",
+    "/oauth/bluesky/callback",
     "/oauth/github/connect",
+    "/oauth/github/callback",
 )
 
 
@@ -3578,13 +3580,16 @@ def _echoes_page_context(db, uid: int) -> dict:
         (uid,),
     ).fetchone()["c"]
     setting_rows = db.execute(
-        "SELECT destination_key, queue_interval_minutes, queue_active_hours FROM queue_settings WHERE user_id = ?",
+        "SELECT destination_key, queue_interval_minutes, queue_active_hours, timezone, active_days"
+        " FROM queue_settings WHERE user_id = ?",
         (uid,),
     ).fetchall()
     queue_cadence_map = {
         sr["destination_key"]: {
             "interval_minutes": int(sr["queue_interval_minutes"]) if sr["queue_interval_minutes"] is not None else 240,
             "active_hours": sr["queue_active_hours"] if sr["queue_active_hours"] is not None else "09:00-21:00",
+            "timezone": (sr["timezone"] or "").strip(),
+            "active_days": (sr["active_days"] or "").strip(),
         }
         for sr in setting_rows
     }
@@ -5869,8 +5874,8 @@ def add_github_account(
         db.execute(
             """
             INSERT INTO github_accounts
-                (name, repo, branch, token, committer_name, committer_email, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (name, repo, branch, token, committer_name, committer_email, auth_type, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, 'pat', ?)
             ON CONFLICT(user_id, repo, branch) DO UPDATE SET
                 name = excluded.name,
                 token = CASE
@@ -5879,7 +5884,8 @@ def add_github_account(
                     ELSE github_accounts.token
                 END,
                 committer_name = excluded.committer_name,
-                committer_email = excluded.committer_email
+                committer_email = excluded.committer_email,
+                auth_type = 'pat'
             """,
             (
                 display_name, repo, branch, encrypted,
@@ -6120,6 +6126,13 @@ def rotate_account_credentials(
         ).fetchone()
     if not existing:
         raise HTTPException(status_code=404, detail="Account not found")
+
+    if dest_type in ("bluesky", "github") and existing["auth_type"] == "oauth":
+        return _render_accounts_error(
+            request,
+            "This account is connected via OAuth. Use Reconnect on the Destinations page instead of rotating a password or token.",
+            status_code=400,
+        )
 
     single_secret_spec = _SINGLE_SECRET_ROTATIONS.get(dest_type)
     if single_secret_spec is not None:
@@ -7194,8 +7207,10 @@ def check_opml_health(
             }
         except SSRFError as exc:
             return url, {"ok": False, "error": str(exc)}
-        except Exception as exc:
-            return url, {"ok": False, "error": str(exc) or "Could not reach feed"}
+        except httpx.HTTPStatusError as exc:
+            return url, {"ok": False, "error": f"HTTP {exc.response.status_code}"}
+        except Exception:
+            return url, {"ok": False, "error": "Could not reach feed"}
 
     results: dict[str, dict] = {}
     worker_count = min(_OPML_HEALTH_WORKERS, len(deduped_urls))
@@ -9606,6 +9621,20 @@ def _validate_oauth_callback(
     return target, state_user_id
 
 
+def _delete_oauth_cookie(response, request: Request | None, key: str, *, path: str) -> None:
+    secure = bool(
+        settings.FORCE_SECURE_COOKIE
+        or (request is not None and request.url.scheme == "https")
+    )
+    response.delete_cookie(
+        key,
+        path=path,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+    )
+
+
 def _oauth_error_response(
     request: Request,
     message: str,
@@ -9616,7 +9645,7 @@ def _oauth_error_response(
     """Render an OAuth error page, optionally clearing the OAuth session cookie."""
     response = _render_oauth_error(request, message, show_upgrade=show_upgrade)
     if clear_cookie:
-        response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+        _delete_oauth_cookie(response, request, OAUTH_SESSION_COOKIE, path="/oauth")
     return response
 
 
@@ -9647,14 +9676,14 @@ def _oauth_callback_error(
         )
     else:
         response = _render_oauth_error(request, message, show_upgrade=show_upgrade)
-    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+    _delete_oauth_cookie(response, request, OAUTH_SESSION_COOKIE, path="/oauth")
     return response
 
 
-def _oauth_success_redirect(url: str) -> RedirectResponse:
+def _oauth_success_redirect(url: str, request: Request | None = None) -> RedirectResponse:
     """Redirect after a successful OAuth callback and clear the session cookie."""
     response = RedirectResponse(url=url, status_code=303)
-    response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
+    _delete_oauth_cookie(response, request, OAUTH_SESSION_COOKIE, path="/oauth")
     return response
 
 
@@ -10018,15 +10047,23 @@ def bluesky_oauth_callback(
     if sub_did != expected_did or not handle or not pds:
         try:
             resolved_handle, resolved_pds = bluesky.resolve_did_identity(sub_did)
-            if resolved_handle:
-                handle = resolved_handle
+            if not resolved_handle or not resolved_pds:
+                raise BlueskyError("Incomplete DID identity document")
+            forward_did, forward_pds = bluesky.resolve_pds(resolved_handle)
+            if forward_did != sub_did:
+                raise BlueskyError("DID handle forward-resolution mismatch")
+            if pds and resolved_pds.rstrip("/") != pds.rstrip("/"):
+                raise BlueskyError("DID PDS mismatch against OAuth authorization server")
+            if forward_pds and resolved_pds.rstrip("/") != forward_pds.rstrip("/"):
+                raise BlueskyError("DID PDS mismatch during handle verification")
+            handle = resolved_handle
             pds = resolved_pds
-        except BlueskyError:
-            if not handle or not pds:
-                return _oauth_callback_error(
-                    request,
-                    "Bluesky authorization succeeded, but account identity could not be resolved.",
-                )
+        except BlueskyError as exc:
+            logger.warning("Bluesky OAuth DID verification failed for %s: %s", sub_did, exc)
+            return _oauth_callback_error(
+                request,
+                "Bluesky authorization succeeded, but account identity could not be verified.",
+            )
 
     uid = state_user_id or 1
     display_name = handle
@@ -10279,7 +10316,7 @@ def save_github_oauth_account(
 
     _delete_github_oauth_session(gh_session["session_id"], uid)
     response = RedirectResponse(url="/accounts?status=github_connected", status_code=303)
-    response.delete_cookie(GITHUB_OAUTH_COOKIE, path="/")
+    _delete_oauth_cookie(response, request, GITHUB_OAUTH_COOKIE, path="/")
     return response
 
 
@@ -10290,7 +10327,7 @@ def cancel_github_oauth_picker(request: Request):
     session_id = (request.cookies.get(GITHUB_OAUTH_COOKIE) or "").strip()
     _delete_github_oauth_session(session_id, uid)
     response = RedirectResponse(url="/accounts", status_code=303)
-    response.delete_cookie(GITHUB_OAUTH_COOKIE, path="/")
+    _delete_oauth_cookie(response, request, GITHUB_OAUTH_COOKIE, path="/")
     return response
 
 

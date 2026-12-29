@@ -478,6 +478,13 @@ def build_client_metadata(base_url: str) -> dict:
     }
 
 
+def _require_https_outbound_url(url: str) -> None:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise BlueskyError("Bluesky OAuth endpoints must use HTTPS")
+    validate_outbound_url(url)
+
+
 def resolve_did_identity(did: str) -> tuple[str, str]:
     """Resolve a DID to (handle, pds_url) via PLC directory or did:web."""
     if did.startswith("did:web:"):
@@ -504,7 +511,7 @@ def resolve_did_identity(did: str) -> tuple[str, str]:
             break
     if not pds:
         raise BlueskyError(f"No PDS endpoint found for '{did}'")
-    validate_outbound_url(pds)
+    _require_https_outbound_url(pds)
 
     handle = ""
     for aka in doc.get("alsoKnownAs") or []:
@@ -519,7 +526,7 @@ def resolve_did_identity(did: str) -> tuple[str, str]:
 def discover_oauth_server(pds_url: str) -> dict[str, str]:
     """Discover the AT Protocol authorization server endpoints for a PDS."""
     pds = pds_url.rstrip("/")
-    validate_outbound_url(pds)
+    _require_https_outbound_url(pds)
     try:
         pr_resp = pinned_request(
             "GET", f"{pds}/.well-known/oauth-protected-resource", timeout=15.0
@@ -533,7 +540,7 @@ def discover_oauth_server(pds_url: str) -> dict[str, str]:
     if not isinstance(servers, list) or not servers or not isinstance(servers[0], str):
         raise BlueskyError("PDS did not advertise an OAuth authorization server")
     issuer = servers[0].rstrip("/")
-    validate_outbound_url(issuer)
+    _require_https_outbound_url(issuer)
 
     try:
         as_resp = pinned_request(
@@ -558,7 +565,7 @@ def discover_oauth_server(pds_url: str) -> dict[str, str]:
         raise BlueskyError("Authorization server metadata is missing required OAuth endpoints")
 
     for ep in (auth_endpoint, token_endpoint, par_endpoint):
-        validate_outbound_url(ep)
+        _require_https_outbound_url(ep)
 
     return {
         "issuer": meta_issuer,
@@ -638,7 +645,8 @@ def start_oauth_flow(
         raise BlueskyError("Bluesky OAuth PAR response omitted request_uri")
 
     query = urlencode({"client_id": client_metadata_url, "request_uri": request_uri})
-    return f"{server['authorization_endpoint']}?{query}"
+    sep = "&" if urlsplit(server["authorization_endpoint"]).query else "?"
+    return f"{server['authorization_endpoint']}{sep}{query}"
 
 
 def exchange_oauth_code(
@@ -654,8 +662,8 @@ def exchange_oauth_code(
     dpop_nonce: str = "",
 ) -> dict:
     """Exchange a Bluesky OAuth authorization code for DPoP-bound tokens."""
-    if callback_iss and expected_issuer:
-        if callback_iss.rstrip("/") != expected_issuer.rstrip("/"):
+    if expected_issuer:
+        if not callback_iss or callback_iss.rstrip("/") != expected_issuer.rstrip("/"):
             raise BlueskyAuthError("Authorization server issuer mismatch on OAuth callback")
 
     token_data = {

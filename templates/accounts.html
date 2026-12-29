@@ -10,7 +10,7 @@
         <p class="page-header-subtitle">Connect social accounts, blogs, chat rooms, email addresses, webhooks, and GitHub repositories for FeedEcho to post to.</p>
     </div>
     <div class="page-header-actions">
-        <button type="button" class="btn-primary" id="connect-destination-toggle" aria-expanded="false" aria-controls="connect-destination-panel">+ Connect destination</button>
+        <button type="button" class="btn-primary" id="connect-destination-toggle" aria-expanded="{{ 'true' if github_oauth_pending else 'false' }}" aria-controls="connect-destination-panel">+ Connect destination</button>
     </div>
 </div>
 
@@ -106,7 +106,7 @@
 <div class="alert alert-success" role="status">Account credentials updated.</div>
 {% endif %}
 
-<section id="connect-destination-panel" class="card connect-picker-panel" aria-labelledby="connect-picker-heading" hidden>
+<section id="connect-destination-panel" class="card connect-picker-panel" aria-labelledby="connect-picker-heading"{% if not github_oauth_pending %} hidden{% endif %}>
     <div class="connect-picker-header">
         <div>
             <h2 id="connect-picker-heading">Connect a destination</h2>
@@ -123,7 +123,7 @@
         <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-matrix" aria-controls="provider-panel-matrix" aria-selected="false" data-provider="matrix">Matrix</button>
         <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-discord" aria-controls="provider-panel-discord" aria-selected="false" data-provider="discord">Discord</button>
         <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-webhook" aria-controls="provider-panel-webhook" aria-selected="false" data-provider="webhook">Webhook</button>
-        <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-github" aria-controls="provider-panel-github" aria-selected="false" data-provider="github">GitHub</button>
+        <button type="button" class="provider-picker-btn{% if github_oauth_pending %} is-active{% endif %}" role="tab" id="provider-tab-github" aria-controls="provider-panel-github" aria-selected="{{ 'true' if github_oauth_pending else 'false' }}" data-provider="github">GitHub</button>
         <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-telegram" aria-controls="provider-panel-telegram" aria-selected="false" data-provider="telegram">Telegram</button>
         <button type="button" class="provider-picker-btn" role="tab" id="provider-tab-tumblr" aria-controls="provider-panel-tumblr" aria-selected="false" data-provider="tumblr">Tumblr</button>
     </div>
@@ -174,17 +174,36 @@
     </section>
 
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-bluesky" aria-labelledby="provider-tab-bluesky" data-provider-panel="bluesky" hidden>
-        <h3>Connect Bluesky</h3>
-        <p class="hint">Create an <strong>App Password</strong> in Bluesky (Settings &rarr; Privacy &amp; Security &rarr; App Passwords) and enter it here. It is stored {% if MULTI %}encrypted at rest and used only to post on your behalf{% else %}only in FeedEcho's local database{% endif %}. App passwords can post on your behalf but cannot change account settings or log in to the Bluesky app.</p>
-        <form method="post" action="/api/bluesky-accounts" class="inline-form stacked">
-            <label for="bsky-name">Display name</label>
-            <input type="text" name="name" id="bsky-name" placeholder="Display name">
-            <label for="bsky-handle">Bluesky handle</label>
-            <input type="text" name="handle" id="bsky-handle" placeholder="username.bsky.social" required>
-            <label for="bsky-app-password">App password</label>
-            <input type="password" name="app_password" id="bsky-app-password" placeholder="App password (xxxx-xxxx-xxxx-xxxx)" required>
-            <button type="submit">Connect Account</button>
-        </form>
+        <div class="oauth-section">
+            <h3>Connect Bluesky via OAuth</h3>
+            {% if bluesky_oauth_configured %}
+            <p class="hint">Enter your Bluesky handle to connect with AT Protocol OAuth. FeedEcho refreshes sessions automatically without an App Password.</p>
+            <form method="get" action="/oauth/bluesky/connect" class="inline-form stacked">
+                <label for="bluesky-oauth-handle">Bluesky handle</label>
+                <div class="oauth-inline-row">
+                    <input type="text" name="handle" id="bluesky-oauth-handle" placeholder="username.bsky.social" required autocomplete="off">
+                    <button type="submit">Connect with Bluesky</button>
+                </div>
+            </form>
+            {% else %}
+            <p class="hint">Bluesky AT Protocol OAuth requires a public HTTPS <code>FEEDECHO_BASE_URL</code> for client metadata discovery. Configure an HTTPS <code>FEEDECHO_BASE_URL</code> to enable one-click OAuth, or connect manually with an App Password below.</p>
+            {% endif %}
+        </div>
+        <div class="manual-section">
+            <details{% if not bluesky_oauth_configured %} open{% endif %}>
+                <summary>Or connect Bluesky manually with an App Password</summary>
+                <p class="hint mt-sm">Create an <strong>App Password</strong> in Bluesky (Settings &rarr; Privacy &amp; Security &rarr; App Passwords) and enter it here. It is stored {% if MULTI %}encrypted at rest and used only to post on your behalf{% else %}only in FeedEcho's local database{% endif %}. App passwords can post on your behalf but cannot change account settings or log in to the Bluesky app.</p>
+                <form method="post" action="/api/bluesky-accounts" class="inline-form stacked">
+                    <label for="bsky-name">Display name</label>
+                    <input type="text" name="name" id="bsky-name" placeholder="Display name">
+                    <label for="bsky-handle">Bluesky handle</label>
+                    <input type="text" name="handle" id="bsky-handle" placeholder="username.bsky.social" required>
+                    <label for="bsky-app-password">App password</label>
+                    <input type="password" name="app_password" id="bsky-app-password" placeholder="App password (xxxx-xxxx-xxxx-xxxx)" required>
+                    <button type="submit">Connect Account</button>
+                </form>
+            </details>
+        </div>
     </section>
 
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-microblog" aria-labelledby="provider-tab-microblog" data-provider-panel="microblog" hidden>
@@ -246,10 +265,71 @@
         </form>
     </section>
 
-    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-github" aria-labelledby="provider-tab-github" data-provider-panel="github" hidden>
-        <h3>Connect GitHub</h3>
-        <p class="hint">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repository and branch updates the saved connection, a blank token field keeps the saved token, or check the box below to remove it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
-        <form method="post" action="/api/github-accounts" class="inline-form stacked">
+    <section class="provider-setup-panel" role="tabpanel" id="provider-panel-github" aria-labelledby="provider-tab-github" data-provider-panel="github"{% if not github_oauth_pending %} hidden{% endif %}>
+        <div class="oauth-section">
+            <h3>Connect GitHub via OAuth</h3>
+            {% if github_oauth_configured %}
+            <p class="hint">Authorize FeedEcho with GitHub, then choose a writable repository and branch.</p>
+            <form method="get" action="/oauth/github/connect" class="inline-form stacked">
+                <button type="submit">Connect with GitHub</button>
+            </form>
+            {% if github_oauth_pending %}
+            <div class="github-picker-card" id="github-oauth-picker">
+                <div class="github-picker-header">
+                    <p class="hint mb-0" id="github-oauth-picker-status">
+                        {% if github_oauth_login %}Authorized as <code>@{{ github_oauth_login }}</code>. {% endif %}Loading writable repositories…
+                    </p>
+                    <form method="post" action="/api/github/oauth/cancel" class="inline">
+                        <button type="submit" class="btn-sm">Cancel</button>
+                    </form>
+                </div>
+                <form method="post" action="/api/github-accounts/oauth" class="github-picker-form" id="github-oauth-picker-form">
+                    <div class="github-picker-row">
+                        <div class="github-picker-field github-picker-repo">
+                            <label for="github-oauth-repo">Repository</label>
+                            <select name="repo" id="github-oauth-repo" required disabled>
+                                <option value="">Loading repositories…</option>
+                            </select>
+                        </div>
+                        <div class="github-picker-field github-picker-branch">
+                            <label for="github-oauth-branch">Branch</label>
+                            <select name="branch" id="github-oauth-branch" required disabled>
+                                <option value="">Select a repository…</option>
+                            </select>
+                        </div>
+                    </div>
+                    <details class="github-picker-optional">
+                        <summary>Optional display name and committer details</summary>
+                        <div class="github-picker-row mt-sm">
+                            <div class="github-picker-field">
+                                <label for="github-oauth-name">Display name</label>
+                                <input type="text" name="name" id="github-oauth-name" placeholder="Blog content repo">
+                            </div>
+                            <div class="github-picker-field">
+                                <label for="github-oauth-committer-name">Committer name</label>
+                                <input type="text" name="committer_name" id="github-oauth-committer-name" placeholder="FeedEcho">
+                            </div>
+                            <div class="github-picker-field">
+                                <label for="github-oauth-committer-email">Committer email</label>
+                                <input type="email" name="committer_email" id="github-oauth-committer-email" placeholder="feedecho@users.noreply.github.com">
+                            </div>
+                        </div>
+                    </details>
+                    <div class="form-footer form-footer--start">
+                        <button type="submit" class="btn btn-primary" id="github-oauth-save" disabled>Save Repository</button>
+                    </div>
+                </form>
+            </div>
+            {% endif %}
+            {% else %}
+            <p class="hint">GitHub OAuth requires <code>FEEDECHO_GITHUB_CLIENT_ID</code> and <code>FEEDECHO_GITHUB_CLIENT_SECRET</code>. Configure both to enable one-click GitHub connection, or connect manually with a personal access token below.</p>
+            {% endif %}
+        </div>
+        <div class="manual-section">
+            <details{% if not github_oauth_configured %} open{% endif %}>
+                <summary>Or connect manually with a personal access token</summary>
+                <p class="hint mt-sm">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repository and branch updates the saved connection, a blank token field keeps the saved token, or check the box below to remove it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
+                <form method="post" action="/api/github-accounts" class="inline-form stacked">
             <label for="github-repo">Repository</label>
             <input type="text" name="repo" id="github-repo" placeholder="owner/repo" required autocomplete="off">
             <label for="github-branch">Branch</label>
@@ -269,6 +349,8 @@
             <p class="hint">The committer fields control the author line on the commits FeedEcho creates. Leave both blank to commit as the token's own GitHub user; filling only one falls back to the token identity (GitHub requires both).</p>
             <button type="submit">Connect GitHub</button>
         </form>
+            </details>
+        </div>
     </section>
 
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-telegram" aria-labelledby="provider-tab-telegram" data-provider-panel="telegram" hidden>
@@ -363,10 +445,15 @@
             <tr data-provider="bluesky">
                 <td data-label="Provider"><span class="badge badge-muted">Bluesky</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
-                <td data-label="Target"><code>@{{ account.handle }}</code></td>
+                <td data-label="Target"><code>@{{ account.handle }}</code>{% if account.auth_type == 'oauth' %} <span class="badge badge-info">OAuth</span>{% endif %}</td>
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('bluesky', {{ account.id }}, btn))">Test</button>
+                    {% if account.auth_type == 'oauth' %}
+                    {% if bluesky_oauth_configured %}
+                    <a href="/oauth/bluesky/connect?handle={{ account.handle | urlencode }}" class="btn-sm">Reconnect</a>
+                    {% endif %}
+                    {% else %}
                     <details class="account-rotate">
                         <summary class="btn-sm">Update credentials</summary>
                         <form method="post" action="/api/accounts/bluesky/{{ account.id }}/credentials" class="account-rotate-form">
@@ -375,6 +462,7 @@
                             <button type="submit" class="btn-sm btn-primary">Save</button>
                         </form>
                     </details>
+                    {% endif %}
                     <form method="post" action="/api/bluesky-accounts/{{ account.id }}/delete" class="inline" data-confirm="Any echo that posts through it will stop working until you point it somewhere else." data-confirm-title="Delete this account?" data-confirm-label="Delete" data-confirm-danger="1">
                         <button type="submit" class="btn-sm btn-danger">Delete</button>
                     </form>
@@ -484,10 +572,15 @@
             <tr data-provider="github">
                 <td data-label="Provider"><span class="badge badge-muted">GitHub</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
-                <td data-label="Target"><code>{{ account.repo }}</code> <small>(<code>{{ account.branch }}</code>)</small></td>
+                <td data-label="Target"><code>{{ account.repo }}</code> <small>(<code>{{ account.branch }}</code>)</small>{% if account.auth_type == 'oauth' %} <span class="badge badge-info">OAuth</span>{% endif %}</td>
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('github', {{ account.id }}, btn))">Test</button>
+                    {% if account.auth_type == 'oauth' %}
+                    {% if github_oauth_configured %}
+                    <a href="/oauth/github/connect" class="btn-sm">Reconnect</a>
+                    {% endif %}
+                    {% else %}
                     <details class="account-rotate">
                         <summary class="btn-sm">Update token</summary>
                         <form method="post" action="/api/accounts/github/{{ account.id }}/credentials" class="account-rotate-form">
@@ -496,6 +589,7 @@
                             <button type="submit" class="btn-sm btn-primary">Save</button>
                         </form>
                     </details>
+                    {% endif %}
                     <form method="post" action="/api/github-accounts/{{ account.id }}/delete" class="inline" data-confirm="Any echo that posts to it will stop working until you point it somewhere else." data-confirm-title="Delete this GitHub repository?" data-confirm-label="Delete" data-confirm-danger="1">
                         <button type="submit" class="btn-sm btn-danger">Delete</button>
                     </form>
@@ -562,8 +656,16 @@
 (function () {
     const url = new URL(window.location.href);
     const initialProvider = url.searchParams.get('connect');
-    if (window.history && history.replaceState && url.searchParams.has('status')) {
+    let urlChanged = false;
+    if (url.searchParams.has('status')) {
         url.searchParams.delete('status');
+        urlChanged = true;
+    }
+    if (url.searchParams.has('github_picker')) {
+        url.searchParams.delete('github_picker');
+        urlChanged = true;
+    }
+    if (urlChanged && window.history && history.replaceState) {
         history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
     }
 
@@ -641,6 +743,110 @@
         setPickerOpen(true, false);
         selectProvider(initialProvider);
     }
+})();
+
+(function () {
+    const pickerForm = document.getElementById('github-oauth-picker-form');
+    if (!pickerForm) return;
+    const repoSelect = document.getElementById('github-oauth-repo');
+    const branchSelect = document.getElementById('github-oauth-branch');
+    const saveBtn = document.getElementById('github-oauth-save');
+    const statusEl = document.getElementById('github-oauth-picker-status');
+    let repoDefaults = {};
+
+    function setOptions(selectEl, items, selectedValue) {
+        selectEl.innerHTML = '';
+        items.forEach(function (item) {
+            const opt = document.createElement('option');
+            opt.value = item.value;
+            opt.textContent = item.label;
+            if (selectedValue && item.value === selectedValue) {
+                opt.selected = true;
+            }
+            selectEl.appendChild(opt);
+        });
+    }
+
+    async function loadBranches(repoName) {
+        if (!repoName) {
+            setOptions(branchSelect, [{ value: '', label: 'Select a repository…' }]);
+            branchSelect.disabled = true;
+            saveBtn.disabled = true;
+            return;
+        }
+        setOptions(branchSelect, [{ value: '', label: 'Loading branches…' }]);
+        branchSelect.disabled = true;
+        saveBtn.disabled = true;
+        try {
+            const resp = await fetch('/api/github/oauth/branches?repo=' + encodeURIComponent(repoName), {
+                headers: { 'Accept': 'application/json' }
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.detail || 'Could not load branches');
+            }
+            const branches = Array.isArray(data.branches) ? data.branches : [];
+            if (!branches.length) {
+                setOptions(branchSelect, [{ value: '', label: 'No branches found' }]);
+                return;
+            }
+            const preferred = repoDefaults[repoName] || branches[0];
+            setOptions(
+                branchSelect,
+                branches.map(function (b) { return { value: b, label: b }; }),
+                branches.indexOf(preferred) !== -1 ? preferred : branches[0]
+            );
+            branchSelect.disabled = false;
+            saveBtn.disabled = false;
+        } catch (err) {
+            setOptions(branchSelect, [{ value: '', label: 'Failed to load branches' }]);
+            if (statusEl) {
+                statusEl.textContent = err.message || 'Could not load branches from GitHub.';
+            }
+        }
+    }
+
+    repoSelect.addEventListener('change', function () {
+        loadBranches(repoSelect.value);
+    });
+
+    fetch('/api/github/oauth/repos', { headers: { 'Accept': 'application/json' } })
+        .then(function (resp) {
+            return resp.json().then(function (data) {
+                if (!resp.ok) {
+                    throw new Error(data.detail || 'Could not load repositories');
+                }
+                return data;
+            });
+        })
+        .then(function (data) {
+            const repos = Array.isArray(data.repos) ? data.repos : [];
+            if (!repos.length) {
+                setOptions(repoSelect, [{ value: '', label: 'No writable repositories found' }]);
+                if (statusEl) {
+                    statusEl.textContent = 'No writable GitHub repositories were found for this account.';
+                }
+                return;
+            }
+            repoDefaults = {};
+            const options = repos.map(function (r) {
+                repoDefaults[r.full_name] = r.default_branch || 'main';
+                return { value: r.full_name, label: r.full_name };
+            });
+            setOptions(repoSelect, options, options[0].value);
+            repoSelect.disabled = false;
+            if (statusEl) {
+                const loginPrefix = data.login ? 'Authorized as @' + data.login + '. ' : '';
+                statusEl.textContent = loginPrefix + 'Select a repository and branch to save.';
+            }
+            return loadBranches(repoSelect.value);
+        })
+        .catch(function (err) {
+            setOptions(repoSelect, [{ value: '', label: 'Failed to load repositories' }]);
+            if (statusEl) {
+                statusEl.textContent = err.message || 'Could not load repositories from GitHub.';
+            }
+        });
 })();
 </script>
 {% endblock %}

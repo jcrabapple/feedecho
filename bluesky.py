@@ -10,14 +10,21 @@ to log in to the app.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import secrets
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
+import oauth
 from feed_parser import SSRFError, pinned_request, validate_outbound_url
 from utils import (
     DestinationAuthError,
@@ -30,6 +37,8 @@ PUBLIC_API = "https://public.api.bsky.app"
 PLC_DIRECTORY = "https://plc.directory"
 POST_COLLECTION = "app.bsky.feed.post"
 POST_RECORD_TYPE = "app.bsky.feed.post"
+OAUTH_STATE_PROVIDER = "bluesky"
+OAUTH_SCOPES = "atproto transition:generic"
 
 MAX_POST_GRAPHEMES = 300
 # app.bsky.feed.post's `text` field caps at maxLength: 3000 UTF-8 bytes, a
@@ -302,6 +311,468 @@ def session_expiry(access_jwt: str) -> str:
         # Refresh a minute early to avoid racing the actual expiry.
         exp = exp - timedelta(seconds=60)
     return exp.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ── AT Protocol OAuth 2.1 (PKCE + PAR + DPoP) ────────────────────────────────
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _oauth_expires_at(access_token: str, expires_in=None) -> str:
+    """Compute a UTC timestamp string for OAuth access token expiry."""
+    if expires_in is not None:
+        try:
+            ttl = int(expires_in)
+            if ttl > 0:
+                exp = datetime.now(timezone.utc) + timedelta(seconds=max(30, ttl - 60))
+                return exp.strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            pass
+    return session_expiry(access_token)
+
+
+def generate_pkce() -> tuple[str, str]:
+    """Return (code_verifier, code_challenge) using PKCE S256 (RFC 7636)."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    return verifier, challenge
+
+
+def generate_dpop_key() -> str:
+    """Generate an ephemeral ES256 (P-256) private key encoded as PKCS8 PEM."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+
+
+def _dpop_public_jwk(private_key: ec.EllipticCurvePrivateKey) -> dict[str, str]:
+    nums = private_key.public_key().public_numbers()
+    return {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": _b64url(nums.x.to_bytes(32, "big")),
+        "y": _b64url(nums.y.to_bytes(32, "big")),
+    }
+
+
+def _dpop_htu(url: str) -> str:
+    parsed = urlsplit(url)
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
+
+def build_dpop_proof(
+    private_key_pem: str,
+    method: str,
+    url: str,
+    *,
+    nonce: str = "",
+    access_token: str = "",
+) -> str:
+    """Build an RFC 9449 DPoP proof JWT signed with ES256."""
+    private_key = serialization.load_pem_private_key(
+        private_key_pem.encode("ascii"), password=None
+    )
+    if not isinstance(private_key, ec.EllipticCurvePrivateKey):
+        raise BlueskyError("Invalid DPoP private key type")
+
+    header = {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": _dpop_public_jwk(private_key),
+    }
+    payload: dict[str, object] = {
+        "jti": secrets.token_urlsafe(16),
+        "htm": method.upper(),
+        "htu": _dpop_htu(url),
+        "iat": int(time.time()),
+    }
+    if nonce:
+        payload["nonce"] = nonce
+    if access_token:
+        payload["ath"] = _b64url(
+            hashlib.sha256(access_token.encode("ascii")).digest()
+        )
+
+    signing_input = (
+        f"{_b64url(json.dumps(header, separators=(',', ':')).encode('utf-8'))}"
+        f".{_b64url(json.dumps(payload, separators=(',', ':')).encode('utf-8'))}"
+    )
+    der_sig = private_key.sign(signing_input.encode("ascii"), ec.ECDSA(hashes.SHA256()))
+    r, s = decode_dss_signature(der_sig)
+    raw_sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    return f"{signing_input}.{_b64url(raw_sig)}"
+
+
+def _needs_dpop_nonce_retry(response) -> bool:
+    """Return True when the server requests a fresh DPoP-Nonce retry."""
+    if response.status_code not in (400, 401):
+        return False
+    if not response.headers.get("dpop-nonce"):
+        return False
+    www_auth = (response.headers.get("www-authenticate") or "").lower()
+    if "use_dpop_nonce" in www_auth:
+        return True
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("error") == "use_dpop_nonce"
+
+
+def _dpop_request(
+    method: str,
+    url: str,
+    *,
+    dpop_key: str,
+    access_token: str = "",
+    dpop_nonce: str = "",
+    timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
+    **kwargs,
+) -> tuple[httpx.Response, str]:
+    """Send a DPoP-signed HTTP request, retrying once on use_dpop_nonce."""
+    validate_outbound_url(url)
+    nonce = dpop_nonce or ""
+    for attempt in range(2):
+        req_headers = dict(headers or {})
+        req_headers["DPoP"] = build_dpop_proof(
+            dpop_key,
+            method,
+            url,
+            nonce=nonce,
+            access_token=access_token,
+        )
+        if access_token:
+            req_headers["Authorization"] = f"DPoP {access_token}"
+        response = pinned_request(
+            method, url, timeout=timeout, headers=req_headers, **kwargs
+        )
+        server_nonce = response.headers.get("dpop-nonce") or ""
+        if server_nonce:
+            nonce = server_nonce
+        if attempt == 0 and _needs_dpop_nonce_retry(response):
+            continue
+        return response, nonce
+    return response, nonce
+
+
+def build_client_metadata(base_url: str) -> dict:
+    """Build the AT Protocol OAuth client metadata JSON document for base_url."""
+    origin = (base_url or "").strip().rstrip("/")
+    return {
+        "client_id": f"{origin}/oauth/bluesky/client-metadata.json",
+        "client_name": "FeedEcho",
+        "client_uri": origin,
+        "redirect_uris": [f"{origin}/oauth/bluesky/callback"],
+        "scope": OAUTH_SCOPES,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+        "application_type": "web",
+        "dpop_bound_access_tokens": True,
+    }
+
+
+def resolve_did_identity(did: str) -> tuple[str, str]:
+    """Resolve a DID to (handle, pds_url) via PLC directory or did:web."""
+    if did.startswith("did:web:"):
+        doc_url = f"https://{did.removeprefix('did:web:')}/.well-known/did.json"
+        validate_outbound_url(doc_url)
+    else:
+        doc_url = f"{PLC_DIRECTORY}/{quote(did, safe='')}"
+    try:
+        response = pinned_request("GET", doc_url, timeout=15.0)
+        response.raise_for_status()
+        doc = response.json()
+    except (httpx.HTTPError, ValueError, SSRFError) as exc:
+        raise BlueskyError(f"Could not fetch DID document for '{did}'") from exc
+    if not isinstance(doc, dict):
+        raise BlueskyError(f"Invalid DID document for '{did}'")
+
+    pds = ""
+    for service in doc.get("service") or []:
+        if not isinstance(service, dict):
+            continue
+        endpoint = service.get("serviceEndpoint")
+        if service.get("id") == "#atproto_pds" and isinstance(endpoint, str) and endpoint:
+            pds = endpoint.rstrip("/")
+            break
+    if not pds:
+        raise BlueskyError(f"No PDS endpoint found for '{did}'")
+    validate_outbound_url(pds)
+
+    handle = ""
+    for aka in doc.get("alsoKnownAs") or []:
+        if isinstance(aka, str) and aka.startswith("at://"):
+            candidate = aka.removeprefix("at://").strip().lower()
+            if candidate:
+                handle = candidate
+                break
+    return handle, pds
+
+
+def discover_oauth_server(pds_url: str) -> dict[str, str]:
+    """Discover the AT Protocol authorization server endpoints for a PDS."""
+    pds = pds_url.rstrip("/")
+    validate_outbound_url(pds)
+    try:
+        pr_resp = pinned_request(
+            "GET", f"{pds}/.well-known/oauth-protected-resource", timeout=15.0
+        )
+        pr_resp.raise_for_status()
+        pr_data = pr_resp.json()
+    except (httpx.HTTPError, ValueError, SSRFError) as exc:
+        raise BlueskyError("Could not discover PDS OAuth resource metadata") from exc
+
+    servers = pr_data.get("authorization_servers") if isinstance(pr_data, dict) else None
+    if not isinstance(servers, list) or not servers or not isinstance(servers[0], str):
+        raise BlueskyError("PDS did not advertise an OAuth authorization server")
+    issuer = servers[0].rstrip("/")
+    validate_outbound_url(issuer)
+
+    try:
+        as_resp = pinned_request(
+            "GET", f"{issuer}/.well-known/oauth-authorization-server", timeout=15.0
+        )
+        as_resp.raise_for_status()
+        as_data = as_resp.json()
+    except (httpx.HTTPError, ValueError, SSRFError) as exc:
+        raise BlueskyError("Could not fetch Bluesky OAuth authorization server metadata") from exc
+
+    if not isinstance(as_data, dict):
+        raise BlueskyError("Invalid Bluesky OAuth authorization server metadata")
+
+    meta_issuer = str(as_data.get("issuer") or "").rstrip("/")
+    auth_endpoint = str(as_data.get("authorization_endpoint") or "").strip()
+    token_endpoint = str(as_data.get("token_endpoint") or "").strip()
+    par_endpoint = str(as_data.get("pushed_authorization_request_endpoint") or "").strip()
+
+    if not meta_issuer or meta_issuer != issuer:
+        raise BlueskyError("Authorization server issuer metadata mismatch")
+    if not auth_endpoint or not token_endpoint or not par_endpoint:
+        raise BlueskyError("Authorization server metadata is missing required OAuth endpoints")
+
+    for ep in (auth_endpoint, token_endpoint, par_endpoint):
+        validate_outbound_url(ep)
+
+    return {
+        "issuer": meta_issuer,
+        "authorization_endpoint": auth_endpoint,
+        "token_endpoint": token_endpoint,
+        "par_endpoint": par_endpoint,
+    }
+
+
+def start_oauth_flow(
+    handle: str,
+    session_binding: str,
+    client_metadata_url: str,
+    redirect_uri: str,
+    user_id: int | None = None,
+) -> str:
+    """Initiate Bluesky AT Protocol OAuth (PKCE + PAR + DPoP) and return authorize URL."""
+    if not session_binding:
+        raise ValueError("A browser session binding is required")
+    handle = normalize_handle(handle)
+    did, pds = resolve_pds(handle)
+    server = discover_oauth_server(pds)
+    code_verifier, code_challenge = generate_pkce()
+    dpop_key_pem = generate_dpop_key()
+
+    state_token = oauth._sign_state(
+        OAUTH_STATE_PROVIDER,
+        session_binding,
+        user_id=user_id,
+        extra={
+            "handle": handle,
+            "did": did,
+            "pds": pds,
+            "issuer": server["issuer"],
+            "token_endpoint": server["token_endpoint"],
+            "code_verifier": code_verifier,
+            "dpop_key_pem": dpop_key_pem,
+        },
+    )
+
+    par_data = {
+        "client_id": client_metadata_url,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": OAUTH_SCOPES,
+        "state": state_token,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+        "login_hint": handle,
+    }
+
+    try:
+        par_resp, _ = _dpop_request(
+            "POST",
+            server["par_endpoint"],
+            dpop_key=dpop_key_pem,
+            timeout=30.0,
+            data=par_data,
+        )
+    except (httpx.RequestError, SSRFError) as exc:
+        raise BlueskyError("Could not reach Bluesky OAuth authorization server") from exc
+
+    if par_resp.status_code not in (200, 201):
+        detail = _error_detail(par_resp)
+        suffix = f" ({detail})" if detail else ""
+        raise BlueskyError(
+            f"Bluesky OAuth PAR request failed (HTTP {par_resp.status_code}){suffix}"
+        )
+
+    try:
+        par_body = par_resp.json()
+    except ValueError as exc:
+        raise BlueskyError("Bluesky OAuth PAR returned invalid JSON") from exc
+
+    request_uri = par_body.get("request_uri") if isinstance(par_body, dict) else None
+    if not isinstance(request_uri, str) or not request_uri:
+        raise BlueskyError("Bluesky OAuth PAR response omitted request_uri")
+
+    query = urlencode({"client_id": client_metadata_url, "request_uri": request_uri})
+    return f"{server['authorization_endpoint']}?{query}"
+
+
+def exchange_oauth_code(
+    code: str,
+    *,
+    code_verifier: str,
+    dpop_key_pem: str,
+    token_endpoint: str,
+    client_metadata_url: str,
+    redirect_uri: str,
+    expected_issuer: str = "",
+    callback_iss: str = "",
+    dpop_nonce: str = "",
+) -> dict:
+    """Exchange a Bluesky OAuth authorization code for DPoP-bound tokens."""
+    if callback_iss and expected_issuer:
+        if callback_iss.rstrip("/") != expected_issuer.rstrip("/"):
+            raise BlueskyAuthError("Authorization server issuer mismatch on OAuth callback")
+
+    token_data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_metadata_url,
+        "code_verifier": code_verifier,
+    }
+
+    try:
+        resp, latest_nonce = _dpop_request(
+            "POST",
+            token_endpoint,
+            dpop_key=dpop_key_pem,
+            dpop_nonce=dpop_nonce,
+            timeout=30.0,
+            data=token_data,
+        )
+    except (httpx.RequestError, SSRFError) as exc:
+        raise BlueskyError("Could not reach Bluesky OAuth token endpoint") from exc
+
+    if resp.status_code in (400, 401):
+        detail = _error_detail(resp)
+        suffix = f" ({detail})" if detail else ""
+        raise BlueskyAuthError(f"Bluesky OAuth token exchange rejected{suffix}")
+    if resp.status_code >= 400:
+        detail = _error_detail(resp)
+        suffix = f" ({detail})" if detail else ""
+        raise BlueskyError(
+            f"Bluesky OAuth token exchange failed (HTTP {resp.status_code}){suffix}"
+        )
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise BlueskyError("Bluesky OAuth token endpoint returned invalid JSON") from exc
+
+    access_token = data.get("access_token") if isinstance(data, dict) else None
+    refresh_token = data.get("refresh_token") if isinstance(data, dict) else None
+    sub = data.get("sub") if isinstance(data, dict) else None
+    if not isinstance(access_token, str) or not access_token:
+        raise BlueskyError("Bluesky OAuth token response omitted access_token")
+    if not isinstance(sub, str) or not sub:
+        raise BlueskyError("Bluesky OAuth token response omitted sub DID")
+
+    return {
+        "did": sub,
+        "access_token": access_token,
+        "refresh_token": refresh_token if isinstance(refresh_token, str) else "",
+        "expires_at": _oauth_expires_at(access_token, data.get("expires_in")),
+        "dpop_nonce": latest_nonce,
+    }
+
+
+def refresh_oauth_token(
+    refresh_token: str,
+    *,
+    dpop_key_pem: str,
+    token_endpoint: str,
+    client_metadata_url: str,
+    dpop_nonce: str = "",
+) -> dict:
+    """Refresh a DPoP-bound Bluesky OAuth access token without calling createSession."""
+    if not refresh_token or not dpop_key_pem or not token_endpoint:
+        raise BlueskyAuthError(
+            "Bluesky OAuth refresh credentials are incomplete. Reconnect your Bluesky account."
+        )
+
+    token_data = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client_metadata_url,
+    }
+
+    try:
+        resp, latest_nonce = _dpop_request(
+            "POST",
+            token_endpoint,
+            dpop_key=dpop_key_pem,
+            dpop_nonce=dpop_nonce,
+            timeout=30.0,
+            data=token_data,
+        )
+    except (httpx.RequestError, SSRFError) as exc:
+        raise BlueskyError("Could not reach Bluesky OAuth token endpoint") from exc
+
+    if resp.status_code in (400, 401):
+        detail = _error_detail(resp)
+        suffix = f" ({detail})" if detail else ""
+        raise BlueskyAuthError(
+            f"Bluesky OAuth refresh rejected{suffix}. Reconnect your Bluesky account."
+        )
+    if resp.status_code >= 400:
+        detail = _error_detail(resp)
+        suffix = f" ({detail})" if detail else ""
+        raise BlueskyError(
+            f"Bluesky OAuth refresh failed (HTTP {resp.status_code}){suffix}"
+        )
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise BlueskyError("Bluesky OAuth refresh returned invalid JSON") from exc
+
+    access_token = data.get("access_token") if isinstance(data, dict) else None
+    new_refresh = data.get("refresh_token") if isinstance(data, dict) else None
+    if not isinstance(access_token, str) or not access_token:
+        raise BlueskyError("Bluesky OAuth refresh response omitted access_token")
+
+    return {
+        "did": data.get("sub") if isinstance(data.get("sub"), str) else "",
+        "access_token": access_token,
+        "refresh_token": new_refresh if isinstance(new_refresh, str) and new_refresh else refresh_token,
+        "expires_at": _oauth_expires_at(access_token, data.get("expires_in")),
+        "dpop_nonce": latest_nonce,
+    }
 
 
 # ── Rich text facets ─────────────────────────────────────────────────────────
@@ -741,11 +1212,17 @@ def truncate_graphemes(
 
 
 def upload_blob(
-    pds: str, access_jwt: str, image_bytes: bytes, content_type: str
+    pds: str,
+    access_jwt: str,
+    image_bytes: bytes,
+    content_type: str,
+    *,
+    dpop_key: str = "",
+    dpop_nonce: str = "",
 ) -> dict | None:
     """Upload an image blob.
 
-    Enforces Bluesky's image constraints (type allowlist, 1 MB cap). Returns
+    Enforces Bluesky's image constraints (type allowlist, 2 MB cap). Returns
     the blob reference dict, or None on transport failure. Raises
     BlueskyAuthError on expired/revoked sessions and BlueskyError on other
     API rejections, so callers can distinguish "skip the image" from
@@ -759,17 +1236,30 @@ def upload_blob(
     if len(image_bytes) > MAX_BLOB_BYTES:
         raise BlueskyError("Image exceeds the Bluesky blob limit")
 
+    url = f"{pds}/xrpc/com.atproto.repo.uploadBlob"
     try:
-        response = pinned_request(
-            "POST",
-            f"{pds}/xrpc/com.atproto.repo.uploadBlob",
-            timeout=60.0,
-            headers={
-                "Authorization": f"Bearer {access_jwt}",
-                "Content-Type": content_type,
-            },
-            content=image_bytes,
-        )
+        if dpop_key:
+            response, _ = _dpop_request(
+                "POST",
+                url,
+                dpop_key=dpop_key,
+                access_token=access_jwt,
+                dpop_nonce=dpop_nonce,
+                timeout=60.0,
+                headers={"Content-Type": content_type},
+                content=image_bytes,
+            )
+        else:
+            response = pinned_request(
+                "POST",
+                url,
+                timeout=60.0,
+                headers={
+                    "Authorization": f"Bearer {access_jwt}",
+                    "Content-Type": content_type,
+                },
+                content=image_bytes,
+            )
     except (httpx.RequestError, SSRFError):
         return None
 
@@ -797,6 +1287,9 @@ def create_post(
     text: str,
     facets: list[dict] | None = None,
     embed: dict | None = None,
+    *,
+    dpop_key: str = "",
+    dpop_nonce: str = "",
 ) -> dict:
     """Create a post record. Returns {uri, cid}. Raises BlueskyAuthError on 401."""
     pds = pds.rstrip("/")
@@ -813,15 +1306,27 @@ def create_post(
         record["embed"] = embed
 
     payload = {"repo": repo, "collection": POST_COLLECTION, "record": record}
+    url = f"{pds}/xrpc/com.atproto.repo.createRecord"
 
     try:
-        response = pinned_request(
-            "POST",
-            f"{pds}/xrpc/com.atproto.repo.createRecord",
-            timeout=30.0,
-            headers={"Authorization": f"Bearer {access_jwt}"},
-            json=payload,
-        )
+        if dpop_key:
+            response, _ = _dpop_request(
+                "POST",
+                url,
+                dpop_key=dpop_key,
+                access_token=access_jwt,
+                dpop_nonce=dpop_nonce,
+                timeout=30.0,
+                json=payload,
+            )
+        else:
+            response = pinned_request(
+                "POST",
+                url,
+                timeout=30.0,
+                headers={"Authorization": f"Bearer {access_jwt}"},
+                json=payload,
+            )
     except (httpx.RequestError, SSRFError) as exc:
         raise BlueskyError(f"Could not reach PDS {pds}") from exc
 
@@ -940,3 +1445,35 @@ def test_connection(handle: str, app_password: str) -> tuple[bool, str]:
         return False, "Invalid handle or app password"
     except BlueskyError as e:
         return False, str(e)
+
+
+def test_oauth_connection(
+    pds: str,
+    did: str,
+    handle: str,
+    access_jwt: str,
+    dpop_key: str,
+    dpop_nonce: str = "",
+) -> tuple[bool, str, str]:
+    """Verify an AT Protocol OAuth connection via DPoP-signed PDS request (no createSession)."""
+    pds = pds.rstrip("/")
+    try:
+        response, latest_nonce = _dpop_request(
+            "GET",
+            f"{pds}/xrpc/com.atproto.repo.describeRepo",
+            dpop_key=dpop_key,
+            access_token=access_jwt,
+            dpop_nonce=dpop_nonce,
+            timeout=15.0,
+            params={"repo": did},
+        )
+    except (httpx.RequestError, SSRFError) as exc:
+        return False, f"Could not reach PDS {pds}: {exc}", dpop_nonce
+
+    detail = _error_detail(response)
+    if response.status_code == 401 or _is_token_error(detail):
+        return False, "Bluesky OAuth session expired or revoked. Reconnect your account.", latest_nonce
+    if response.status_code >= 400:
+        suffix = f" ({detail})" if detail else ""
+        return False, f"PDS returned HTTP {response.status_code}{suffix}", latest_nonce
+    return True, f"Connected via OAuth as @{handle} ({did[:20]}…)", latest_nonce

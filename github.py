@@ -30,10 +30,12 @@ import base64
 import logging
 import re
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
+import oauth
+import settings
 import template_engine
 from feed_parser import SSRFError, pinned_request
 from utils import (
@@ -50,6 +52,10 @@ logger = logging.getLogger(__name__)
 REQUEST_TIMEOUT = DEFAULT_REQUEST_TIMEOUT
 
 API_BASE = "https://api.github.com"
+AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
+TOKEN_URL = "https://github.com/login/oauth/access_token"
+OAUTH_SCOPES = "repo"
+OAUTH_STATE_PROVIDER = "github"
 
 # Encoded-body cap: over the cap is a PERMANENT rejection — truncating a
 # backup file silently corrupts it, so the item gives up instead.
@@ -350,6 +356,163 @@ def _headers(token: str) -> dict[str, str]:
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+
+
+def _oauth_client_credentials() -> tuple[str, str]:
+    client_id = getattr(settings, "GITHUB_CLIENT_ID", "").strip()
+    client_secret = getattr(settings, "GITHUB_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        raise ValueError(
+            "GitHub OAuth is not configured on this server. "
+            "Set FEEDECHO_GITHUB_CLIENT_ID and FEEDECHO_GITHUB_CLIENT_SECRET."
+        )
+    return client_id, client_secret
+
+
+def get_authorize_url(
+    session_binding: str,
+    redirect_uri: str,
+    user_id: int | None = None,
+) -> str:
+    """Build a session-bound GitHub OAuth authorization URL."""
+    if not session_binding:
+        raise ValueError("A browser session binding is required")
+    client_id, _ = _oauth_client_credentials()
+    state_token = oauth._sign_state(
+        OAUTH_STATE_PROVIDER, session_binding, user_id=user_id
+    )
+    query = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": OAUTH_SCOPES,
+            "state": state_token,
+        }
+    )
+    return f"{AUTHORIZE_URL}?{query}"
+
+
+def exchange_code(code: str, redirect_uri: str) -> dict:
+    """Exchange a GitHub OAuth authorization code for an access token."""
+    client_id, client_secret = _oauth_client_credentials()
+    resp = _request(
+        "POST",
+        TOKEN_URL,
+        headers={"Accept": "application/json"},
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect_uri,
+        },
+    )
+    if resp.status_code != 200:
+        raise GitHubAuthError(
+            f"GitHub OAuth token exchange failed (HTTP {resp.status_code})."
+        )
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise GitHubError("GitHub OAuth token endpoint returned invalid JSON.") from exc
+
+    if not isinstance(data, dict):
+        raise GitHubError("GitHub OAuth token endpoint returned an invalid response.")
+    if data.get("error"):
+        desc = data.get("error_description") or data.get("error")
+        raise GitHubAuthError(f"GitHub OAuth failed: {str(desc)[:200]}")
+    access_token = data.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        raise GitHubAuthError("GitHub OAuth response omitted access_token.")
+    return {
+        "access_token": access_token,
+        "scope": str(data.get("scope") or ""),
+        "token_type": str(data.get("token_type") or "bearer"),
+    }
+
+
+def fetch_user(token: str) -> dict:
+    """Return basic identity info for the authorized GitHub user."""
+    resp = _request("GET", f"{API_BASE}/user", headers=_headers(token))
+    if resp.status_code != 200:
+        _raise_api_error(resp)
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise GitHubError("GitHub returned invalid user JSON.") from exc
+    if not isinstance(data, dict):
+        raise GitHubError("GitHub returned an invalid user response.")
+    return {
+        "login": str(data.get("login") or ""),
+        "name": str(data.get("name") or data.get("login") or ""),
+    }
+
+
+def list_writable_repos(token: str) -> list[dict]:
+    """List non-archived GitHub repositories the token can push to."""
+    resp = _request(
+        "GET",
+        f"{API_BASE}/user/repos",
+        headers=_headers(token),
+        params={
+            "per_page": 100,
+            "sort": "updated",
+            "affiliation": "owner,collaborator,organization_member",
+        },
+    )
+    if resp.status_code != 200:
+        _raise_api_error(resp)
+    try:
+        items = resp.json()
+    except ValueError as exc:
+        raise GitHubError("GitHub returned invalid repositories JSON.") from exc
+    if not isinstance(items, list):
+        raise GitHubError("GitHub returned an invalid repositories response.")
+
+    repos: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("archived"):
+            continue
+        perms = item.get("permissions") or {}
+        if not perms.get("push"):
+            continue
+        full_name = item.get("full_name")
+        if not isinstance(full_name, str) or "/" not in full_name:
+            continue
+        repos.append(
+            {
+                "full_name": full_name,
+                "default_branch": str(item.get("default_branch") or "main"),
+                "private": bool(item.get("private")),
+            }
+        )
+    return repos
+
+
+def list_repo_branches(token: str, repo: str) -> list[str]:
+    """List branch names for a GitHub repository."""
+    normalized = parse_repo(repo)
+    resp = _request(
+        "GET",
+        f"{API_BASE}/repos/{normalized}/branches",
+        headers=_headers(token),
+        params={"per_page": 100},
+    )
+    if resp.status_code != 200:
+        _raise_api_error(resp)
+    try:
+        items = resp.json()
+    except ValueError as exc:
+        raise GitHubError("GitHub returned invalid branches JSON.") from exc
+    if not isinstance(items, list):
+        raise GitHubError("GitHub returned an invalid branches response.")
+
+    branches: list[str] = []
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]:
+            branches.append(item["name"])
+    return branches
 
 
 def connect(token: str, repo: str, branch: str) -> dict:

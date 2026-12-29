@@ -1408,7 +1408,7 @@ def _dependent_echo_count(user_id: int, destination_type: str, account_id: int) 
         return _dependent_echo_count_tx(db, user_id, destination_type, account_id)
 
 
-def _render_oauth_error(request: Request, message: str) -> HTMLResponse:
+def _render_oauth_error(request: Request, message: str, *, show_upgrade: bool = False) -> HTMLResponse:
     """Render a standalone OAuth failure page.
 
     /oauth/callback is in the multi-mode exempt path set, so the request has
@@ -1421,6 +1421,7 @@ def _render_oauth_error(request: Request, message: str) -> HTMLResponse:
         status_code=400,
         code="OAuth failed",
         message=f"{message} Return to the accounts page to try again.",
+        show_upgrade=show_upgrade,
     )
 
 
@@ -1621,7 +1622,12 @@ def _has_shout_destination(db, uid: int) -> bool:
     return row is not None
 
 
-def _render_accounts_error(request: Request, message: str, status_code: int = 200) -> HTMLResponse:
+def _render_accounts_error(
+    request: Request,
+    message: str,
+    status_code: int = 200,
+    show_upgrade: bool = False,
+) -> HTMLResponse:
     """Render the accounts page with an error banner."""
     uid = current_user_id(request)
     (
@@ -1657,6 +1663,7 @@ def _render_accounts_error(request: Request, message: str, status_code: int = 20
         smtp_settings=smtp_settings,
         booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
         error=message,
+        show_upgrade=show_upgrade,
     )
 
 
@@ -3210,6 +3217,7 @@ def echoes_new_page(request: Request, feed: str = ""):
         )
 
     error = None
+    show_upgrade = False
     deeplink_feed = None
     deeplink_existing_feed = None
     preselect_feed_id = None
@@ -3243,6 +3251,7 @@ def echoes_new_page(request: Request, feed: str = ""):
                         plans.check_feed_allowance(count, plan)
                     except PlanError as exc:
                         error = str(exc)
+                        show_upgrade = True
                 if not error:
                     deeplink_feed = {
                         "url": resolved_url,
@@ -3258,6 +3267,7 @@ def echoes_new_page(request: Request, feed: str = ""):
         deeplink_feed=deeplink_feed,
         deeplink_existing_feed=deeplink_existing_feed,
         error=error,
+        show_upgrade=show_upgrade,
         return_to="/echoes",
         **ctx,
     )
@@ -4380,7 +4390,7 @@ def add_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
         db.execute(
             """
             INSERT INTO accounts (name, username, instance, access_token, user_id)
@@ -4472,7 +4482,7 @@ def add_email_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
         db.execute(
             "INSERT INTO email_accounts (name, email, user_id) VALUES (?, ?, ?)"
             " ON CONFLICT(user_id, email) DO UPDATE SET name = excluded.name",
@@ -4539,7 +4549,7 @@ def add_bluesky_account(
         try:
             _check_destination_cap(db, uid)
         except PlanError as e:
-            return _render_accounts_error(request, str(e))
+            return _render_accounts_error(request, str(e), show_upgrade=True)
         db.execute(
             """
             INSERT INTO bluesky_accounts (
@@ -4665,6 +4675,7 @@ def add_microblog_account(
                 f"{len(blogs)} blog{'s' if len(blogs) != 1 else ''} "
                 f"({new_blog_count} new, {room} would fit). "
                 "Upgrade or disconnect accounts to connect them all.",
+                show_upgrade=True,
             )
         for blog in blogs:
             db.execute(
@@ -4771,7 +4782,7 @@ def add_matrix_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
         db.execute(
             """
             INSERT INTO matrix_accounts (
@@ -4889,7 +4900,7 @@ def add_discord_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
         db.execute(
             """
             INSERT INTO discord_accounts
@@ -4979,7 +4990,7 @@ def add_telegram_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
         db.execute(
             """
             INSERT INTO telegram_accounts
@@ -5093,7 +5104,7 @@ def add_webhook_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
         # The keep-on-blank / clear-on-sentinel logic lives in the SQL CASE
         # so two concurrent first-connects cannot clobber each other (the
         # headers column follows the same pattern). Blank keeps the stored
@@ -5223,7 +5234,7 @@ def add_github_account(
             try:
                 _check_destination_cap(db, uid)
             except PlanError as e:
-                return _render_accounts_error(request, str(e))
+                return _render_accounts_error(request, str(e), show_upgrade=True)
 
         stored_token = ""
         if existing:
@@ -8333,9 +8344,15 @@ def _validate_oauth_callback(
     return target, state_user_id
 
 
-def _oauth_error_response(request: Request, message: str, *, clear_cookie: bool = True) -> HTMLResponse:
+def _oauth_error_response(
+    request: Request,
+    message: str,
+    *,
+    clear_cookie: bool = True,
+    show_upgrade: bool = False,
+) -> HTMLResponse:
     """Render an OAuth error page, optionally clearing the OAuth session cookie."""
-    response = _render_oauth_error(request, message)
+    response = _render_oauth_error(request, message, show_upgrade=show_upgrade)
     if clear_cookie:
         response.delete_cookie(OAUTH_SESSION_COOKIE, path="/oauth")
     return response
@@ -8457,7 +8474,7 @@ def oauth_callback(
             try:
                 _check_destination_cap(db, state_user_id or 1)
             except PlanError as e:
-                return _oauth_error_response(request, str(e), clear_cookie=False)
+                return _oauth_error_response(request, str(e), clear_cookie=False, show_upgrade=True)
         db.execute(
             """
             INSERT INTO accounts (name, username, instance, access_token, user_id)
@@ -8555,6 +8572,7 @@ def tumblr_oauth_callback(
                     f"({new_blog_count} new, {room} would fit). "
                     "Upgrade or disconnect accounts to connect them all.",
                     clear_cookie=True,
+                    show_upgrade=True,
                 )
 
         for blog in blogs:

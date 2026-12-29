@@ -260,7 +260,7 @@
                     Import summary: {{ request.query_params.get('imported', 0) }} imported,
                     {{ request.query_params.get('duplicate', 0) }} duplicate,
                     {{ request.query_params.get('invalid', 0) }} invalid,
-                    {{ request.query_params.get('capped', 0) }} skipped by plan cap.
+                    {{ request.query_params.get('capped', 0) }} skipped by plan cap.{% if (request.query_params.get('capped', '0') | int) > 0 %} <a href="{{ '/settings#billing' if billing_enabled else '/pricing' }}">Upgrade plan</a>{% endif %}
                 </p>
                 {% endif %}
             </div>

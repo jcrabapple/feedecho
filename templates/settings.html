@@ -110,7 +110,7 @@
 </nav>
 
 <div class="settings-tabpanel" role="tabpanel" id="panel-delivery" aria-labelledby="tab-delivery" data-tab-panel="delivery"{% if active_tab != 'delivery' %} hidden{% endif %}>
-<section class="settings-card">
+<section id="smtp" class="settings-card">
     <div class="settings-card-header">
         <div>
             <h2>Retries &amp; Failure Notifications</h2>
@@ -227,7 +227,7 @@
 </div>
 
 <div class="settings-tabpanel" role="tabpanel" id="panel-alt-text" aria-labelledby="tab-alt-text" data-tab-panel="alt-text"{% if active_tab != 'alt-text' %} hidden{% endif %}>
-<section class="settings-card">
+<section id="ai-alt-text" class="settings-card">
     <div class="settings-card-header">
         <div>
             <h2>AI Alt Text (Optional)</h2>
@@ -486,6 +486,8 @@
         const hash = (window.location.hash || '').replace(/^#/, '');
         if (validTabs.has(hash)) {
             activateTab(hash, false);
+        } else if (hash === 'ai-alt-text' && validTabs.has('alt-text')) {
+            activateTab('alt-text', false);
         } else if (hash === 'account-password' && validTabs.has('billing')) {
             activateTab('billing', false);
         }

@@ -2539,6 +2539,31 @@ def _format_retry_eta(next_check_after) -> str:
     return f"in {hours} hours"
 
 
+def _get_alt_text_status(db, uid: int) -> dict:
+    """Return global AI alt text Vision API status for contextual inline badges."""
+    rows = db.execute(
+        """SELECT key, value FROM settings
+           WHERE key IN ('alt_text_ai_enabled', 'alt_text_ai_base_url', 'alt_text_ai_model')
+             AND user_id = ?""",
+        (uid,),
+    ).fetchall()
+    vals = {r["key"]: (r["value"] or "").strip() for r in rows}
+    configured = bool(vals.get("alt_text_ai_base_url"))
+    enabled = configured and vals.get("alt_text_ai_enabled") == "1"
+    if enabled:
+        label = "Enabled"
+    elif configured:
+        label = "Disabled"
+    else:
+        label = "Not configured"
+    return {
+        "configured": configured,
+        "enabled": enabled,
+        "label": label,
+        "model": vals.get("alt_text_ai_model", ""),
+    }
+
+
 @app.get("/feeds", response_class=HTMLResponse)
 def feeds_page(
     request: Request,
@@ -2565,6 +2590,7 @@ def feeds_page(
                 (f["id"], uid),
             ).fetchone()["c"]
         has_destination = _count_destinations(db, uid) > 0
+        alt_text_status = _get_alt_text_status(db, uid)
     failing_feeds = [f for f in all_feeds if f["last_error"]]
     failing_feed_count = len(failing_feeds)
     total_feed_count = len(all_feeds)
@@ -2593,6 +2619,7 @@ def feeds_page(
         alerted_feeds=alerted_feeds,
         any_feed_alerted=any_feed_alerted,
         feed_retry_labels=feed_retry_labels,
+        alt_text_status=alt_text_status,
     )
 
 
@@ -3138,6 +3165,18 @@ def _echoes_page_context(db, uid: int) -> dict:
         " WHERE user_id = ? AND status IN ('queued', 'sending', 'failed', 'draft')",
         (uid,),
     ).fetchone()["c"]
+    setting_rows = db.execute(
+        "SELECT destination_key, queue_interval_minutes, queue_active_hours FROM queue_settings WHERE user_id = ?",
+        (uid,),
+    ).fetchall()
+    queue_cadence_map = {
+        sr["destination_key"]: {
+            "interval_minutes": int(sr["queue_interval_minutes"]) if sr["queue_interval_minutes"] is not None else 240,
+            "active_hours": sr["queue_active_hours"] if sr["queue_active_hours"] is not None else "09:00-21:00",
+        }
+        for sr in setting_rows
+    }
+    alt_text_status = _get_alt_text_status(db, uid)
     return {
         "echoes": echoes,
         "feeds": feeds,
@@ -3152,6 +3191,8 @@ def _echoes_page_context(db, uid: int) -> dict:
         "webhook_accounts": webhook_accounts,
         "github_accounts": github_accounts,
         "tumblr_accounts": tumblr_accounts,
+        "queue_cadence_map": queue_cadence_map,
+        "alt_text_status": alt_text_status,
     }
 
 
@@ -3166,6 +3207,8 @@ def _render_echoes_error(request: Request, message: str) -> HTMLResponse:
         **ctx,
         template_vars=available_variables(),
         preselect_feed_id=0,
+        filter_feed=None,
+        total_echo_count=len(ctx["echoes"]),
         return_to="/echoes",
         booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
         error=message,
@@ -3178,11 +3221,22 @@ def echoes_page(request: Request, feed: str = "", from_: str = "echoes"):
     with get_db() as db:
         ctx = _echoes_page_context(db, uid)
     preselect_feed_id = _filter_int(feed)
-    return_to = "/reader" if from_ == "reader" else "/echoes"
+    return_to_map = {"reader": "/reader", "feeds": "/feeds"}
+    return_to = return_to_map.get(from_, "/echoes")
+    total_echo_count = len(ctx["echoes"])
+    filter_feed = (
+        next((f for f in ctx["feeds"] if f["id"] == preselect_feed_id), None)
+        if preselect_feed_id is not None
+        else None
+    )
+    if filter_feed is not None:
+        ctx["echoes"] = [e for e in ctx["echoes"] if e["feed_id"] == filter_feed["id"]]
     return render("echoes.html", request,
                   booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
                   template_vars=available_variables(),
                   preselect_feed_id=preselect_feed_id,
+                  filter_feed=filter_feed,
+                  total_echo_count=total_echo_count,
                   return_to=return_to,
                   **ctx)
 
@@ -3665,6 +3719,7 @@ def reader_page(
     active_saved_search = None
     folders = []
     feeds = []
+    total_feeds = 0
     max_item_id = 0
     saved_search_counts: dict[int, int] = {}
     has_shout_destinations = False
@@ -6059,8 +6114,14 @@ def delete_saved_search(request: Request, search_id: int):
 
 # ── Folders API ─────────────────────────────────────────────────────────────
 
+def _safe_folder_return_to(return_to: str) -> str:
+    if return_to in ("/feeds", "/reader", "/reader?manage=1"):
+        return return_to
+    return "/feeds"
+
+
 @app.post("/api/folders")
-def create_folder(request: Request, name: str = Form(...)):
+def create_folder(request: Request, name: str = Form(...), return_to: str = Form("/feeds")):
     uid = current_user_id(request)
     name = " ".join(name.strip().split())
     if not (1 <= len(name) <= 60):
@@ -6080,11 +6141,11 @@ def create_folder(request: Request, name: str = Form(...)):
             "INSERT INTO folders (user_id, name, position) VALUES (?, ?, ?)",
             (uid, name, max_pos + 1),
         )
-    return RedirectResponse(url="/feeds", status_code=303)
+    return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
 
 
 @app.post("/api/folders/{folder_id}/rename")
-def rename_folder(request: Request, folder_id: int, name: str = Form(...)):
+def rename_folder(request: Request, folder_id: int, name: str = Form(...), return_to: str = Form("/feeds")):
     uid = current_user_id(request)
     name = " ".join(name.strip().split())
     if not (1 <= len(name) <= 60):
@@ -6108,11 +6169,11 @@ def rename_folder(request: Request, folder_id: int, name: str = Form(...)):
         )
     # Saved searches can filter on folder:<name>, so a rename changes them
     _saved_search_counts_cache.invalidate(uid)
-    return RedirectResponse(url="/feeds", status_code=303)
+    return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
 
 
 @app.post("/api/folders/{folder_id}/delete")
-def delete_folder(request: Request, folder_id: int):
+def delete_folder(request: Request, folder_id: int, return_to: str = Form("/feeds")):
     uid = current_user_id(request)
     with get_db() as db:
         folder = db.execute(
@@ -6132,7 +6193,7 @@ def delete_folder(request: Request, folder_id: int):
         )
     # Saved searches can filter on folder:<name>, so deleting one changes them
     _saved_search_counts_cache.invalidate(uid)
-    return RedirectResponse(url="/feeds", status_code=303)
+    return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
 
 
 @app.post("/api/feeds/{feed_id}/folder")
@@ -7310,6 +7371,35 @@ def give_up_post(request: Request, posted_id: int):
 
 # ── Reader ─────────────────────────────────────────────────────────────────
 
+@app.get("/api/reader/manage-feeds")
+def reader_manage_feeds_data(request: Request):
+    """Return all non-deleted feeds and folders for the Reader management modal."""
+    uid = current_user_id(request)
+    with get_db() as db:
+        _require_reader(db, uid)
+        all_feeds = db.execute(
+            "SELECT id, name, url, read_enabled, folder_id FROM feeds WHERE deleted_at IS NULL AND user_id = ? ORDER BY name",
+            (uid,),
+        ).fetchall()
+        folders = db.execute(
+            "SELECT id, name FROM folders WHERE user_id = ? ORDER BY position, name",
+            (uid,),
+        ).fetchall()
+    return {
+        "feeds": [
+            {
+                "id": f["id"],
+                "name": f["name"],
+                "url": f["url"],
+                "read_enabled": bool(f["read_enabled"]),
+                "folder_id": f["folder_id"],
+            }
+            for f in all_feeds
+        ],
+        "folders": [{"id": fol["id"], "name": fol["name"]} for fol in folders],
+    }
+
+
 @app.post("/api/feeds/{feed_id}/reader-toggle")
 def toggle_reader_feed(request: Request, feed_id: int):
     """Toggle whether a feed is ingested for reading (issue #11)."""
@@ -8485,7 +8575,7 @@ def add_echo(
     # Return to the originating surface. Allowlist rather than prefix checks:
     # the WHATWG URL parser treats backslashes as slashes, so a prefix check
     # that accepts "/\evil.com" would be an open redirect.
-    if return_to not in ("/echoes", "/reader"):
+    if return_to not in ("/echoes", "/reader", "/feeds"):
         return_to = "/echoes"
     return RedirectResponse(url=return_to, status_code=303)
 

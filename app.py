@@ -3985,7 +3985,7 @@ def pricing_page(request: Request):
     return render("pricing.html", request)
 
 
-def _render_settings(request: Request, **extra) -> HTMLResponse:
+def _render_settings(request: Request, active_tab: str | None = None, **extra) -> HTMLResponse:
     """Build the settings page context and render it (used by the GET page
     and by the import handler's error/success render)."""
     uid = current_user_id(request)
@@ -4008,19 +4008,66 @@ def _render_settings(request: Request, **extra) -> HTMLResponse:
                  AND user_id = ?""",
             (uid,),
         ).fetchall()
+        email_account_count = db.execute(
+            "SELECT COUNT(*) AS c FROM email_accounts WHERE user_id = ?",
+            (uid,),
+        ).fetchone()["c"]
     retry_notify = {r["key"]: r["value"] for r in rows}
     alt_text_settings = {r["key"]: r["value"] for r in alt_rows}
+    alt_text_enabled = alt_text_settings.get("alt_text_ai_enabled") == "1"
     alt_text_configured = bool(alt_text_settings.get("alt_text_ai_base_url"))
     alt_text_has_api_key = bool(alt_text_settings.get("alt_text_ai_api_key"))
     alt_text_settings["alt_text_ai_api_key"] = ""
+    alt_text_has_config = bool(
+        alt_text_enabled
+        or alt_text_configured
+        or alt_text_has_api_key
+        or alt_text_settings.get("alt_text_ai_model")
+    )
+    try:
+        notify_threshold = int(retry_notify.get("notify_failure_threshold") or 3)
+    except (TypeError, ValueError):
+        notify_threshold = 3
+    has_failure_notifications = bool(
+        retry_notify.get("notify_email", "").strip() and notify_threshold > 0
+    )
+    smtp_needed = bool(email_account_count > 0 or has_failure_notifications)
+
+    show_billing_tab = bool(settings.MULTI)
+    valid_tabs = {"delivery", "smtp", "alt-text", "backup"}
+    if show_billing_tab:
+        valid_tabs.add("billing")
+    resolved_tab = active_tab
+    if not resolved_tab:
+        query_tab = request.query_params.get("tab", "").strip()
+        if query_tab in valid_tabs:
+            resolved_tab = query_tab
+        elif show_billing_tab and (
+            request.query_params.get("billing")
+            or extra.get("delete_error")
+            or extra.get("password_error")
+            or request.query_params.get("status") == "password-changed"
+        ):
+            resolved_tab = "billing"
+        elif extra.get("import_success") or extra.get("import_error"):
+            resolved_tab = "backup"
+        else:
+            resolved_tab = "delivery"
+    elif resolved_tab not in valid_tabs:
+        resolved_tab = "delivery"
+
     return render("settings.html", request,
                   smtp_settings=smtp_settings,
                   smtp_configured=smtp_configured,
                   smtp_has_password=smtp_has_password,
+                  smtp_needed=smtp_needed,
                   retry_notify=retry_notify,
                   alt_text_settings=alt_text_settings,
+                  alt_text_enabled=alt_text_enabled,
                   alt_text_configured=alt_text_configured,
                   alt_text_has_api_key=alt_text_has_api_key,
+                  alt_text_has_config=alt_text_has_config,
+                  active_tab=resolved_tab,
                   **extra)
 
 
@@ -5747,7 +5794,7 @@ def save_smtp_settings(
                 " ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
                 (uid, "smtp_password", security.encrypt_secret(smtp_password)),
             )
-    return RedirectResponse(url="/settings?status=saved", status_code=303)
+    return RedirectResponse(url="/settings?status=saved&tab=smtp", status_code=303)
 
 
 @app.post("/api/settings/smtp/test")
@@ -5795,7 +5842,7 @@ def save_retry_notify_settings(
     }
     with get_db() as db:
         _upsert_settings(db, uid, values)
-    return RedirectResponse(url="/settings?status=saved", status_code=303)
+    return RedirectResponse(url="/settings?status=saved&tab=delivery", status_code=303)
 
 
 @app.post("/api/settings/alt-text")
@@ -5826,7 +5873,7 @@ def save_alt_text_settings(
                 " ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
                 (uid, "alt_text_ai_api_key", security.encrypt_secret(alt_text_ai_api_key.strip())),
             )
-    return RedirectResponse(url="/settings?status=saved", status_code=303)
+    return RedirectResponse(url="/settings?status=saved&tab=alt-text", status_code=303)
 
 
 @app.post("/api/settings/alt-text/test")

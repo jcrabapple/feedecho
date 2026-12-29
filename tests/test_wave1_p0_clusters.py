@@ -773,7 +773,7 @@ class TestWave1BrowserRegressions:
         assert feeds_mobile["editW"] >= 44 and feeds_mobile["editH"] >= 44, feeds_mobile
 
         # Settings: Download backup <a class="btn-sm">
-        page.goto(f"{base}/settings", 390, 844, theme="dark")
+        page.goto(f"{base}/settings?tab=backup", 390, 844, theme="dark")
         backup_box = page.eval(
             """(() => {
                 const r = document.querySelector('a.btn-sm[href="/api/export"]').getBoundingClientRect();

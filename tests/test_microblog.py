@@ -645,7 +645,7 @@ class TestMicroblogRoutes:
             multi_client.post("/api/microblog-accounts", data={"token": "t"}, follow_redirects=False)
         r = multi_client.get("/accounts")
         assert r.status_code == 200
-        assert "Micro.blog Blogs" in r.text
+        assert 'data-provider="microblog"' in r.text
         assert "https://a.micro.blog/" in r.text
 
     def test_echoes_page_offers_microblog_destination(self, multi_client):

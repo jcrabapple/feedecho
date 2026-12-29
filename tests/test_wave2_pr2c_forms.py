@@ -172,7 +172,7 @@ class TestPr2cApiAndTemplates:
             follow_redirects=False,
         )
         assert r1.status_code == 303
-        assert r1.headers["location"] == "/settings?status=saved"
+        assert r1.headers["location"] == "/settings?status=saved&tab=smtp"
 
         r2 = c.post(
             "/api/settings/alt-text",
@@ -956,8 +956,8 @@ class TestPr2cBrowser:
         assert feed_mobile["maxLabelHeight"] < 120, f"Mobile label inherited desktop flex-basis height: {feed_mobile}"
         assert feed_mobile["docScrollW"] <= 390
 
-        # 2. /settings?status=saved banner + replaceState + .form-field alignment
-        page.goto(f"{base}/settings?status=saved", 1440, 900, theme="dark")
+        # 2. /settings?status=saved&tab=smtp banner + replaceState + .form-field alignment
+        page.goto(f"{base}/settings?status=saved&tab=smtp", 1440, 900, theme="dark")
         settings_metrics = page.eval(
             """(() => {
                 const flash = document.querySelector('.flash.flash-ok[role="status"]');
@@ -979,7 +979,7 @@ class TestPr2cBrowser:
         )
         assert settings_metrics == {
             "flashText": "Settings saved.",
-            "searchAfterLoad": "",
+            "searchAfterLoad": "?tab=smtp",
             "stackedCleanly": True,
             "pwVal": "",
             "pwPlaceholder": "Stored",
@@ -991,7 +991,6 @@ class TestPr2cBrowser:
         page.goto(f"{base}/accounts", 390, 844, theme="dark")
         acct_metrics = page.eval(
             """(() => {
-                setAccountSections(true);
                 const sum = document.querySelector('details.account-rotate > summary');
                 const sr = sum ? sum.getBoundingClientRect() : { width: 0, height: 0 };
                 const whPh = document.getElementById('webhook-headers')?.placeholder || '';

@@ -128,7 +128,11 @@ class TestMobileTableCellsTemplates:
         assert status and 'class="cell-stack"' in status.group(1)
 
     def test_accounts_matrix_room_cell_wrapped(self):
-        room = re.search(r'<td data-label="Room">(.*?)</td>', ACCOUNTS_HTML, re.S)
-        assert room, "accounts Matrix Room cell not found"
-        assert 'class="cell-stack"' in room.group(1)
-        assert "account.room_id" in room.group(1)
+        matrix_row = re.search(
+            r'<tr data-provider="matrix">.*?<td data-label="Target">(.*?)</td>',
+            ACCOUNTS_HTML,
+            re.S,
+        )
+        assert matrix_row, "accounts Matrix Target cell not found"
+        assert 'class="cell-stack"' in matrix_row.group(1)
+        assert "account.room_id" in matrix_row.group(1)

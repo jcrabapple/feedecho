@@ -2656,7 +2656,7 @@ function readerShowShortcuts() {
 
 document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.defaultPrevented) return;
-    if (!document.querySelector('.reader-entry')) return;
+    if (!document.querySelector('.reader')) return;
     if (document.querySelector('dialog[open]')) return;
     const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
     if (readerDrawerIsMobile() && aside && aside.classList.contains('open')) return;
@@ -2675,6 +2675,20 @@ document.addEventListener('keydown', (e) => {
     }
     if (!readerShortcutsEnabled()) return;
     if (e.key === '?') { e.preventDefault(); readerShowShortcuts(); return; }
+    if (e.key === '/' && !e.shiftKey) {
+        const searchInput = document.querySelector('.reader-search input[name="q"]');
+        if (searchInput) {
+            e.preventDefault();
+            searchInput.focus();
+            if (typeof searchInput.select === 'function') searchInput.select();
+        }
+        return;
+    }
+    if (e.key === 'A' || (k === 'a' && e.shiftKey)) {
+        const btn = document.querySelector('button[onclick*="readerMarkAllRead"]');
+        if (btn && !btn.disabled) { e.preventDefault(); btn.click(); }
+        return;
+    }
     if (k === 'j') { readerMove(1); }
     else if (k === 'k') { readerMove(-1); }
     else if (k === 'o') {
@@ -2689,6 +2703,23 @@ document.addEventListener('keydown', (e) => {
         const cur = readerCurrent(); if (!cur) return;
         const btn = cur.querySelector('button[onclick*="readerToggleStar"]');
         if (btn) { e.preventDefault(); btn.click(); }
+    } else if (k === 'v') {
+        const cur = readerCurrent(); if (!cur) return;
+        const link = cur.querySelector('.reader-item-actions a.action-btn--primary[href], .reader-item-actions a[target="_blank"][href]');
+        if (link && link.href) {
+            e.preventDefault();
+            window.open(link.href, '_blank', 'noopener,noreferrer');
+        }
+    } else if (k === 'c') {
+        const cur = readerCurrent();
+        const composeBtn = cur ? cur.querySelector('.reader-compose-open, button[onclick*="readerOpenCompose"]') : null;
+        if (composeBtn) {
+            e.preventDefault();
+            composeBtn.click();
+        } else if (document.getElementById('reader-fulltext-btn')) {
+            e.preventDefault();
+            readerToggleFullText();
+        }
     }
 });
 
@@ -2929,16 +2960,262 @@ function readerToggleAutoRead() {
     readerApplyAutoRead();
 }
 
+const READER_FULLTEXT_STORAGE_KEY = 'feedecho-reader-fulltext';
+
+function readerApplyFullText() {
+    const btn = document.getElementById('reader-fulltext-btn');
+    const params = new URLSearchParams(window.location.search);
+    const rawParam = params.get('fulltext');
+    const paramLower = rawParam !== null ? rawParam.trim().toLowerCase() : null;
+    const explicitlyOff = paramLower === '0' || paramLower === 'false';
+    const explicitlyOn = paramLower === '1' || paramLower === 'true';
+
+    if (explicitlyOff) {
+        try { localStorage.removeItem(READER_FULLTEXT_STORAGE_KEY); } catch (e) {}
+    } else if (rawParam === null || rawParam === '') {
+        let stored = null;
+        try { stored = localStorage.getItem(READER_FULLTEXT_STORAGE_KEY); } catch (e) {}
+        if (stored === '1') {
+            const url = new URL(window.location.href);
+            url.searchParams.set('fulltext', '1');
+            window.location.replace(url.toString());
+            return;
+        }
+    }
+
+    const fulltextActive = explicitlyOn;
+    if (btn) {
+        btn.setAttribute('aria-pressed', fulltextActive ? 'true' : 'false');
+        btn.textContent = fulltextActive ? 'Full text ✓' : 'Full text';
+    }
+}
+
 function readerToggleFullText() {
     // Full-text view is server-rendered via the ?fulltext=1 param (the page
-    // reloads with full article bodies inline). Toggle the param and reload.
-    const url = new URL(window.location);
-    if (url.searchParams.get('fulltext')) {
+    // reloads with full article bodies inline). Persist preference and reload.
+    const url = new URL(window.location.href);
+    const cur = (url.searchParams.get('fulltext') || '').trim().toLowerCase();
+    const active = cur === '1' || cur === 'true';
+    if (active) {
+        try { localStorage.removeItem(READER_FULLTEXT_STORAGE_KEY); } catch (e) {}
         url.searchParams.delete('fulltext');
     } else {
+        try { localStorage.setItem(READER_FULLTEXT_STORAGE_KEY, '1'); } catch (e) {}
         url.searchParams.set('fulltext', '1');
     }
     window.location = url.toString();
+}
+
+// ── Reader inline sidebar feed & folder dialogs ──────────────────────────────
+function _readerShowDialogError(errBox, msg) {
+    if (!errBox) return;
+    errBox.textContent = msg || '';
+    errBox.hidden = !msg;
+}
+
+function readerOpenAddFeed() {
+    const dlg = document.getElementById('reader-add-feed-dialog');
+    if (!dlg) return;
+    const form = document.getElementById('reader-add-feed-form');
+    if (form) form.reset();
+    _readerShowDialogError(document.getElementById('reader-add-feed-error'), '');
+    dlg.showModal();
+    document.getElementById('reader-add-feed-name')?.focus();
+}
+
+async function readerSubmitAddFeed(form) {
+    const btn = document.getElementById('reader-add-feed-submit-btn');
+    const errBox = document.getElementById('reader-add-feed-error');
+    if (!btn || btn.disabled) return false;
+    const name = (document.getElementById('reader-add-feed-name')?.value || '').trim();
+    const url = (document.getElementById('reader-add-feed-url')?.value || '').trim();
+    const folderId = document.getElementById('reader-add-feed-folder')?.value || '';
+    _readerShowDialogError(errBox, '');
+    if (!name || !url) {
+        _readerShowDialogError(errBox, 'Please enter both a feed name and URL.');
+        return false;
+    }
+
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Adding…';
+    try {
+        const body = new URLSearchParams({
+            name,
+            url,
+            folder_id: folderId,
+            reader_enabled: '1',
+            next: 'reader',
+        });
+        const resp = await fetch('/api/feeds', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body,
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            _readerShowDialogError(errBox, readerExtractErrorDetail(data, 'Failed to add feed'));
+            return false;
+        }
+        document.getElementById('reader-add-feed-dialog')?.close();
+        reloadPreservingScroll();
+    } catch (e) {
+        _readerShowDialogError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+    }
+    return false;
+}
+
+function readerOpenAddFolder() {
+    const dlg = document.getElementById('reader-add-folder-dialog');
+    if (!dlg) return;
+    const form = document.getElementById('reader-add-folder-form');
+    if (form) form.reset();
+    _readerShowDialogError(document.getElementById('reader-add-folder-error'), '');
+    dlg.showModal();
+    document.getElementById('reader-add-folder-name')?.focus();
+}
+
+async function readerSubmitAddFolder(form) {
+    const btn = document.getElementById('reader-add-folder-submit-btn');
+    const errBox = document.getElementById('reader-add-folder-error');
+    if (!btn || btn.disabled) return false;
+    const name = (document.getElementById('reader-add-folder-name')?.value || '').trim();
+    _readerShowDialogError(errBox, '');
+    if (name.length < 1 || name.length > 60) {
+        _readerShowDialogError(errBox, 'Folder name must be between 1 and 60 characters');
+        return false;
+    }
+
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Creating…';
+    try {
+        const resp = await fetch('/api/folders', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body: new URLSearchParams({ name, next: 'reader' }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            _readerShowDialogError(errBox, readerExtractErrorDetail(data, 'Failed to create folder'));
+            return false;
+        }
+        document.getElementById('reader-add-folder-dialog')?.close();
+        reloadPreservingScroll();
+    } catch (e) {
+        _readerShowDialogError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+    }
+    return false;
+}
+
+function readerOpenRenameFolder(btn) {
+    const dlg = document.getElementById('reader-rename-folder-dialog');
+    if (!dlg || !btn) return;
+    const folderId = btn.dataset.folderId || '';
+    const folderName = btn.dataset.folderName || '';
+    const idInput = document.getElementById('reader-rename-folder-id');
+    const nameInput = document.getElementById('reader-rename-folder-name');
+    if (idInput) idInput.value = folderId;
+    if (nameInput) nameInput.value = folderName;
+    _readerShowDialogError(document.getElementById('reader-rename-folder-error'), '');
+    dlg.showModal();
+    nameInput?.focus();
+    nameInput?.select();
+}
+
+async function readerSubmitRenameFolder(form) {
+    const btn = document.getElementById('reader-rename-folder-submit-btn');
+    const errBox = document.getElementById('reader-rename-folder-error');
+    if (!btn || btn.disabled) return false;
+    const folderId = document.getElementById('reader-rename-folder-id')?.value || '';
+    const name = (document.getElementById('reader-rename-folder-name')?.value || '').trim();
+    if (!folderId) return false;
+    _readerShowDialogError(errBox, '');
+    if (name.length < 1 || name.length > 60) {
+        _readerShowDialogError(errBox, 'Folder name must be between 1 and 60 characters');
+        return false;
+    }
+
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Saving…';
+    try {
+        const resp = await fetch(`/api/folders/${encodeURIComponent(folderId)}/rename`, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body: new URLSearchParams({ name, next: 'reader' }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            _readerShowDialogError(errBox, readerExtractErrorDetail(data, 'Failed to rename folder'));
+            return false;
+        }
+        document.getElementById('reader-rename-folder-dialog')?.close();
+        reloadPreservingScroll();
+    } catch (e) {
+        _readerShowDialogError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+    }
+    return false;
+}
+
+function readerOpenMoveFeed(btn) {
+    const dlg = document.getElementById('reader-move-feed-dialog');
+    if (!dlg || !btn) return;
+    const feedId = btn.dataset.feedId || '';
+    const feedName = btn.dataset.feedName || '';
+    const folderId = btn.dataset.folderId || '';
+    const idInput = document.getElementById('reader-move-feed-id');
+    const subtitle = document.getElementById('reader-move-feed-subtitle');
+    const folderSelect = document.getElementById('reader-move-feed-folder');
+    if (idInput) idInput.value = feedId;
+    if (subtitle) subtitle.textContent = feedName;
+    if (folderSelect) folderSelect.value = folderId;
+    _readerShowDialogError(document.getElementById('reader-move-feed-error'), '');
+    dlg.showModal();
+    folderSelect?.focus();
+}
+
+async function readerSubmitMoveFeed(form) {
+    const btn = document.getElementById('reader-move-feed-submit-btn');
+    const errBox = document.getElementById('reader-move-feed-error');
+    if (!btn || btn.disabled) return false;
+    const feedId = document.getElementById('reader-move-feed-id')?.value || '';
+    const folderId = document.getElementById('reader-move-feed-folder')?.value || '';
+    if (!feedId) return false;
+    _readerShowDialogError(errBox, '');
+
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Moving…';
+    try {
+        const resp = await fetch(`/api/feeds/${encodeURIComponent(feedId)}/folder`, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body: new URLSearchParams({ folder_id: folderId, next: 'reader' }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            _readerShowDialogError(errBox, readerExtractErrorDetail(data, 'Failed to move feed'));
+            return false;
+        }
+        document.getElementById('reader-move-feed-dialog')?.close();
+        reloadPreservingScroll();
+    } catch (e) {
+        _readerShowDialogError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+    }
+    return false;
 }
 
 // ── Reader lazy body + feeds drawer + poll pill ──────────────────────────────
@@ -3217,6 +3494,7 @@ async function readerLoadMore(btn) {
     if (!document.querySelector('.reader')) return;
     readerApplyDensity();
     readerApplyAutoRead();
+    readerApplyFullText();
     readerApplyShortcuts();
     readerApplyFolderCollapses();
     readerSyncDrawerViewport();
@@ -3527,6 +3805,8 @@ function adminConfirmExtendTrial(form) {
 // Folder rename/delete dialogs follow the same pattern: the folder name
 // (free text the owner chose) comes in via data-folder-name rather than
 // being interpolated straight into an inline JS string.
+
+let _folderRenameTargetForm = null;
 
 function folderConfirmRename(form) {
     var name = (form.dataset.folderName || '').trim();

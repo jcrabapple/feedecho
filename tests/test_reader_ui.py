@@ -727,6 +727,338 @@ process.stdout.write(JSON.stringify({
         }
 
 
+class TestReaderShortcutsFullTextAndSidebar:
+    def test_shortcuts_dialog_lists_v_c_slash_and_shift_a(self, single_env):
+        import re
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all"}).text
+
+        m = re.search(
+            r'<dialog id="reader-shortcuts"[^>]*>(.*?)</dialog>', html, re.DOTALL
+        )
+        assert m is not None
+        dlg = m.group(1)
+        assert "<kbd>v</kbd>" in dlg and "Open original article" in dlg
+        assert "<kbd>c</kbd>" in dlg and "Compose or toggle full text" in dlg
+        assert "<kbd>/</kbd>" in dlg and "Focus search" in dlg
+        assert "<kbd>Shift+A</kbd>" in dlg and "Mark all read" in dlg
+
+    def test_sidebar_renders_inline_feed_and_folder_controls_and_dialogs(self, single_env):
+        with database.get_db() as db:
+            db.execute("INSERT INTO folders (id, name) VALUES (10, 'Tech News')")
+            db.execute("UPDATE feeds SET folder_id = 10 WHERE id = 1")
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all"}).text
+
+        assert 'id="reader-add-feed-btn"' in html
+        assert "+ Feed" in html
+        assert 'id="reader-add-folder-btn"' in html
+        assert "+ Folder" in html
+        assert 'class="reader-folder-rename"' in html
+        assert 'aria-label="Rename Tech News folder"' in html
+        assert 'class="reader-feed-move"' in html
+        assert 'aria-label="Move F to folder"' in html
+        assert 'id="reader-add-feed-dialog"' in html
+        assert 'id="reader-add-folder-dialog"' in html
+        assert 'id="reader-rename-folder-dialog"' in html
+        assert 'id="reader-move-feed-dialog"' in html
+
+    def test_fulltext_zero_explicitly_disables_fulltext(self, single_env):
+        import re
+
+        with TestClient(app) as c:
+            html = c.get("/reader", params={"view": "all", "fulltext": "0"}).text
+
+        m = re.search(r'<button[^>]*id="reader-fulltext-btn"[^>]*>', html)
+        assert m is not None
+        assert 'aria-pressed="false"' in m.group(0)
+
+    def test_new_shortcuts_and_fulltext_persistence_runtime(self):
+        import json
+        import pathlib
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not installed")
+
+        app_js_path = (
+            pathlib.Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
+        )
+        assert "prompt('Rename folder:'" not in app_js_path.read_text(encoding="utf-8")
+
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function runHarness({ hasEntries, hasCompose, initialSearch, initialFullTextStore }) {
+    const listeners = {};
+    const store = new Map();
+    if (initialFullTextStore !== undefined) {
+        store.set('feedecho-reader-fulltext', initialFullTextStore);
+    }
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+        removeItem: (k) => { store.delete(k); },
+    };
+    const sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+
+    function makeNode(tag, opts = {}) {
+        const classes = new Set(opts.classes || []);
+        const attrs = Object.assign({}, opts.attrs || {});
+        return {
+            tagName: tag.toUpperCase(),
+            nodeType: 1,
+            id: opts.id || '',
+            href: opts.href || attrs.href || '',
+            dataset: Object.assign({}, opts.dataset || {}),
+            style: {},
+            disabled: false,
+            textContent: opts.textContent || '',
+            classList: {
+                add: (...c) => c.forEach((x) => classes.add(x)),
+                remove: (...c) => c.forEach((x) => classes.delete(x)),
+                toggle: (c, f) => (f === undefined ? (classes.has(c) ? (classes.delete(c), false) : (classes.add(c), true)) : (f ? classes.add(c) : classes.delete(c), f)),
+                contains: (c) => classes.has(c),
+            },
+            setAttribute(k, v) { attrs[k] = String(v); },
+            getAttribute(k) { return k in attrs ? attrs[k] : null; },
+            removeAttribute(k) { delete attrs[k]; },
+            hasAttribute(k) { return k in attrs; },
+            focus() { this._focused = (this._focused || 0) + 1; },
+            select() { this._selected = (this._selected || 0) + 1; },
+            click() { this._clicked = (this._clicked || 0) + 1; if (opts.onClick) opts.onClick(); },
+            scrollIntoView() {},
+            addEventListener() {},
+            querySelector: opts.querySelector || (() => null),
+            querySelectorAll: opts.querySelectorAll || (() => []),
+            closest: () => null,
+        };
+    }
+
+    const searchInput = makeNode('input', { attrs: { name: 'q', type: 'search' } });
+    const markAllBtn = makeNode('button', { attrs: { onclick: 'readerMarkAllRead(this)' } });
+    const fulltextBtn = makeNode('button', { id: 'reader-fulltext-btn', attrs: { 'aria-pressed': 'false' } });
+    const composeBtn = makeNode('button', { classes: ['reader-compose-open'], attrs: { onclick: 'readerOpenCompose(1)' } });
+    const origLink = makeNode('a', { classes: ['action-btn', 'action-btn--primary'], href: 'https://example.com/article-1', attrs: { target: '_blank' } });
+    const entry = makeNode('li', {
+        classes: ['reader-entry'],
+        querySelector: (sel) => {
+            if (sel.includes('action-btn--primary') || sel.includes('target="_blank"')) return origLink;
+            if (sel.includes('reader-compose-open')) return hasCompose ? composeBtn : null;
+            return null;
+        },
+    });
+    const readerEl = makeNode('div', { classes: ['reader'] });
+    const openDialog = makeNode('dialog', { id: 'reader-add-folder-dialog' });
+    openDialog.open = false;
+
+    const document = {
+        documentElement: { setAttribute() {}, getAttribute: () => 'light' },
+        body: makeNode('body'),
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        getElementById(id) {
+            if (id === 'reader-fulltext-btn') return fulltextBtn;
+            return null;
+        },
+        querySelector(sel) {
+            if (sel === '.reader') return readerEl;
+            if (sel === 'dialog[open]') return openDialog.open ? openDialog : null;
+            if (sel === '.reader-entry' || sel === '.reader-entry.reader-current') return hasEntries ? entry : null;
+            if (sel === '.reader-search input[name="q"]') return searchInput;
+            if (sel === 'button[onclick*="readerMarkAllRead"]') return markAllBtn;
+            return null;
+        },
+        querySelectorAll(sel) {
+            if (sel === '.reader-entry') return hasEntries ? [entry] : [];
+            return [];
+        },
+        createElement: (tag) => makeNode(tag),
+    };
+
+    const openedWindows = [];
+    const replacedUrls = [];
+    let assignedLocation = null;
+    const locationObj = {
+        search: initialSearch || '',
+        href: 'http://localhost/reader' + (initialSearch || ''),
+        origin: 'http://localhost',
+        replace(u) { replacedUrls.push(String(u)); },
+        reload() {},
+    };
+    const windowObj = {
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        addEventListener() {},
+        open(url, target, features) { openedWindows.push({ url, target, features }); },
+        get location() { return locationObj; },
+        set location(val) { assignedLocation = String(val); },
+    };
+
+    const sandbox = {
+        window: windowObj,
+        document,
+        navigator: { languages: ['en-US'] },
+        location: locationObj,
+        localStorage,
+        sessionStorage,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        setInterval: () => 0,
+        clearInterval: () => {},
+        requestAnimationFrame: (fn) => fn(),
+        fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox);
+
+    function dispatchKey(key, target, extra = {}) {
+        const ev = Object.assign({
+            key,
+            target: target || document.body,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            shiftKey: false,
+            isComposing: false,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+        }, extra);
+        for (const fn of (listeners.keydown || [])) fn(ev);
+        return ev;
+    }
+
+    return {
+        dispatchKey,
+        sandbox,
+        store,
+        searchInput,
+        markAllBtn,
+        fulltextBtn,
+        composeBtn,
+        openDialog,
+        openedWindows,
+        replacedUrls,
+        getAssignedLocation: () => assignedLocation,
+    };
+}
+
+// Scenario 1: shortcuts v, c (compose), /, Shift+A + dialog/input guards
+const s1 = runHarness({ hasEntries: true, hasCompose: true, initialSearch: '' });
+s1.dispatchKey('v');
+s1.dispatchKey('c');
+s1.dispatchKey('/');
+s1.dispatchKey('A', null, { shiftKey: true });
+
+// Ignored when input focused or dialog open
+const prevOpenCount = s1.openedWindows.length;
+const prevMarkCount = s1.markAllBtn._clicked || 0;
+s1.dispatchKey('v', { tagName: 'INPUT' });
+s1.dispatchKey('A', { tagName: 'SELECT' }, { shiftKey: true });
+s1.openDialog.open = true;
+s1.dispatchKey('/');
+s1.dispatchKey('v');
+const guardedDelta = {
+    openedDelta: s1.openedWindows.length - prevOpenCount,
+    markDelta: (s1.markAllBtn._clicked || 0) - prevMarkCount,
+    searchFocusedTotal: s1.searchInput._focused || 0,
+};
+
+// Scenario 2: c falls back to toggling fulltext when compose is absent, and / works with empty list
+const s2 = runHarness({ hasEntries: false, hasCompose: false, initialSearch: '' });
+s2.dispatchKey('/');
+s2.dispatchKey('c');
+
+// Scenario 3: stored fulltext='1' without URL param triggers location.replace
+const s3 = runHarness({ hasEntries: true, hasCompose: false, initialSearch: '', initialFullTextStore: '1' });
+
+// Scenario 4: explicit ?fulltext=0 clears localStorage and does NOT redirect
+const s4 = runHarness({ hasEntries: true, hasCompose: false, initialSearch: '?fulltext=0', initialFullTextStore: '1' });
+
+// Scenario 5: ?fulltext=1 sets aria-pressed='true' and toggling off clears storage
+const s5 = runHarness({ hasEntries: true, hasCompose: false, initialSearch: '?fulltext=1', initialFullTextStore: '1' });
+const pressedWhenOn = s5.fulltextBtn.getAttribute('aria-pressed');
+const labelWhenOn = s5.fulltextBtn.textContent;
+s5.sandbox.readerToggleFullText();
+
+process.stdout.write(JSON.stringify({
+    s1: {
+        openedWindows: s1.openedWindows,
+        composeClicked: s1.composeBtn._clicked || 0,
+        searchFocused: s1.searchInput._focused || 0,
+        markAllClicked: s1.markAllBtn._clicked || 0,
+        guardedDelta,
+    },
+    s2: {
+        searchFocusedEmpty: s2.searchInput._focused || 0,
+        storedFullText: s2.store.get('feedecho-reader-fulltext') || null,
+        assignedLocation: s2.getAssignedLocation(),
+    },
+    s3: {
+        replacedUrls: s3.replacedUrls,
+    },
+    s4: {
+        replacedUrls: s4.replacedUrls,
+        storedAfterZero: s4.store.get('feedecho-reader-fulltext') || null,
+        pressedWhenZero: s4.fulltextBtn.getAttribute('aria-pressed'),
+    },
+    s5: {
+        pressedWhenOn,
+        labelWhenOn,
+        storedAfterToggleOff: s5.store.get('feedecho-reader-fulltext') || null,
+        assignedLocationOff: s5.getAssignedLocation(),
+    },
+}));
+"""
+        proc = subprocess.run(
+            [node, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        assert out["s1"]["openedWindows"] == [
+            {
+                "url": "https://example.com/article-1",
+                "target": "_blank",
+                "features": "noopener,noreferrer",
+            }
+        ]
+        assert out["s1"]["composeClicked"] == 1
+        assert out["s1"]["searchFocused"] == 1
+        assert out["s1"]["markAllClicked"] == 1
+        assert out["s1"]["guardedDelta"] == {
+            "openedDelta": 0,
+            "markDelta": 0,
+            "searchFocusedTotal": 1,
+        }
+
+        assert out["s2"]["searchFocusedEmpty"] == 1
+        assert out["s2"]["storedFullText"] == "1"
+        assert out["s2"]["assignedLocation"] == "http://localhost/reader?fulltext=1"
+
+        assert out["s3"]["replacedUrls"] == ["http://localhost/reader?fulltext=1"]
+
+        assert out["s4"]["replacedUrls"] == []
+        assert out["s4"]["storedAfterZero"] is None
+        assert out["s4"]["pressedWhenZero"] == "false"
+
+        assert out["s5"]["pressedWhenOn"] == "true"
+        assert "Full text" in out["s5"]["labelWhenOn"]
+        assert out["s5"]["storedAfterToggleOff"] is None
+        assert out["s5"]["assignedLocationOff"] == "http://localhost/reader"
+
+
 class TestClientHandlerHardening:
     def test_mute_undo_compose_lock_body_retry_preview_and_poke_guards(self):
         import json
@@ -1273,7 +1605,6 @@ runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
                 "value": "https://example.com/poke/abc",
             },
         }
-
 
 
 

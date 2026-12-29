@@ -275,3 +275,107 @@ def test_import_opml_invalidates_saved_search_counts_cache(folder_env):
     r_import = client.post("/api/feeds/opml", data={"opml": opml}, follow_redirects=False)
     assert r_import.status_code == 303
     assert 1 not in app_module._saved_search_counts_cache._store
+
+
+def test_add_feed_with_reader_enabled_returns_to_reader(folder_env, monkeypatch):
+    monkeypatch.setattr(app_module, "_resolve_feed_url", lambda url: url)
+    client = TestClient(app)
+
+    r = client.post(
+        "/api/feeds",
+        data={
+            "name": "Reader Inline Feed",
+            "url": "https://example.com/inline.xml",
+            "reader_enabled": "1",
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/reader"
+
+    with database.get_db() as db:
+        row = db.execute(
+            "SELECT name, read_enabled FROM feeds WHERE url = ?",
+            ("https://example.com/inline.xml",),
+        ).fetchone()
+    assert row is not None
+    assert row["name"] == "Reader Inline Feed"
+    assert row["read_enabled"] == 1
+
+    # Feed immediately appears in /reader sidebar
+    reader_resp = client.get("/reader")
+    assert reader_resp.status_code == 200
+    assert "Reader Inline Feed" in reader_resp.text
+
+
+def test_add_feed_and_folder_endpoints_support_json_and_reader_redirect(
+    folder_env, monkeypatch
+):
+    monkeypatch.setattr(app_module, "_resolve_feed_url", lambda url: url)
+    client = TestClient(app)
+
+    # Create folder with Accept: application/json
+    r_fol = client.post(
+        "/api/folders",
+        data={"name": "Inline Folder", "next": "reader"},
+        headers={"Accept": "application/json"},
+    )
+    assert r_fol.status_code == 200
+    fol_data = r_fol.json()
+    assert fol_data["success"] is True
+    assert fol_data["name"] == "Inline Folder"
+    fol_id = fol_data["id"]
+
+    # Duplicate folder returns 409 JSON detail
+    r_dup = client.post(
+        "/api/folders",
+        data={"name": "inline folder"},
+        headers={"Accept": "application/json"},
+    )
+    assert r_dup.status_code == 409
+    assert "detail" in r_dup.json()
+
+    # Rename folder with Accept: application/json
+    r_ren = client.post(
+        f"/api/folders/{fol_id}/rename",
+        data={"name": "Renamed Inline", "next": "reader"},
+        headers={"Accept": "application/json"},
+    )
+    assert r_ren.status_code == 200
+    assert r_ren.json() == {"success": True, "id": fol_id, "name": "Renamed Inline"}
+
+    # Rename folder with form submit next=reader redirects to /reader
+    r_ren_redir = client.post(
+        f"/api/folders/{fol_id}/rename",
+        data={"name": "Renamed Again", "next": "reader"},
+        follow_redirects=False,
+    )
+    assert r_ren_redir.status_code == 303
+    assert r_ren_redir.headers["location"] == "/reader"
+
+    # Add feed with Accept: application/json and reader_enabled=1
+    r_feed = client.post(
+        "/api/feeds",
+        data={
+            "name": "JSON Reader Feed",
+            "url": "https://example.com/json-feed.xml",
+            "folder_id": str(fol_id),
+            "reader_enabled": "1",
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert r_feed.status_code == 200
+    feed_data = r_feed.json()
+    assert feed_data["success"] is True
+    assert feed_data["read_enabled"] is True
+    assert feed_data["folder_id"] == fol_id
+
+    # Move feed with next=reader form submit redirects to /reader
+    r_move = client.post(
+        f"/api/feeds/{feed_data['id']}/folder",
+        data={"folder_id": "", "next": "reader"},
+        follow_redirects=False,
+    )
+    assert r_move.status_code == 303
+    assert r_move.headers["location"] == "/reader"
+

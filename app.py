@@ -3713,7 +3713,7 @@ def reader_page(
     q = (q or "").strip()
     after = (after or "").strip()
     is_fragment = request.headers.get("X-Requested-With") == "fetch"
-    is_fulltext = bool(fulltext)
+    is_fulltext = (fulltext or "").strip().lower() in ("1", "true", "yes", "on")
 
     saved_searches = []
     active_saved_search = None
@@ -6121,7 +6121,7 @@ def _safe_folder_return_to(return_to: str) -> str:
 
 
 @app.post("/api/folders")
-def create_folder(request: Request, name: str = Form(...), return_to: str = Form("/feeds")):
+def create_folder(request: Request, name: str = Form(...), return_to: str = Form(""), next: str = Form("")):
     uid = current_user_id(request)
     name = " ".join(name.strip().split())
     if not (1 <= len(name) <= 60):
@@ -6137,15 +6137,21 @@ def create_folder(request: Request, name: str = Form(...), return_to: str = Form
             "SELECT COALESCE(MAX(position), 0) AS m FROM folders WHERE user_id = ?",
             (uid,),
         ).fetchone()["m"]
-        db.execute(
-            "INSERT INTO folders (user_id, name, position) VALUES (?, ?, ?)",
+        row = db.execute(
+            "INSERT INTO folders (user_id, name, position) VALUES (?, ?, ?) RETURNING id",
             (uid, name, max_pos + 1),
-        )
-    return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+        ).fetchone()
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {"success": True, "id": row["id"], "name": name}
+    if return_to:
+        return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+    if next == "reader":
+        return RedirectResponse(url="/reader", status_code=303)
+    return RedirectResponse(url="/feeds", status_code=303)
 
 
 @app.post("/api/folders/{folder_id}/rename")
-def rename_folder(request: Request, folder_id: int, name: str = Form(...), return_to: str = Form("/feeds")):
+def rename_folder(request: Request, folder_id: int, name: str = Form(...), return_to: str = Form(""), next: str = Form("")):
     uid = current_user_id(request)
     name = " ".join(name.strip().split())
     if not (1 <= len(name) <= 60):
@@ -6169,11 +6175,17 @@ def rename_folder(request: Request, folder_id: int, name: str = Form(...), retur
         )
     # Saved searches can filter on folder:<name>, so a rename changes them
     _saved_search_counts_cache.invalidate(uid)
-    return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {"success": True, "id": folder_id, "name": name}
+    if return_to:
+        return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+    if next == "reader":
+        return RedirectResponse(url="/reader", status_code=303)
+    return RedirectResponse(url="/feeds", status_code=303)
 
 
 @app.post("/api/folders/{folder_id}/delete")
-def delete_folder(request: Request, folder_id: int, return_to: str = Form("/feeds")):
+def delete_folder(request: Request, folder_id: int, return_to: str = Form(""), next: str = Form("")):
     uid = current_user_id(request)
     with get_db() as db:
         folder = db.execute(
@@ -6193,11 +6205,17 @@ def delete_folder(request: Request, folder_id: int, return_to: str = Form("/feed
         )
     # Saved searches can filter on folder:<name>, so deleting one changes them
     _saved_search_counts_cache.invalidate(uid)
-    return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {"success": True, "id": folder_id}
+    if return_to:
+        return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+    if next == "reader":
+        return RedirectResponse(url="/reader", status_code=303)
+    return RedirectResponse(url="/feeds", status_code=303)
 
 
 @app.post("/api/feeds/{feed_id}/folder")
-def set_feed_folder(request: Request, feed_id: int, folder_id: str = Form("")):
+def set_feed_folder(request: Request, feed_id: int, folder_id: str = Form(""), return_to: str = Form(""), next: str = Form("")):
     uid = current_user_id(request)
     target_folder_id = _filter_int(folder_id)
     with get_db() as db:
@@ -6220,6 +6238,12 @@ def set_feed_folder(request: Request, feed_id: int, folder_id: str = Form("")):
         )
     # Saved searches can filter on folder:<name>, so moving a feed changes them
     _saved_search_counts_cache.invalidate(uid)
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {"success": True, "folder_id": target_folder_id}
+    if return_to:
+        return RedirectResponse(url=_safe_folder_return_to(return_to), status_code=303)
+    if next == "reader":
+        return RedirectResponse(url="/reader", status_code=303)
     return {"success": True, "folder_id": target_folder_id}
 
 
@@ -6269,11 +6293,13 @@ def add_feed(
     poll_interval: int = Form(15),
     folder_id: str = Form(""),
     next: str = Form(""),
+    reader_enabled: str = Form(""),
 ):
     uid = current_user_id(request)
     url = validate_url(url)
     poll_interval = max(1, min(poll_interval, 1440))
     target_folder_id = _filter_int(folder_id)
+    read_enabled_flag = 1 if (reader_enabled or "").strip().lower() in ("1", "true", "yes", "on") else 0
 
     # HTML link autodiscovery (F4) runs BEFORE any DB work: it does blocking
     # network I/O (httpx + DNS), and sync `def` routes run in the threadpool
@@ -6319,20 +6345,32 @@ def add_feed(
                 )
         db.execute(
             """
-            INSERT INTO feeds (name, url, poll_interval, user_id, folder_id)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO feeds (name, url, poll_interval, user_id, folder_id, read_enabled)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id, url) WHERE deleted_at IS NULL DO UPDATE SET
                 name = excluded.name,
                 poll_interval = excluded.poll_interval,
-                folder_id = excluded.folder_id
+                folder_id = excluded.folder_id,
+                read_enabled = CASE WHEN excluded.read_enabled = 1 THEN 1 ELSE feeds.read_enabled END
             """,
-            (name, url, poll_interval, uid, target_folder_id),
+            (name, url, poll_interval, uid, target_folder_id, read_enabled_flag),
         )
         row = db.execute(
             "SELECT id FROM feeds WHERE user_id = ? AND url = ? AND deleted_at IS NULL",
             (uid, url),
         ).fetchone()
         feed_id = row["id"] if row else None
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {
+            "success": True,
+            "id": feed_id,
+            "name": name,
+            "url": url,
+            "folder_id": target_folder_id,
+            "read_enabled": bool(read_enabled_flag),
+        }
+    if next == "reader" or (not next and read_enabled_flag):
+        return RedirectResponse(url="/reader", status_code=303)
     if next == "echoes" and feed_id is not None:
         return RedirectResponse(url=f"/echoes?feed={feed_id}", status_code=303)
     if feed_id is not None:

@@ -220,7 +220,11 @@
                 </form>
                 {% endif %}
                 {% endif %}
-                <form method="post" action="/api/queue/{{ post.id }}/cancel" class="inline queue-action-form" data-queue-action="cancel" data-post-id="{{ post.id }}" data-confirm-msg="{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}">
+                <form method="post" action="/api/queue/{{ post.id }}/cancel" class="inline queue-action-form" data-queue-action="cancel" data-post-id="{{ post.id }}"
+                      data-confirm="{% if post.status == 'failed' %}This failed post will be removed from the queue.{% else %}This queued post will be cancelled and will not be sent.{% endif %}"
+                      data-confirm-title="{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}"
+                      data-confirm-label="Remove"
+                      data-confirm-danger="1">
                     <button class="btn-sm btn-danger" type="submit">Remove</button>
                 </form>
             </td>

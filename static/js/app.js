@@ -2906,11 +2906,11 @@ async function _handleQueueRowActionSubmit(event) {
 
     const action = form.dataset.queueAction;
     const postId = form.dataset.postId;
-    if (action === 'cancel' && form.dataset.confirmMsg) {
+    if (action === 'cancel' && (form.dataset.confirm || form.dataset.confirmTitle || form.dataset.confirmMsg)) {
         const ok = await feConfirm({
-            title: form.dataset.confirmMsg,
-            message: 'This post will be removed from the queue.',
-            confirmLabel: 'Remove',
+            title: form.dataset.confirmTitle || form.dataset.confirmMsg || 'Remove this post?',
+            message: form.dataset.confirm || 'This post will be removed from the queue.',
+            confirmLabel: form.dataset.confirmLabel || 'Remove',
             danger: true,
         });
         if (!ok) return;
@@ -4284,6 +4284,7 @@ function submitFormProgrammatically(form) {
 document.addEventListener('submit', function (e) {
     var form = e.target;
     if (!form || form.tagName !== 'FORM') return;
+    if (form.classList.contains('queue-action-form')) return;
     if (form.dataset.confirmBypass === '1') {
         delete form.dataset.confirmBypass;
         return;

@@ -29,6 +29,7 @@
             {% if echoes %}<span class="count-pill">{{ echoes | length }}</span>{% endif %}
         </div>
         <p class="page-header-subtitle">Route items from a Feed to a destination using a Jinja2 template, filters, and pacing rules.</p>
+        {% include "_echoes_subnav.html" %}
     </div>
     {% if feeds and has_destination %}
     <div class="page-header-actions">
@@ -413,7 +414,7 @@
                         <div class="form-field form-field--compact" id="drip-fields">
                             <label for="echo-drip-limit">Max posts per hour</label>
                             <input type="number" id="echo-drip-limit" name="drip_limit" min="0" max="1000" value="0" class="input-compact" aria-describedby="echo-drip-limit-hint">
-                            <span class="hint" id="echo-drip-limit-hint">Drip mode: once an echo posts N times in the last hour, further items wait in a queue and release as the window slides. 0 = off. Digest-mode echoes ignore this, and disabling an echo discards its queued backlog.</span>
+                            <span class="hint" id="echo-drip-limit-hint">Drip mode: once an echo posts N times in the last hour, further items wait as drip-waiting and release as the window slides. 0 = off. Digest-mode echoes ignore this, and disabling an echo discards its drip-waiting backlog.</span>
                         </div>
                     </div>
                 </details>
@@ -542,7 +543,7 @@
             <td data-label="Actions" class="action-cell">
                 {% if booster_configured and echo.destination_type == 'mastodon' %}
                     {% if echo.dest_booster_enabled %}
-                    <span class="badge badge-info" title="Boosted via the Mastodon account setting — manage it on the Accounts page.">Boost: Account</span>
+                    <span class="badge badge-info" title="Boosted via the Mastodon account setting — manage it on the Destinations page.">Boost: Account</span>
                     {% else %}
                     <form method="post" action="/api/echoes/{{ echo.id }}/booster" class="inline">
                         <button type="submit" class="btn-sm{% if echo.booster_enabled %} btn-success{% endif %}" title="Boost this echo's posts via FeedBooster.">{{ 'Boost: On' if echo.booster_enabled else 'Boost: Off' }}</button>

@@ -1252,7 +1252,7 @@ class TestDashboardIntegration:
         assert r.status_code == 200
         # The destinations stat line renders (count includes github_accounts
         # via the dashboard subquery).
-        assert "connected account" in r.text
+        assert "connected destination" in r.text
         assert "ghdash42" in r.text
 
     def test_history_join_renders_github_account(self, multi_client):

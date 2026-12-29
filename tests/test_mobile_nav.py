@@ -73,10 +73,22 @@ class TestMobileNavStructure:
         block = _nav_block()
         tab_rule = re.search(r"\.nav-links a\s*\{([^}]*)\}", block).group(1)
         assert "min-height: 44px" in tab_rule
+        util_tab_rule = re.search(r"\.nav-utility-links a\s*\{([^}]*)\}", block).group(1)
+        assert "min-height: 44px" in util_tab_rule
         assert "min-height: 44px" in re.search(r"\.theme-toggle\s*\{[^}]*\}", block, re.S).group(0)
         assert "min-height: 44px" in re.search(r"\.nav-account-menu summary\s*\{[^}]*\}", block, re.S).group(0)
         base_toggle = re.search(r"\.nav-menu-toggle\s*\{([^}]*)\}", STYLE_CSS).group(1)
         assert "min-height: 44px" in base_toggle and "min-width: 44px" in base_toggle
+
+    def test_utility_links_grouped_with_mobile_divider_and_desktop_separator(self):
+        block = _nav_block()
+        util_rule = re.search(r"\.nav-utility-links\s*\{([^}]*)\}", block).group(1)
+        assert "border-top:" in util_rule
+        assert "display: grid" in util_rule
+        assert "repeat(2," in util_rule
+        # Desktop base rule separates utility links with a left border
+        desktop_util = re.search(r"\.nav-utility-links\s*\{([^}]*)\}", STYLE_CSS).group(1)
+        assert "border-left:" in desktop_util
 
     def test_email_collapses_to_details_menu_on_mobile(self):
         block = _nav_block()
@@ -154,6 +166,26 @@ class TestNavTemplate:
         assert header, "reader.html should group heading and Feeds toggle in .page-header.reader-header"
         assert "reader-heading" in header.group(0)
         assert "reader-feeds-toggle" in header.group(0)
+
+    def test_primary_nav_has_six_core_links_and_utility_cluster(self):
+        primary_block = re.search(r'<div class="nav-links">(.*?)</div>', BASE_HTML, re.S).group(1)
+        authed_branch = primary_block.split("{% elif MULTI %}")[0]
+        primary_labels = re.findall(r">([^<]+)</a>", authed_branch)
+        assert primary_labels == [
+            "Dashboard",
+            "Feeds",
+            "Reader",
+            "Destinations",
+            "Echoes",
+            "History",
+        ]
+        util_block = re.search(r'<div class="nav-utility-links">(.*?)</div>', BASE_HTML, re.S).group(1)
+        assert 'href="/settings"' in util_block
+        assert 'href="/admin"' in util_block
+        # How To lives solely in .site-footer, not in .navbar
+        navbar_html = re.search(r'<nav class="navbar".*?</nav>', BASE_HTML, re.S).group(0)
+        assert 'href="/howto"' not in navbar_html
+        assert BASE_HTML.count('href="/howto"') == 1
 
     def test_cache_buster_bumped(self):
         assert 'style.css?v=74' in BASE_HTML

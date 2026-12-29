@@ -71,8 +71,8 @@ class TestStatusRendering:
         _seed()
         _add_post("queued", "q-1")
         page = _history(client)
-        assert "Queued" in page
-        assert "held for drip rate limit" in page
+        assert "Drip-waiting" in page
+        assert "held for hourly drip limit" in page
         assert '<span class="badge badge-danger">Failed</span>' not in page
 
     def test_pending_shows_pending_not_failed(self, client, temp_db):
@@ -130,7 +130,7 @@ class TestTimestampRendering:
         _add_post("queued", "q-1", posted_at=None)
         resp = client.get("/history")
         assert resp.status_code == 200
-        assert "Queued" in resp.text
+        assert "Drip-waiting" in resp.text
 
 
 class TestDashboardStatusRendering:
@@ -139,7 +139,8 @@ class TestDashboardStatusRendering:
         _add_post("queued", "q-1")
         resp = client.get("/")
         assert resp.status_code == 200
-        assert "Queued" in resp.text
+        assert "Drip-waiting" in resp.text
+        assert "held for hourly drip limit" in resp.text
         assert '<span class="badge badge-danger">Failed</span>' not in resp.text
 
     def test_dashboard_timestamp_has_iso_datetime(self, client, temp_db):

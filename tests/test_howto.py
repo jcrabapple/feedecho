@@ -73,9 +73,10 @@ class TestHowToPage:
         with self._client() as c:
             resp = c.get("/howto", follow_redirects=False)
         assert resp.status_code == 200
-        nav = resp.text.split('<div class="nav-links">', 1)[1].split("</div>", 1)[0]
+        nav = resp.text.split('<nav class="navbar"', 1)[1].split("</nav>", 1)[0]
         assert 'href="/settings"' in nav
-        assert 'href="/howto"' in nav
+        assert 'href="/howto"' not in nav
+        assert 'href="/howto"' in resp.text.split('<footer class="site-footer">', 1)[1]
         for blocked in ('href="/feeds"', 'href="/reader"', 'href="/queue"', 'href="/accounts"', 'href="/echoes"', 'href="/history"'):
             assert blocked not in nav
 

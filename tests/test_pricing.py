@@ -163,9 +163,10 @@ class TestPricingPage:
         assert "Finish trial setup" in resp.text
         assert "Start 14-day trial" not in resp.text
         assert 'href="/register' not in resp.text
-        nav = resp.text.split('<div class="nav-links">', 1)[1].split("</div>", 1)[0]
+        nav = resp.text.split('<nav class="navbar"', 1)[1].split("</nav>", 1)[0]
         assert 'href="/settings"' in nav
-        assert 'href="/howto"' in nav
+        assert 'href="/howto"' not in nav
+        assert 'href="/howto"' in resp.text.split('<footer class="site-footer">', 1)[1]
         assert 'href="/feeds"' not in nav
 
     def test_authed_user_with_billing_disabled_gets_dashboard_cta(self, monkeypatch):

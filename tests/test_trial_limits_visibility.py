@@ -72,7 +72,7 @@ class TestTrialLimitsOnDashboard:
         text = _usage_text(page)
         assert text, "trial-usage line missing from the banner"
         assert "0 of 5 feeds" in text
-        assert "0 of 5 connected accounts" in text
+        assert "0 of 5 connected destinations" in text
         assert "15 min" in text, "poll floor must be stated (it clamps silently)"
         assert "60 posts/hour" in text
 
@@ -96,7 +96,7 @@ class TestTrialLimitsOnDashboard:
         page = _dashboard(monkeypatch, tmp_path)
         text = _usage_text(page)
         assert text and "1 of 5 feeds" in text, "soft-deleted feeds must not count"
-        assert "1 of 5 connected accounts" in text
+        assert "1 of 5 connected destinations" in text
 
     def test_paid_user_sees_no_usage_line(self, monkeypatch, tmp_path):
         _setup(monkeypatch, tmp_path)

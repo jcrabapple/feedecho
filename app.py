@@ -2662,6 +2662,7 @@ def queue_page(request: Request):
         "queue.html",
         request,
         posts=posts,
+        queue_count=len(posts),
         cadence_destinations=cadence_destinations,
     )
 
@@ -3131,9 +3132,15 @@ def _echoes_page_context(db, uid: int) -> dict:
         " WHERE user_id = ? ORDER BY name",
         (uid,),
     ).fetchall()
+    queue_count = db.execute(
+        "SELECT COUNT(*) AS c FROM queued_posts"
+        " WHERE user_id = ? AND status IN ('queued', 'sending', 'failed', 'draft')",
+        (uid,),
+    ).fetchone()["c"]
     return {
         "echoes": echoes,
         "feeds": feeds,
+        "queue_count": queue_count,
         "mastodon_accounts": mastodon_accounts,
         "email_accounts": email_accounts,
         "bluesky_accounts": bluesky_accounts,

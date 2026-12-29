@@ -105,7 +105,7 @@ class TestMobileTableCellsTemplates:
     def test_history_cells_wrapped_and_error_uses_cell_prose(self):
         assert "history-account-cell" not in HISTORY_HTML
 
-        acct = re.search(r'<td data-label="Account">(.*?)</td>', HISTORY_HTML, re.S)
+        acct = re.search(r'<td data-label="Destination">(.*?)</td>', HISTORY_HTML, re.S)
         assert acct and 'class="cell-stack"' in acct.group(1)
 
         item = re.search(r'<td data-label="Item">(.*?)</td>', HISTORY_HTML, re.S)

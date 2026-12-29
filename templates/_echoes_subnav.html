@@ -1,0 +1,7 @@
+<nav class="page-subnav" aria-label="Echoes and Curation Queue">
+    <a href="/echoes" class="subnav-tab{% if request.url.path == '/echoes' or request.url.path.startswith('/echoes/') %} active{% endif %}"{% if request.url.path == '/echoes' or request.url.path.startswith('/echoes/') %} aria-current="page"{% endif %}>Echoes</a>
+    <a href="/queue" class="subnav-tab{% if request.url.path == '/queue' %} active{% endif %}"{% if request.url.path == '/queue' %} aria-current="page"{% endif %}>
+        <span>Curation Queue</span>
+        {% if queue_count %}<span class="count-pill">{{ queue_count }}</span>{% endif %}
+    </a>
+</nav>

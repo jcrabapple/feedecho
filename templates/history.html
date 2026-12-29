@@ -6,7 +6,7 @@
         <div class="page-header-title">
             <h1>Post History</h1>
         </div>
-        <p class="page-header-subtitle">Audit every delivered, filtered, queued, or failed item across your feeds and destinations.</p>
+        <p class="page-header-subtitle">Audit every delivered, filtered, drip-waiting, or failed item across your feeds and destinations.</p>
     </div>
 </div>
 
@@ -35,7 +35,7 @@
         <option value="failed"{% if filters.status == 'failed' %} selected{% endif %}>Failed</option>
         <option value="gave_up"{% if filters.status == 'gave_up' %} selected{% endif %}>Gave up</option>
         <option value="filtered"{% if filters.status == 'filtered' %} selected{% endif %}>Filtered</option>
-        <option value="queued"{% if filters.status == 'queued' %} selected{% endif %}>Queued</option>
+        <option value="queued"{% if filters.status == 'queued' %} selected{% endif %}>Drip-waiting</option>
     </select>
     <button type="submit" class="btn btn-primary">Filter</button>
     {% if filtered %}<a class="filter-clear" href="/history">Clear</a>{% endif %}
@@ -51,7 +51,7 @@
         <tr>
             <th scope="col">Time</th>
             <th scope="col">Feed</th>
-            <th scope="col">Account</th>
+            <th scope="col">Destination</th>
             <th scope="col">Item</th>
             <th scope="col">Status</th>
             <th scope="col">Error</th>
@@ -63,7 +63,7 @@
         <tr>
             <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
             <td data-label="Feed">{{ post.feed_name }}</td>
-            <td data-label="Account"><span class="cell-stack">{{ post.account_name }}{% if post.instance %}<br><small>{{ post.instance }}</small>{% endif %}</span></td>
+            <td data-label="Destination"><span class="cell-stack">{{ post.account_name }}{% if post.instance %}<br><small>{{ post.instance }}</small>{% endif %}</span></td>
             <td data-label="Item">
                 <span class="cell-stack">
                     {% if post.item_url | safe_url %}
@@ -82,7 +82,7 @@
                 {% elif post.status == 'filtered' %}
                 <span class="badge badge-warning">Filtered</span>
                 {% elif post.status == 'queued' %}
-                <span class="cell-stack"><span class="badge badge-info">Queued</span><br><small>held for drip rate limit</small></span>
+                <span class="cell-stack"><span class="badge badge-info">Drip-waiting</span><br><small>held for hourly drip limit</small></span>
                 {% elif post.status == 'draft' %}
                 <span class="badge badge-info">Draft</span>
                 {% elif post.status == 'pending' %}

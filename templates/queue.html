@@ -1,12 +1,18 @@
 {% extends "base.html" %}
 {% block title %}FeedEcho — Curation Queue{% endblock %}
 {% block content %}
+{% set _counts = status_counts|default({'all': posts|length, 'draft': 0, 'queued': 0, 'failed': 0, 'sending': 0}) %}
+{% set _filter_status = filter_status|default('all') %}
+{% set _filter_dest = filter_dest|default('') %}
+{% set _filter_dests = filter_destinations|default([]) %}
+{% set _common_tzs = common_timezones|default(['UTC', 'America/New_York', 'America/Los_Angeles', 'Europe/London']) %}
+{% set _weekdays = weekday_choices|default([(1,'Mon'),(2,'Tue'),(3,'Wed'),(4,'Thu'),(5,'Fri'),(6,'Sat'),(7,'Sun')]) %}
 <div class="queue-page">
 <div class="page-header">
     <div class="page-header-text">
         <div class="page-header-title">
             <h1>Curation Queue</h1>
-            {% if posts %}<span class="count-pill">{{ posts | length }}</span>{% endif %}
+            {% if posts %}<span class="count-pill" id="queue-total-pill">{{ posts | length }}</span>{% endif %}
         </div>
         <p class="page-header-subtitle">Review staged drafts, reorder scheduled posts, and adjust destination posting cadences.</p>
         {% include "_echoes_subnav.html" %}
@@ -16,37 +22,69 @@
 {% if request.query_params.get('status') == 'saved' %}
 <div class="flash flash-ok" role="status">Queue cadence settings saved.</div>
 {% endif %}
+<div id="queue-inline-banner" class="flash flash-ok" role="status" hidden></div>
 
 {% if cadence_destinations %}
 <details class="queue-cadence-panel" id="cadence">
-    <summary class="queue-cadence-summary">Queue Cadence &amp; Active Hours</summary>
+    <summary class="queue-cadence-summary">
+        <span>Queue Cadence &amp; Active Hours</span>
+        <span class="queue-cadence-count">{{ cadence_destinations | length }} active destination{{ '' if (cadence_destinations | length) == 1 else 's' }}</span>
+    </summary>
     <div class="queue-cadence-body">
-        <p class="hint mb-0">Set the minimum spacing between auto-queued posts and the local hours when each destination may send.</p>
+        <p class="hint mb-0">Set the minimum spacing between auto-queued posts, the IANA timezone, active weekdays, and local posting hours for each destination.</p>
         {% for dest in cadence_destinations %}
-        <form method="post" action="/api/queue/settings" class="queue-cadence-form" data-utc-window="{{ dest.queue_active_hours }}">
+        {% set _dest_tz = dest.timezone|default('') %}
+        {% set _dest_days = dest.active_days|default([1,2,3,4,5,6,7]) %}
+        <form method="post" action="/api/queue/settings" class="queue-cadence-form"
+              data-utc-window="{{ dest.queue_active_hours }}"
+              data-timezone="{{ _dest_tz }}"
+              data-active-days="{{ dest.active_days_csv|default('1,2,3,4,5,6,7') }}">
             <input type="hidden" name="destination_key" value="{{ dest.destination_key }}">
             <input type="hidden" name="tz_offset_minutes" value="0">
+            <input type="hidden" name="active_days_present" value="1">
             <input type="hidden" name="form_mode" value="1">
             <div class="queue-cadence-dest">
                 <strong>{{ dest.label }}</strong>
-                <span class="queue-cadence-preview">{% if dest.queue_active_hours %}UTC window: {{ dest.queue_active_hours }}{% else %}24h (posts any hour){% endif %}</span>
+                <span class="queue-cadence-preview">{% if dest.queue_active_hours %}{% if _dest_tz %}{{ dest.queue_active_hours }} ({{ _dest_tz }}){% else %}UTC window: {{ dest.queue_active_hours }}{% endif %}{% else %}24h (posts any hour){% endif %}</span>
             </div>
             <label class="queue-cadence-field">
                 <span>Interval (minutes)</span>
                 <input type="number" name="queue_interval_minutes" min="15" max="10080" step="1" value="{{ dest.queue_interval_minutes }}" required>
+            </label>
+            <label class="queue-cadence-field queue-cadence-tz-field">
+                <span>Timezone</span>
+                <select name="timezone" aria-label="Timezone for {{ dest.label }}">
+                    {% if _dest_tz and _dest_tz not in _common_tzs %}
+                    <option value="{{ _dest_tz }}" selected>{{ _dest_tz }}</option>
+                    {% endif %}
+                    {% for tz in _common_tzs %}
+                    <option value="{{ tz }}" {% if (_dest_tz or 'UTC') == tz %}selected{% endif %}>{{ tz }}</option>
+                    {% endfor %}
+                </select>
             </label>
             <label class="queue-cadence-check">
                 <input type="checkbox" name="active_hours_enabled" value="1" {% if dest.queue_active_hours %}checked{% endif %}>
                 <span>Active hours</span>
             </label>
             <label class="queue-cadence-field">
-                <span>Start (local)</span>
+                <span>Start</span>
                 <input type="time" name="active_start" value="{{ dest.active_start_utc }}" {% if not dest.queue_active_hours %}disabled{% else %}required{% endif %}>
             </label>
             <label class="queue-cadence-field">
-                <span>End (local)</span>
+                <span>End</span>
                 <input type="time" name="active_end" value="{{ dest.active_end_utc }}" {% if not dest.queue_active_hours %}disabled{% else %}required{% endif %}>
             </label>
+            <fieldset class="queue-cadence-weekdays">
+                <legend>Active weekdays</legend>
+                <div class="queue-weekday-group" role="group" aria-label="Active weekdays for {{ dest.label }}">
+                    {% for day_num, day_label in _weekdays %}
+                    <label class="queue-weekday-btn{% if day_num in _dest_days %} is-active{% endif %}">
+                        <input type="checkbox" name="active_days" value="{{ day_num }}" {% if day_num in _dest_days %}checked{% endif %}>
+                        <span>{{ day_label }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
             <button class="btn-sm btn-primary" type="submit">Save</button>
         </form>
         {% endfor %}
@@ -55,10 +93,62 @@
 {% endif %}
 
 {% if posts %}
+<section class="queue-triage-toolbar" aria-label="Queue filters and bulk actions"
+         data-initial-filter="{{ _filter_status }}"
+         data-initial-dest="{{ _filter_dest }}">
+    <div class="queue-filter-row">
+        <div class="queue-status-tabs" role="tablist" aria-label="Filter by status">
+            <button type="button" role="tab" class="queue-status-tab{% if _filter_status == 'all' %} is-active{% endif %}"
+                    aria-selected="{{ 'true' if _filter_status == 'all' else 'false' }}" data-filter-status="all">
+                All <span class="queue-tab-count" data-count-for="all">{{ _counts.all }}</span>
+            </button>
+            <button type="button" role="tab" class="queue-status-tab{% if _filter_status == 'draft' %} is-active{% endif %}"
+                    aria-selected="{{ 'true' if _filter_status == 'draft' else 'false' }}" data-filter-status="draft">
+                Drafts <span class="queue-tab-count" data-count-for="draft">{{ _counts.draft }}</span>
+            </button>
+            <button type="button" role="tab" class="queue-status-tab{% if _filter_status == 'queued' %} is-active{% endif %}"
+                    aria-selected="{{ 'true' if _filter_status == 'queued' else 'false' }}" data-filter-status="queued">
+                Queued <span class="queue-tab-count" data-count-for="queued">{{ _counts.queued }}</span>
+            </button>
+            <button type="button" role="tab" class="queue-status-tab{% if _filter_status == 'failed' %} is-active{% endif %}"
+                    aria-selected="{{ 'true' if _filter_status == 'failed' else 'false' }}" data-filter-status="failed">
+                Failed <span class="queue-tab-count" data-count-for="failed">{{ _counts.failed }}</span>
+            </button>
+            <button type="button" role="tab" class="queue-status-tab{% if _filter_status == 'sending' %} is-active{% endif %}"
+                    aria-selected="{{ 'true' if _filter_status == 'sending' else 'false' }}" data-filter-status="sending">
+                Sending <span class="queue-tab-count" data-count-for="sending">{{ _counts.sending }}</span>
+            </button>
+        </div>
+        <div class="queue-dest-filter-wrap">
+            <select id="queue-dest-filter" class="queue-dest-filter" aria-label="Filter by destination">
+                <option value="">All destinations</option>
+                {% for d in _filter_dests %}
+                <option value="{{ d.value }}" {% if _filter_dest == d.value %}selected{% endif %}>{{ d.label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+    </div>
+
+    <div id="queue-bulk-bar" class="queue-bulk-bar" hidden>
+        <div class="queue-bulk-summary">
+            <span class="queue-bulk-count-badge" id="queue-bulk-count">0</span>
+            <span id="queue-bulk-label">0 selected</span>
+        </div>
+        <div class="queue-bulk-actions">
+            <button type="button" class="btn-sm btn-primary" id="queue-bulk-approve" data-bulk-action="approve">Approve selected</button>
+            <button type="button" class="btn-sm" id="queue-bulk-retry" data-bulk-action="retry">Retry selected</button>
+            <button type="button" class="btn-sm btn-danger" id="queue-bulk-cancel" data-bulk-action="cancel">Cancel selected</button>
+        </div>
+    </div>
+</section>
+
 <div class="data-table-wrapper">
-<table class="data-table">
+<table class="data-table" id="queue-table">
     <thead>
         <tr>
+            <th scope="col" class="queue-select-col">
+                <input type="checkbox" id="queue-select-all" aria-label="Select all posts">
+            </th>
             <th scope="col">Scheduled For</th>
             <th scope="col">Destination</th>
             <th scope="col">Feed</th>
@@ -67,19 +157,27 @@
             <th scope="col">Actions</th>
         </tr>
     </thead>
-    <tbody>
+    <tbody id="queue-tbody">
         {% for post in posts %}
+        {% set _row_hidden = (_filter_status != 'all' and post.status != _filter_status) or (_filter_dest and (post.destination_key|default(post.destination_type ~ ':' ~ post.destination_id)) != _filter_dest) %}
         <tr id="queue-row-{{ post.id }}"
             data-post-id="{{ post.id }}"
             data-content="{{ post.content }}"
             data-scheduled-iso="{{ post.scheduled_at | iso_utc }}"
             data-scheduled-utc="{{ post.scheduled_at | utc_text }}"
             data-destination="{{ post.destination_label }}"
+            data-dest-key="{{ post.destination_key|default(post.destination_type ~ ':' ~ post.destination_id) }}"
+            data-dest-type="{{ post.destination_type }}"
+            data-limit="{{ post.limit if post.limit is defined and post.limit is not none else '' }}"
             data-status="{{ post.status }}"
-            data-error="{{ post.error_message or '' }}">
-            <td data-label="Scheduled For">
+            data-error="{{ post.error_message or '' }}"
+            {% if _row_hidden %}hidden{% endif %}>
+            <td data-label="Select" class="queue-select-col">
+                <input type="checkbox" class="queue-row-check" value="{{ post.id }}" aria-label="Select post {{ post.id }}">
+            </td>
+            <td data-label="Scheduled For" class="queue-scheduled-cell">
                 <small>
-                    {% if post.scheduled_at %}
+                    {% if post.scheduled_at and post.status != 'draft' %}
                     <time class="local-time" datetime="{{ post.scheduled_at | iso_utc }}">{{ post.scheduled_at | utc_text }} UTC</time>
                     {% else %}—{% endif %}
                 </small>
@@ -98,12 +196,12 @@
             <td data-label="Actions" class="action-cell">
                 {% if post.status == 'failed' %}
                 <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit</button>
-                <form method="post" action="/api/queue/{{ post.id }}/retry" class="inline">
+                <form method="post" action="/api/queue/{{ post.id }}/retry" class="inline queue-action-form" data-queue-action="retry" data-post-id="{{ post.id }}">
                     <button class="btn-sm" type="submit" title="Retry dispatch">Retry</button>
                 </form>
                 {% else %}
                 {% if post.status == 'draft' %}
-                <form method="post" action="/api/queue/{{ post.id }}/approve" class="inline">
+                <form method="post" action="/api/queue/{{ post.id }}/approve" class="inline queue-action-form" data-queue-action="approve" data-post-id="{{ post.id }}">
                     <button class="btn-sm btn-primary" type="submit">Approve &amp; Schedule</button>
                 </form>
                 {% endif %}
@@ -112,21 +210,17 @@
                 {% endif %}
                 <button class="btn-sm" type="button" onclick="withBusy(this, () => queuePostNow({{ post.id }}, this))">Post now</button>
                 {% if post.status == 'queued' %}
-                <form method="post" action="/api/queue/{{ post.id }}/reorder" class="inline">
+                <form method="post" action="/api/queue/{{ post.id }}/reorder" class="inline queue-action-form" data-queue-action="reorder" data-post-id="{{ post.id }}">
                     <input type="hidden" name="direction" value="up">
                     <button class="btn-sm" type="submit" aria-label="Move earlier" title="Move earlier"><span aria-hidden="true">&uarr;</span></button>
                 </form>
-                <form method="post" action="/api/queue/{{ post.id }}/reorder" class="inline">
+                <form method="post" action="/api/queue/{{ post.id }}/reorder" class="inline queue-action-form" data-queue-action="reorder" data-post-id="{{ post.id }}">
                     <input type="hidden" name="direction" value="down">
                     <button class="btn-sm" type="submit" aria-label="Move later" title="Move later"><span aria-hidden="true">&darr;</span></button>
                 </form>
                 {% endif %}
                 {% endif %}
-                <form method="post" action="/api/queue/{{ post.id }}/cancel" class="inline"
-                      data-confirm="{% if post.status == 'failed' %}This failed post will be removed from the queue.{% else %}This queued post will be cancelled and will not be sent.{% endif %}"
-                      data-confirm-title="{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}"
-                      data-confirm-label="Remove"
-                      data-confirm-danger="1">
+                <form method="post" action="/api/queue/{{ post.id }}/cancel" class="inline queue-action-form" data-queue-action="cancel" data-post-id="{{ post.id }}" data-confirm-msg="{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}">
                     <button class="btn-sm btn-danger" type="submit">Remove</button>
                 </form>
             </td>
@@ -135,9 +229,10 @@
     </tbody>
 </table>
 </div>
+<p id="queue-filter-empty" class="empty-state" hidden>No posts match the selected filters.</p>
 
 <dialog id="queue-edit-dialog" class="reader-compose queue-edit-dialog" aria-labelledby="queue-edit-title">
-    <form method="post" action="" id="queue-edit-form" onsubmit="return syncQueueEditSubmit(this);">
+    <form method="post" action="" id="queue-edit-form" onsubmit="return submitQueueEditForm(event, this);">
         <div class="compose-header">
             <h2 id="queue-edit-title" class="compose-title">Edit queued post</h2>
             <p id="queue-edit-subtitle" class="compose-subtitle"></p>
@@ -146,9 +241,13 @@
         <div class="compose-section">
             <label for="queue-edit-content" class="compose-label">Post body</label>
             <textarea name="content" id="queue-edit-content" rows="4" required></textarea>
+            <div class="queue-edit-counter-row">
+                <span id="queue-edit-counter" class="queue-edit-counter" aria-live="polite"></span>
+            </div>
+            <div id="queue-edit-overlimit-warning" class="flash flash-warn queue-edit-overlimit" role="alert" hidden></div>
         </div>
         <div class="compose-section">
-            <label for="queue-edit-local-dt" class="compose-label">Scheduled time (local)</label>
+            <label for="queue-edit-local-dt" class="compose-label" id="queue-edit-dt-label">Scheduled time (local) <span id="queue-edit-dt-optional" class="queue-edit-optional" hidden>(optional for drafts)</span></label>
             <input type="datetime-local" id="queue-edit-local-dt" required>
             <input type="hidden" name="scheduled_at" id="queue-edit-utc-dt" value="">
             <p id="queue-edit-tz-preview" class="hint mb-0"></p>

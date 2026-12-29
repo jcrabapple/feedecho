@@ -1357,20 +1357,60 @@ def _enqueue_for_queue_mode(
     return ok
 
 
+_ALL_WEEKDAYS = frozenset({1, 2, 3, 4, 5, 6, 7})
+
+
+def _parse_active_days(raw: str | None) -> frozenset[int]:
+    """Parse comma-separated ISO weekday mask ('1,2,3,4,5') into a frozenset.
+
+    Empty or unparseable values fall back to all seven days so legacy rows
+    preserve existing behavior.
+    """
+    if not raw or not str(raw).strip():
+        return _ALL_WEEKDAYS
+    days: set[int] = set()
+    for part in str(raw).split(","):
+        p = part.strip()
+        if not p:
+            continue
+        try:
+            d = int(p)
+        except ValueError:
+            continue
+        if 1 <= d <= 7:
+            days.add(d)
+    return frozenset(days) if days else _ALL_WEEKDAYS
+
+
 def next_free_slot(db, uid: int, dest_type: str, dest_id: int) -> str:
     """Compute the next free scheduled_at timestamp for (uid, destination).
 
     max(now, last scheduled_at) + interval_minutes.
-    Snaps into queue_active_hours ("HH:MM-HH:MM") in UTC.
+    Snaps into queue_active_hours ("HH:MM-HH:MM") and active_days (ISO
+    weekdays 1=Mon..7=Sun) in the destination's IANA timezone, then converts
+    back to UTC ("YYYY-MM-DD HH:MM:SS"). Legacy rows with empty timezone
+    default to UTC and empty active_days default to all seven days.
     """
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
     dest_key = f"{dest_type}:{dest_id}"
     setting = db.execute(
-        "SELECT queue_interval_minutes, queue_active_hours FROM queue_settings WHERE user_id = ? AND destination_key = ?",
+        "SELECT queue_interval_minutes, queue_active_hours, timezone, active_days"
+        " FROM queue_settings WHERE user_id = ? AND destination_key = ?",
         (uid, dest_key),
     ).fetchone()
 
     interval = setting["queue_interval_minutes"] if setting else 240
     active_hours = setting["queue_active_hours"] if setting else "09:00-21:00"
+    tz_name = (setting["timezone"] or "").strip() if setting else ""
+    allowed_days = _parse_active_days(setting["active_days"] if setting else None)
+
+    tz = timezone.utc
+    if tz_name:
+        try:
+            tz = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            tz = timezone.utc
 
     last_row = db.execute(
         """
@@ -1382,40 +1422,65 @@ def next_free_slot(db, uid: int, dest_type: str, dest_id: int) -> str:
         (uid, dest_type, dest_id),
     ).fetchone()
 
-    now_dt = datetime.now(timezone.utc).replace(tzinfo=None, second=0, microsecond=0)
+    now_dt = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     if last_row and last_row["scheduled_at"]:
-        last_dt = as_utc_naive(last_row["scheduled_at"])
-        base_dt = max(now_dt, last_dt) if last_dt else now_dt
+        last_naive = as_utc_naive(last_row["scheduled_at"])
+        if last_naive is not None:
+            last_dt = last_naive.replace(tzinfo=timezone.utc)
+            base_dt = max(now_dt, last_dt)
+        else:
+            base_dt = now_dt
     else:
         base_dt = now_dt
 
-    candidate = base_dt + timedelta(minutes=interval)
+    candidate_utc = base_dt + timedelta(minutes=interval)
+    candidate_local = candidate_utc.astimezone(tz)
 
-    # Snap to active hours if configured
+    # Parse active_hours if configured
+    window: tuple[int, int, int, int, int, int] | None = None
     if active_hours and "-" in active_hours:
         try:
             start_str, end_str = active_hours.split("-", 1)
             sh, sm = [int(p) for p in start_str.split(":", 1)]
             eh, em = [int(p) for p in end_str.split(":", 1)]
-            start_mins = sh * 60 + sm
-            end_mins = eh * 60 + em
-            cand_mins = candidate.hour * 60 + candidate.minute
+            if 0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59:
+                window = (sh, sm, eh, em, sh * 60 + sm, eh * 60 + em)
+        except ValueError:
+            window = None
 
+    def _local_wall(day_date, hour: int, minute: int) -> datetime:
+        # Construct wall-clock time in tz and normalize via UTC roundtrip in
+        # case the target wall-clock falls inside a spring-forward DST gap.
+        dt = datetime(day_date.year, day_date.month, day_date.day, hour, minute, tzinfo=tz)
+        return dt.astimezone(timezone.utc).astimezone(tz)
+
+    for _ in range(14):
+        if candidate_local.isoweekday() not in allowed_days:
+            next_date = candidate_local.date() + timedelta(days=1)
+            target_h, target_m = (window[0], window[1]) if window else (0, 0)
+            candidate_local = _local_wall(next_date, target_h, target_m)
+            continue
+
+        if window is not None:
+            sh, sm, _eh, _em, start_mins, end_mins = window
+            cand_mins = candidate_local.hour * 60 + candidate_local.minute
             if start_mins <= end_mins:
-                # Same day window, e.g. 09:00 - 21:00
+                # Same day window, e.g. 09:00 - 17:00
                 if cand_mins < start_mins:
-                    candidate = candidate.replace(hour=sh, minute=sm)
-                elif cand_mins > end_mins:
-                    # Move to next day start
-                    candidate = (candidate + timedelta(days=1)).replace(hour=sh, minute=sm)
+                    candidate_local = _local_wall(candidate_local.date(), sh, sm)
+                    continue
+                if cand_mins > end_mins:
+                    next_date = candidate_local.date() + timedelta(days=1)
+                    candidate_local = _local_wall(next_date, sh, sm)
+                    continue
             else:
                 # Overnight window, e.g. 22:00 - 06:00
                 if end_mins < cand_mins < start_mins:
-                    candidate = candidate.replace(hour=sh, minute=sm)
-        except Exception:
-            pass
+                    candidate_local = _local_wall(candidate_local.date(), sh, sm)
+                    continue
+        break
 
-    return candidate.strftime("%Y-%m-%d %H:%M:%S")
+    return candidate_local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _reclaim_queued(echo_id: int, item_id: str) -> tuple[int, str] | None:

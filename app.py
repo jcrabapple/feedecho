@@ -28,6 +28,7 @@ from http import HTTPStatus
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit, urlparse, urlencode
+from zoneinfo import available_timezones
 
 import httpx
 
@@ -2623,6 +2624,81 @@ def feeds_page(
     )
 
 
+_COMMON_TIMEZONES: tuple[str, ...] = (
+    "UTC",
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Phoenix",
+    "America/Los_Angeles",
+    "America/Anchorage",
+    "Pacific/Honolulu",
+    "America/Toronto",
+    "America/Vancouver",
+    "America/Mexico_City",
+    "America/Sao_Paulo",
+    "America/Argentina/Buenos_Aires",
+    "Europe/London",
+    "Europe/Dublin",
+    "Europe/Lisbon",
+    "Europe/Paris",
+    "Europe/Berlin",
+    "Europe/Amsterdam",
+    "Europe/Madrid",
+    "Europe/Rome",
+    "Europe/Zurich",
+    "Europe/Stockholm",
+    "Europe/Warsaw",
+    "Europe/Helsinki",
+    "Europe/Athens",
+    "Africa/Cairo",
+    "Africa/Johannesburg",
+    "Asia/Dubai",
+    "Asia/Kolkata",
+    "Asia/Bangkok",
+    "Asia/Singapore",
+    "Asia/Hong_Kong",
+    "Asia/Shanghai",
+    "Asia/Tokyo",
+    "Asia/Seoul",
+    "Australia/Perth",
+    "Australia/Sydney",
+    "Australia/Melbourne",
+    "Pacific/Auckland",
+)
+_ALL_VALID_TIMEZONES: frozenset[str] = frozenset(available_timezones())
+_WEEKDAY_CHOICES: tuple[tuple[int, str], ...] = (
+    (1, "Mon"),
+    (2, "Tue"),
+    (3, "Wed"),
+    (4, "Thu"),
+    (5, "Fri"),
+    (6, "Sat"),
+    (7, "Sun"),
+)
+
+
+def _wants_json(request: Request) -> bool:
+    return "application/json" in request.headers.get("accept", "").lower()
+
+
+def _parse_active_days_list(raw: str | None) -> list[int]:
+    if not raw or not str(raw).strip():
+        return [1, 2, 3, 4, 5, 6, 7]
+    days: set[int] = set()
+    for part in str(raw).split(","):
+        p = part.strip()
+        if not p:
+            continue
+        try:
+            d = int(p)
+        except ValueError:
+            continue
+        if 1 <= d <= 7:
+            days.add(d)
+    return sorted(days) if days else [1, 2, 3, 4, 5, 6, 7]
+
+
 @app.get("/queue", response_class=HTMLResponse)
 def queue_page(request: Request):
     """Curation desk queue: human-scheduled posts waiting for release (Phase 3)."""
@@ -2641,7 +2717,8 @@ def queue_page(request: Request):
         ).fetchall()
 
         setting_rows = db.execute(
-            "SELECT destination_key, queue_interval_minutes, queue_active_hours FROM queue_settings WHERE user_id = ?",
+            "SELECT destination_key, queue_interval_minutes, queue_active_hours, timezone, active_days"
+            " FROM queue_settings WHERE user_id = ?",
             (uid,),
         ).fetchall()
 
@@ -2656,35 +2733,57 @@ def queue_page(request: Request):
             sr = settings_by_dest.get(dk)
             interval = int(sr["queue_interval_minutes"]) if (sr and sr["queue_interval_minutes"] is not None) else 240
             active_hours = sr["queue_active_hours"] if (sr and sr["queue_active_hours"] is not None) else "09:00-21:00"
-            start_utc, end_utc = "09:00", "21:00"
+            tz_name = (sr["timezone"] or "").strip() if sr else ""
+            active_days_list = _parse_active_days_list(sr["active_days"] if sr else None)
+            start_hm, end_hm = "09:00", "21:00"
             if active_hours and "-" in active_hours:
                 parts = active_hours.split("-", 1)
                 if len(parts) == 2 and parts[0] and parts[1]:
-                    start_utc, end_utc = parts[0], parts[1]
+                    start_hm, end_hm = parts[0], parts[1]
             cadence_destinations.append({
                 "destination_key": dk,
                 "label": d["label"],
                 "queue_interval_minutes": interval,
                 "queue_active_hours": active_hours,
-                "active_start_utc": start_utc,
-                "active_end_utc": end_utc,
+                "active_start_utc": start_hm,
+                "active_end_utc": end_hm,
+                "timezone": tz_name,
+                "active_days": active_days_list,
+                "active_days_csv": ",".join(str(day) for day in active_days_list),
             })
 
         # Formatted list
         posts = []
+        status_counts = {"all": 0, "draft": 0, "queued": 0, "failed": 0, "sending": 0}
+        filter_dest_map: dict[str, str] = {d["value"]: d["label"] for d in dests}
         for r in rows:
+            dk = f"{r['destination_type']}:{r['destination_id']}"
+            label = dest_labels.get(dk, dk)
+            filter_dest_map.setdefault(dk, label)
+            st = r["status"]
+            status_counts["all"] += 1
+            if st in status_counts:
+                status_counts[st] += 1
             posts.append({
                 "id": r["id"],
                 "feed_name": r["feed_name"] or "Unknown feed",
-                "destination_label": dest_labels.get(f"{r['destination_type']}:{r['destination_id']}", f"{r['destination_type']}:{r['destination_id']}"),
+                "destination_label": label,
+                "destination_key": dk,
                 "destination_type": r["destination_type"],
                 "destination_id": r["destination_id"],
+                "limit": DESTINATION_LIMITS.get(r["destination_type"]),
                 "content": r["content"],
                 "scheduled_at": r["scheduled_at"],
-                "status": r["status"],
+                "status": st,
                 "attempt_count": r["attempt_count"],
                 "error_message": r["error_message"],
             })
+
+    raw_filter = (request.query_params.get("filter") or "all").strip().lower()
+    filter_status = raw_filter if raw_filter in ("all", "draft", "queued", "failed", "sending") else "all"
+    raw_dest = (request.query_params.get("dest") or "").strip()
+    filter_dest = raw_dest if raw_dest in filter_dest_map else ""
+    filter_destinations = [{"value": k, "label": v} for k, v in filter_dest_map.items()]
 
     return render(
         "queue.html",
@@ -2692,6 +2791,12 @@ def queue_page(request: Request):
         posts=posts,
         queue_count=len(posts),
         cadence_destinations=cadence_destinations,
+        status_counts=status_counts,
+        filter_destinations=filter_destinations,
+        filter_status=filter_status,
+        filter_dest=filter_dest,
+        common_timezones=_COMMON_TIMEZONES,
+        weekday_choices=_WEEKDAY_CHOICES,
     )
 
 
@@ -2789,6 +2894,8 @@ def queue_cancel(request: Request, post_id: int):
             "UPDATE queued_posts SET status = 'cancelled' WHERE id = ? AND user_id = ?",
             (post_id, uid),
         )
+    if _wants_json(request):
+        return {"success": True, "id": post_id, "status": "cancelled"}
     return RedirectResponse(url="/queue", status_code=303)
 
 
@@ -2799,7 +2906,7 @@ def queue_retry(request: Request, post_id: int):
     with get_db() as db:
         _require_reader(db, uid)
         row = db.execute(
-            "SELECT id, status, error_message, echo_id FROM queued_posts WHERE id = ? AND user_id = ?",
+            "SELECT id, status, error_message, echo_id, scheduled_at FROM queued_posts WHERE id = ? AND user_id = ?",
             (post_id, uid),
         ).fetchone()
         if not row:
@@ -2817,6 +2924,9 @@ def queue_retry(request: Request, post_id: int):
             "UPDATE queued_posts SET status = 'queued', error_message = NULL, attempt_count = 0 WHERE id = ? AND user_id = ?",
             (post_id, uid),
         )
+        sched_str = timestamp_str(row["scheduled_at"])
+    if _wants_json(request):
+        return {"success": True, "id": post_id, "status": "queued", "scheduled_at": sched_str}
     return RedirectResponse(url="/queue", status_code=303)
 
 
@@ -2825,30 +2935,38 @@ def queue_edit(
     request: Request,
     post_id: int,
     content: str = Form(...),
-    scheduled_at: str = Form(...),
+    scheduled_at: str = Form(""),
     retry: str = Form(""),
 ):
     uid = current_user_id(request)
     content = content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="Content cannot be empty")
-    scheduled_at = scheduled_at.strip()
-    norm_dt = as_utc_naive(scheduled_at)
-    if not norm_dt:
-        raise HTTPException(status_code=400, detail="Please enter a valid scheduled date and time.")
-    normalized_scheduled_at = norm_dt.strftime("%Y-%m-%d %H:%M:%S")
+    raw_sched = scheduled_at.strip()
     should_retry = retry.strip().lower() in ("1", "true", "yes", "on")
 
     with get_db() as db:
         _require_reader(db, uid)
         row = db.execute(
-            "SELECT id, status, echo_id FROM queued_posts WHERE id = ? AND user_id = ?",
+            "SELECT id, status, echo_id, scheduled_at FROM queued_posts WHERE id = ? AND user_id = ?",
             (post_id, uid),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Queued post not found")
         if row["status"] not in ("queued", "draft", "failed"):
             raise HTTPException(status_code=400, detail="Cannot edit post that is already sending or completed")
+
+        if raw_sched:
+            norm_dt = as_utc_naive(raw_sched)
+            if not norm_dt:
+                raise HTTPException(status_code=400, detail="Please enter a valid scheduled date and time.")
+            normalized_scheduled_at = norm_dt.strftime("%Y-%m-%d %H:%M:%S")
+        elif row["status"] == "draft":
+            # Drafts may be edited without assigning or changing a schedule.
+            normalized_scheduled_at = timestamp_str(row["scheduled_at"])
+        else:
+            raise HTTPException(status_code=400, detail="Please enter a valid scheduled date and time.")
+
         if row["status"] == "failed" and should_retry:
             if row["echo_id"]:
                 db.execute(
@@ -2862,11 +2980,28 @@ def queue_edit(
                     WHERE id = ? AND user_id = ? AND status = 'failed'""",
                 (content, normalized_scheduled_at, post_id, uid),
             )
+            final_status = "queued"
+        elif row["status"] == "draft" and not raw_sched:
+            db.execute(
+                "UPDATE queued_posts SET content = ? WHERE id = ? AND user_id = ? AND status = 'draft'",
+                (content, post_id, uid),
+            )
+            final_status = "draft"
         else:
             db.execute(
                 "UPDATE queued_posts SET content = ?, scheduled_at = ? WHERE id = ? AND user_id = ? AND status IN ('queued', 'draft', 'failed')",
                 (content, normalized_scheduled_at, post_id, uid),
             )
+            final_status = row["status"]
+
+    if _wants_json(request):
+        return {
+            "success": True,
+            "id": post_id,
+            "content": content,
+            "scheduled_at": normalized_scheduled_at,
+            "status": final_status,
+        }
     return RedirectResponse(url="/queue", status_code=303)
 
 
@@ -2883,7 +3018,6 @@ def queue_reorder(request: Request, post_id: int, direction: str = Form(...)):
         if not cur:
             raise HTTPException(status_code=404, detail="Queued post not found")
 
-        cur_dest = f"{cur['destination_type']}:{cur['destination_id']}"
         if direction == "up":
             adj = db.execute(
                 """
@@ -2905,12 +3039,129 @@ def queue_reorder(request: Request, post_id: int, direction: str = Form(...)):
                 (uid, cur["destination_type"], cur["destination_id"], cur["scheduled_at"]),
             ).fetchone()
 
+        swapped = False
+        new_cur_sched = timestamp_str(cur["scheduled_at"])
+        other_id = None
+        new_adj_sched = None
         if adj:
             t1, t2 = cur["scheduled_at"], adj["scheduled_at"]
             db.execute("UPDATE queued_posts SET scheduled_at = ? WHERE id = ?", (t2, cur["id"]))
             db.execute("UPDATE queued_posts SET scheduled_at = ? WHERE id = ?", (t1, adj["id"]))
+            swapped = True
+            new_cur_sched = timestamp_str(t2)
+            other_id = adj["id"]
+            new_adj_sched = timestamp_str(t1)
 
+    if _wants_json(request):
+        return {
+            "success": True,
+            "swapped": swapped,
+            "id": post_id,
+            "scheduled_at": new_cur_sched,
+            "other_id": other_id,
+            "other_scheduled_at": new_adj_sched,
+        }
     return RedirectResponse(url="/queue", status_code=303)
+
+
+@app.post("/api/queue/bulk")
+def queue_bulk(request: Request, payload: dict = Body(...)):
+    """Run approve, retry, or cancel across multiple queued_posts owned by the current user."""
+    uid = current_user_id(request)
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid request body")
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ("approve", "retry", "cancel"):
+        raise HTTPException(status_code=400, detail="Invalid bulk action")
+    raw_ids = payload.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(status_code=400, detail="No post IDs provided")
+
+    post_ids: list[int] = []
+    seen: set[int] = set()
+    for item in raw_ids:
+        if isinstance(item, bool):
+            raise HTTPException(status_code=400, detail="Invalid post ID")
+        try:
+            pid = int(item)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid post ID")
+        if pid not in seen:
+            seen.add(pid)
+            post_ids.append(pid)
+
+    updated = 0
+    skipped = 0
+    items: list[dict] = []
+
+    with get_db() as db:
+        _require_reader(db, uid)
+        for pid in post_ids:
+            row = db.execute(
+                "SELECT id, status, destination_type, destination_id, echo_id, scheduled_at"
+                " FROM queued_posts WHERE id = ? AND user_id = ?",
+                (pid, uid),
+            ).fetchone()
+            if not row:
+                skipped += 1
+                continue
+
+            if action == "approve":
+                if row["status"] != "draft":
+                    skipped += 1
+                    continue
+                slot = next_free_slot(db, uid, row["destination_type"], row["destination_id"])
+                res = db.execute(
+                    "UPDATE queued_posts SET status = 'queued', scheduled_at = ?"
+                    " WHERE id = ? AND user_id = ? AND status = 'draft'",
+                    (slot, pid, uid),
+                )
+                if res.rowcount == 1:
+                    updated += 1
+                    items.append({"id": pid, "status": "queued", "scheduled_at": slot})
+                else:
+                    skipped += 1
+            elif action == "retry":
+                if row["status"] != "failed":
+                    skipped += 1
+                    continue
+                if row["echo_id"]:
+                    db.execute("DELETE FROM posted_items WHERE echo_id = ?", (row["echo_id"],))
+                res = db.execute(
+                    "UPDATE queued_posts SET status = 'queued', error_message = NULL, attempt_count = 0"
+                    " WHERE id = ? AND user_id = ? AND status = 'failed'",
+                    (pid, uid),
+                )
+                if res.rowcount == 1:
+                    updated += 1
+                    items.append({"id": pid, "status": "queued", "scheduled_at": timestamp_str(row["scheduled_at"])})
+                else:
+                    skipped += 1
+            elif action == "cancel":
+                if row["status"] not in ("queued", "failed", "draft"):
+                    skipped += 1
+                    continue
+                if row["echo_id"]:
+                    db.execute("DELETE FROM posted_items WHERE echo_id = ?", (row["echo_id"],))
+                    db.execute("DELETE FROM echoes WHERE id = ?", (row["echo_id"],))
+                res = db.execute(
+                    "UPDATE queued_posts SET status = 'cancelled'"
+                    " WHERE id = ? AND user_id = ? AND status IN ('queued', 'failed', 'draft')",
+                    (pid, uid),
+                )
+                if res.rowcount == 1:
+                    updated += 1
+                    items.append({"id": pid, "status": "cancelled"})
+                else:
+                    skipped += 1
+
+    return {
+        "success": True,
+        "action": action,
+        "updated": updated,
+        "skipped": skipped,
+        "items": items,
+    }
 
 
 @app.post("/api/queue/{post_id}/approve")
@@ -2949,7 +3200,7 @@ def queue_approve(
         if updated.rowcount != 1:
             raise HTTPException(status_code=409, detail="Post is no longer a draft")
 
-    if request.headers.get("accept", "").startswith("application/json"):
+    if _wants_json(request):
         return {"success": True, "scheduled_at": slot}
     return RedirectResponse(url="/queue", status_code=303)
 
@@ -2975,6 +3226,9 @@ def save_queue_settings(
     active_start: str = Form(""),
     active_end: str = Form(""),
     tz_offset_minutes: str = Form("0"),
+    tz_name: str = Form("", alias="timezone"),
+    active_days: list[str] = Form(default=[]),
+    active_days_present: str = Form(""),
     form_mode: str = Form(""),
 ):
     uid = current_user_id(request)
@@ -2991,6 +3245,34 @@ def save_queue_settings(
         raise HTTPException(status_code=400, detail="Invalid time zone offset. Please reload the page and try again.")
     tz_offset = max(-840, min(840, tz_offset))
 
+    stored_tz = tz_name.strip()
+    if stored_tz and stored_tz not in _ALL_VALID_TIMEZONES:
+        raise HTTPException(status_code=400, detail="Invalid IANA timezone")
+
+    # Parse ISO weekday mask (1=Mon..7=Sun). Accepts repeated fields or CSV.
+    raw_day_tokens: list[str] = []
+    for entry in active_days:
+        for tok in str(entry).split(","):
+            t = tok.strip()
+            if t:
+                raw_day_tokens.append(t)
+
+    if raw_day_tokens:
+        parsed_days: set[int] = set()
+        for tok in raw_day_tokens:
+            try:
+                d = int(tok)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid active_days")
+            if not (1 <= d <= 7):
+                raise HTTPException(status_code=400, detail="Invalid active_days")
+            parsed_days.add(d)
+        stored_active_days = ",".join(str(d) for d in sorted(parsed_days))
+    elif active_days_present.strip() == "1":
+        raise HTTPException(status_code=400, detail="Select at least one active weekday")
+    else:
+        stored_active_days = "1,2,3,4,5,6,7"
+
     start_s = active_start.strip()
     end_s = active_end.strip()
     enabled_s = active_hours_enabled.strip().lower()
@@ -3006,12 +3288,17 @@ def save_queue_settings(
         end_mins = _parse_hhmm_minutes(end_s)
         if start_mins is None or end_mins is None:
             raise HTTPException(status_code=400, detail="Invalid active hours HH:MM")
-        utc_start = (start_mins + tz_offset) % 1440
-        utc_end = (end_mins + tz_offset) % 1440
-        stored_active_hours = (
-            f"{utc_start // 60:02d}:{utc_start % 60:02d}-"
-            f"{utc_end // 60:02d}:{utc_end % 60:02d}"
-        )
+        if stored_tz:
+            # Store local wall-clock window alongside IANA timezone for DST-safe scheduling.
+            stored_active_hours = f"{start_s}-{end_s}"
+        else:
+            # Legacy clients without an explicit IANA timezone submit browser offset.
+            utc_start = (start_mins + tz_offset) % 1440
+            utc_end = (end_mins + tz_offset) % 1440
+            stored_active_hours = (
+                f"{utc_start // 60:02d}:{utc_start % 60:02d}-"
+                f"{utc_end // 60:02d}:{utc_end % 60:02d}"
+            )
 
     with get_db() as db:
         _require_reader(db, uid)
@@ -3020,15 +3307,29 @@ def save_queue_settings(
             raise HTTPException(status_code=400, detail="Please select a valid connected destination.")
         db.execute(
             """
-            INSERT INTO queue_settings (user_id, destination_key, queue_interval_minutes, queue_active_hours)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO queue_settings (
+                user_id, destination_key, queue_interval_minutes,
+                queue_active_hours, timezone, active_days
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (user_id, destination_key) DO UPDATE SET
                 queue_interval_minutes = excluded.queue_interval_minutes,
-                queue_active_hours = excluded.queue_active_hours
+                queue_active_hours = excluded.queue_active_hours,
+                timezone = excluded.timezone,
+                active_days = excluded.active_days
             """,
-            (uid, dest_key, interval, stored_active_hours),
+            (uid, dest_key, interval, stored_active_hours, stored_tz, stored_active_days),
         )
 
+    if _wants_json(request):
+        return {
+            "success": True,
+            "destination_key": dest_key,
+            "queue_interval_minutes": interval,
+            "queue_active_hours": stored_active_hours,
+            "timezone": stored_tz,
+            "active_days": stored_active_days,
+        }
     return RedirectResponse(url="/queue?status=saved", status_code=303)
 
 

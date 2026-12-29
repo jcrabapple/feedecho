@@ -2326,6 +2326,8 @@ async function queuePostNow(postId, btn) {
                     }
                 }
             }
+            queueRefreshCountsAndFilters(false);
+            showQueueBanner('Post dispatched successfully' + (data.post_url ? ' — view in History' : ''));
             readerToast('Post dispatched successfully' + (data.post_url ? ' — view in History' : ''));
         } else {
             showStatus(btn, getActionErrorMessage(resp, data, 'Post failed'), 'error');
@@ -2333,6 +2335,14 @@ async function queuePostNow(postId, btn) {
     } catch (e) {
         showStatus(btn, 'Request failed: ' + e.message, 'error');
     }
+}
+
+function showQueueBanner(message, isError = false) {
+    const el = document.getElementById('queue-inline-banner');
+    if (!el) return;
+    el.className = isError ? 'flash flash-error' : 'flash flash-ok';
+    el.textContent = message;
+    el.hidden = false;
 }
 
 let _queueEditOpener = null;
@@ -2376,12 +2386,195 @@ function _dateToUtcSql(d) {
     );
 }
 
+function _sqlUtcToIso(sqlStr) {
+    const s = (sqlStr || '').trim();
+    if (!s) return '';
+    if (s.includes('T')) return s.endsWith('Z') ? s : s + 'Z';
+    return s.replace(' ', 'T') + 'Z';
+}
+
+function _queueUpdateRowScheduled(row, sqlStr) {
+    const s = (sqlStr || '').trim();
+    const iso = _sqlUtcToIso(s);
+    row.dataset.scheduledUtc = s;
+    row.dataset.scheduledIso = iso;
+    const cell = row.querySelector('.queue-scheduled-cell');
+    if (!cell) return;
+    if (row.dataset.status === 'draft' || !s) {
+        cell.innerHTML = '<small>—</small>';
+    } else {
+        const small = document.createElement('small');
+        const timeEl = document.createElement('time');
+        timeEl.className = 'local-time';
+        timeEl.setAttribute('datetime', iso);
+        timeEl.textContent = `${s} UTC`;
+        small.appendChild(timeEl);
+        cell.innerHTML = '';
+        cell.appendChild(small);
+        if (typeof formatLocalTimes === 'function') formatLocalTimes();
+    }
+}
+
+function _queueUpdateRowStatusAndActions(row) {
+    const postId = row.dataset.postId;
+    const status = row.dataset.status || 'queued';
+    const errMsg = (row.dataset.error || '').trim();
+
+    const statusCell = row.querySelector('td[data-label="Status"], .queue-status-cell');
+    if (statusCell) {
+        statusCell.innerHTML = '';
+        const stack = document.createElement('span');
+        stack.className = 'cell-stack';
+        const badge = document.createElement('span');
+        let badgeCls = 'badge-muted';
+        if (status === 'queued' || status === 'draft') badgeCls = 'badge-info';
+        else if (status === 'sending') badgeCls = 'badge-warning';
+        else if (status === 'failed') badgeCls = 'badge-danger';
+        badge.className = `badge ${badgeCls}`;
+        badge.textContent = status;
+        stack.appendChild(badge);
+        if (status === 'failed' && errMsg) {
+            stack.appendChild(document.createElement('br'));
+            const sm = document.createElement('small');
+            sm.className = 'queue-error-text';
+            sm.style.color = 'var(--text-muted)';
+            sm.textContent = errMsg;
+            stack.appendChild(sm);
+        }
+        statusCell.appendChild(stack);
+    }
+
+    const actionCell = row.querySelector('td.action-cell');
+    if (!actionCell) return;
+    const makeForm = (action, url, btnText, btnCls, extraHtml = '', confirmMsg = '') => {
+        const f = document.createElement('form');
+        f.method = 'post';
+        f.action = url;
+        f.className = 'inline queue-action-form';
+        f.dataset.queueAction = action;
+        f.dataset.postId = postId;
+        if (confirmMsg) f.dataset.confirmMsg = confirmMsg;
+        if (extraHtml) f.innerHTML = extraHtml;
+        const b = document.createElement('button');
+        b.type = 'submit';
+        b.className = btnCls;
+        b.textContent = btnText;
+        f.appendChild(b);
+        return f;
+    };
+
+    actionCell.innerHTML = '';
+    if (status === 'failed') {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn-sm queue-edit-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.onclick = function () { openQueueEdit(Number(postId), this); };
+        actionCell.appendChild(editBtn);
+        actionCell.appendChild(makeForm('retry', `/api/queue/${postId}/retry`, 'Retry', 'btn-sm'));
+    } else {
+        if (status === 'draft') {
+            actionCell.appendChild(makeForm('approve', `/api/queue/${postId}/approve`, 'Approve & Schedule', 'btn-sm btn-primary'));
+        }
+        if (status === 'queued' || status === 'draft') {
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn-sm queue-edit-btn';
+            editBtn.textContent = 'Edit';
+            editBtn.onclick = function () { openQueueEdit(Number(postId), this); };
+            actionCell.appendChild(editBtn);
+        }
+        const postNowBtn = document.createElement('button');
+        postNowBtn.type = 'button';
+        postNowBtn.className = 'btn-sm';
+        postNowBtn.textContent = 'Post now';
+        postNowBtn.onclick = function () { withBusy(this, () => queuePostNow(Number(postId), this)); };
+        actionCell.appendChild(postNowBtn);
+
+        if (status === 'queued') {
+            const upForm = document.createElement('form');
+            upForm.method = 'post';
+            upForm.action = `/api/queue/${postId}/reorder`;
+            upForm.className = 'inline queue-action-form';
+            upForm.dataset.queueAction = 'reorder';
+            upForm.dataset.postId = postId;
+            upForm.innerHTML = '<input type="hidden" name="direction" value="up"><button class="btn-sm" type="submit" aria-label="Move earlier" title="Move earlier"><span aria-hidden="true">&uarr;</span></button>';
+            actionCell.appendChild(upForm);
+
+            const downForm = document.createElement('form');
+            downForm.method = 'post';
+            downForm.action = `/api/queue/${postId}/reorder`;
+            downForm.className = 'inline queue-action-form';
+            downForm.dataset.queueAction = 'reorder';
+            downForm.dataset.postId = postId;
+            downForm.innerHTML = '<input type="hidden" name="direction" value="down"><button class="btn-sm" type="submit" aria-label="Move later" title="Move later"><span aria-hidden="true">&darr;</span></button>';
+            actionCell.appendChild(downForm);
+        }
+    }
+
+    const confirmMsg = status === 'failed' ? 'Remove this failed post?' : 'Cancel this queued post?';
+    actionCell.appendChild(makeForm('cancel', `/api/queue/${postId}/cancel`, 'Remove', 'btn-sm btn-danger', '', confirmMsg));
+}
+
+function updateQueueEditCounter() {
+    const contentEl = document.getElementById('queue-edit-content');
+    const form = document.getElementById('queue-edit-form');
+    const counterEl = document.getElementById('queue-edit-counter');
+    const warnEl = document.getElementById('queue-edit-overlimit-warning');
+    if (!contentEl || !form || !counterEl) return;
+
+    const text = contentEl.value || '';
+    const destType = (form.dataset.destType || '').toLowerCase();
+    const limitRaw = form.dataset.destLimit || '';
+    const destLabel = form.dataset.destLabel || destType || 'this destination';
+    const isBluesky = destType === 'bluesky';
+    const count = isBluesky ? readerCountGraphemes(text) : text.length;
+    const unit = isBluesky ? 'graphemes' : 'characters';
+
+    if (limitRaw) {
+        const limit = parseInt(limitRaw, 10);
+        counterEl.textContent = `${count}/${limit} ${unit}`;
+        const over = !isNaN(limit) && count > limit;
+        counterEl.classList.toggle('is-over', over);
+        if (warnEl) {
+            if (over) {
+                warnEl.textContent = `Over limit for ${destLabel} (${count}/${limit} ${unit}) — post may be rejected or truncated.`;
+                warnEl.hidden = false;
+            } else {
+                warnEl.textContent = '';
+                warnEl.hidden = true;
+            }
+        }
+    } else {
+        counterEl.textContent = `${count} ${unit}`;
+        counterEl.classList.remove('is-over');
+        if (warnEl) {
+            warnEl.textContent = '';
+            warnEl.hidden = true;
+        }
+    }
+}
+
 function updateQueueEditPreview() {
     const localInput = document.getElementById('queue-edit-local-dt');
     const utcInput = document.getElementById('queue-edit-utc-dt');
     const preview = document.getElementById('queue-edit-tz-preview');
+    const form = document.getElementById('queue-edit-form');
     if (!localInput || !utcInput) return false;
-    const d = _parseDatetimeLocal(localInput.value);
+
+    const isDraft = form && form.dataset.postStatus === 'draft';
+    const rawVal = (localInput.value || '').trim();
+    if (!rawVal) {
+        utcInput.value = '';
+        if (isDraft) {
+            if (preview) preview.textContent = 'Leave blank to keep as draft';
+            return true;
+        }
+        if (preview) preview.textContent = 'Select a valid local date and time.';
+        return false;
+    }
+
+    const d = _parseDatetimeLocal(rawVal);
     if (!d) {
         utcInput.value = '';
         if (preview) preview.textContent = 'Select a valid local date and time.';
@@ -2403,13 +2596,22 @@ function openQueueEdit(postId, btn) {
     if (!row || !dlg || !form) return;
     _queueEditOpener = btn || null;
 
+    const status = row.dataset.status || 'queued';
+    const isFailed = status === 'failed';
+    const isDraft = status === 'draft';
+
     form.action = `/api/queue/${postId}/edit`;
-    const isFailed = row.dataset.status === 'failed';
+    form.dataset.postId = String(postId);
+    form.dataset.postStatus = status;
+    form.dataset.destType = row.dataset.destType || '';
+    form.dataset.destLimit = row.dataset.limit || '';
+    form.dataset.destLabel = row.dataset.destination || '';
+
     const titleEl = document.getElementById('queue-edit-title');
     if (titleEl) {
         titleEl.textContent = isFailed
             ? 'Edit failed post'
-            : (row.dataset.status === 'draft' ? 'Edit draft post' : 'Edit queued post');
+            : (isDraft ? 'Edit draft post' : 'Edit queued post');
     }
     const subEl = document.getElementById('queue-edit-subtitle');
     if (subEl) {
@@ -2439,15 +2641,24 @@ function openQueueEdit(postId, btn) {
         contentEl.value = row.dataset.content || '';
     }
 
+    const optLabel = document.getElementById('queue-edit-dt-optional');
+    if (optLabel) optLabel.hidden = !isDraft;
+
     const localInput = document.getElementById('queue-edit-local-dt');
-    let d = row.dataset.scheduledIso ? new Date(row.dataset.scheduledIso) : null;
-    if (!d || isNaN(d.getTime())) {
-        d = new Date();
-        d.setSeconds(0, 0);
-    }
     if (localInput) {
-        localInput.value = _dateToDatetimeLocal(d);
+        localInput.required = !isDraft;
+        if (isDraft) {
+            localInput.value = '';
+        } else {
+            let d = row.dataset.scheduledIso ? new Date(row.dataset.scheduledIso) : null;
+            if (!d || isNaN(d.getTime())) {
+                d = new Date();
+                d.setSeconds(0, 0);
+            }
+            localInput.value = _dateToDatetimeLocal(d);
+        }
     }
+    updateQueueEditCounter();
     updateQueueEditPreview();
     dlg.showModal();
     if (contentEl) contentEl.focus();
@@ -2463,6 +2674,300 @@ function syncQueueEditSubmit(form) {
     const contentEl = form.querySelector('textarea[name="content"]');
     if (!contentEl || !contentEl.value.trim()) return false;
     return true;
+}
+
+async function submitQueueEditForm(event, form) {
+    if (!syncQueueEditSubmit(form)) {
+        if (event) event.preventDefault();
+        return false;
+    }
+    if (!event) return true;
+    event.preventDefault();
+
+    const postId = form.dataset.postId;
+    const formData = new FormData(form);
+    if (event.submitter && event.submitter.name) {
+        formData.set(event.submitter.name, event.submitter.value);
+    }
+
+    const saveBtn = document.getElementById('queue-edit-save');
+    const saveRetryBtn = document.getElementById('queue-edit-save-retry');
+    if (saveBtn) saveBtn.disabled = true;
+    if (saveRetryBtn) saveRetryBtn.disabled = true;
+
+    try {
+        const resp = await fetch(form.action, {
+            method: 'POST',
+            body: formData,
+            headers: { Accept: 'application/json' },
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            const errEl = document.getElementById('queue-edit-error');
+            const msg = getActionErrorMessage(resp, data, 'Failed to save changes');
+            if (errEl) {
+                errEl.textContent = msg;
+                errEl.hidden = false;
+            }
+            return false;
+        }
+        const row = document.getElementById(`queue-row-${postId}`);
+        if (row) {
+            row.dataset.content = data.content || '';
+            const contentP = row.querySelector('td[data-label="Content"] p, .queue-content-cell p');
+            if (contentP) contentP.textContent = data.content || '';
+            if (data.status) {
+                row.dataset.status = data.status;
+                if (data.status !== 'failed') row.dataset.error = '';
+            }
+            _queueUpdateRowScheduled(row, data.scheduled_at || '');
+            _queueUpdateRowStatusAndActions(row);
+        }
+        closeQueueEdit();
+        queueRefreshCountsAndFilters(false);
+        showQueueBanner(data.status === 'queued' && formData.get('retry') === '1'
+            ? 'Post updated and queued for retry.'
+            : 'Post updated.');
+    } catch (e) {
+        const errEl = document.getElementById('queue-edit-error');
+        if (errEl) {
+            errEl.textContent = 'Request failed: ' + e.message;
+            errEl.hidden = false;
+        }
+    } finally {
+        if (saveBtn) saveBtn.disabled = false;
+        if (saveRetryBtn) saveRetryBtn.disabled = false;
+    }
+    return false;
+}
+
+function queueGetActiveFilter() {
+    const activeTab = document.querySelector('.queue-status-tab.is-active');
+    return activeTab ? (activeTab.dataset.filterStatus || 'all') : 'all';
+}
+
+function queueSyncSelectionUI() {
+    const tbody = document.getElementById('queue-tbody');
+    const selectAll = document.getElementById('queue-select-all');
+    const bulkBar = document.getElementById('queue-bulk-bar');
+    const countBadge = document.getElementById('queue-bulk-count');
+    const countLabel = document.getElementById('queue-bulk-label');
+    if (!tbody) return;
+
+    const visibleChecks = [];
+    const checkedVisible = [];
+    tbody.querySelectorAll('tr').forEach((row) => {
+        const cb = row.querySelector('.queue-row-check');
+        if (!cb) return;
+        if (row.hidden) {
+            cb.checked = false;
+            row.classList.remove('is-selected');
+            return;
+        }
+        visibleChecks.push(cb);
+        row.classList.toggle('is-selected', cb.checked);
+        if (cb.checked) checkedVisible.push(cb);
+    });
+
+    if (selectAll) {
+        selectAll.checked = visibleChecks.length > 0 && checkedVisible.length === visibleChecks.length;
+        selectAll.indeterminate = checkedVisible.length > 0 && checkedVisible.length < visibleChecks.length;
+    }
+    if (bulkBar) {
+        bulkBar.hidden = checkedVisible.length === 0;
+    }
+    if (countBadge) countBadge.textContent = String(checkedVisible.length);
+    if (countLabel) countLabel.textContent = `${checkedVisible.length} selected`;
+}
+
+function queueRefreshCountsAndFilters(updateUrl = false) {
+    const tbody = document.getElementById('queue-tbody');
+    if (!tbody) return;
+
+    const counts = { all: 0, draft: 0, queued: 0, failed: 0, sending: 0 };
+    const filterStatus = queueGetActiveFilter();
+    const destSelect = document.getElementById('queue-dest-filter');
+    const filterDest = destSelect ? destSelect.value : '';
+
+    let visibleCount = 0;
+    tbody.querySelectorAll('tr').forEach((row) => {
+        const st = row.dataset.status || '';
+        const dk = row.dataset.destKey || '';
+        counts.all += 1;
+        if (Object.prototype.hasOwnProperty.call(counts, st)) {
+            counts[st] += 1;
+        }
+        const matchStatus = filterStatus === 'all' || st === filterStatus;
+        const matchDest = !filterDest || dk === filterDest;
+        row.hidden = !(matchStatus && matchDest);
+        if (!row.hidden) visibleCount += 1;
+    });
+
+    const totalPill = document.getElementById('queue-total-pill');
+    if (totalPill) totalPill.textContent = String(counts.all);
+    document.querySelectorAll('.queue-tab-count').forEach((el) => {
+        const key = el.dataset.countFor;
+        if (key && Object.prototype.hasOwnProperty.call(counts, key)) {
+            el.textContent = String(counts[key]);
+        }
+    });
+
+    const emptyMsg = document.getElementById('queue-filter-empty');
+    if (emptyMsg) {
+        emptyMsg.hidden = !(counts.all > 0 && visibleCount === 0);
+    }
+
+    if (updateUrl && window.location.pathname === '/queue' && window.history && history.replaceState) {
+        const url = new URL(window.location.href);
+        if (filterStatus && filterStatus !== 'all') {
+            url.searchParams.set('filter', filterStatus);
+        } else {
+            url.searchParams.delete('filter');
+        }
+        if (filterDest) {
+            url.searchParams.set('dest', filterDest);
+        } else {
+            url.searchParams.delete('dest');
+        }
+        history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
+    }
+
+    queueSyncSelectionUI();
+}
+
+async function queueRunBulkAction(action, btn) {
+    const tbody = document.getElementById('queue-tbody');
+    if (!tbody) return;
+    const ids = [];
+    tbody.querySelectorAll('tr:not([hidden]) .queue-row-check:checked').forEach((cb) => {
+        const idNum = parseInt(cb.value, 10);
+        if (!isNaN(idNum)) ids.push(idNum);
+    });
+    if (ids.length === 0) return;
+
+    if (action === 'cancel') {
+        const msg = ids.length === 1
+            ? 'Cancel/remove 1 selected post?'
+            : `Cancel/remove ${ids.length} selected posts?`;
+        const ok = await feConfirm({
+            title: 'Remove selected posts?',
+            message: msg,
+            confirmLabel: 'Remove',
+            danger: true,
+        });
+        if (!ok) return;
+    }
+
+    const actionBtns = document.querySelectorAll('#queue-bulk-bar button[data-bulk-action]');
+    actionBtns.forEach((b) => { b.disabled = true; });
+    try {
+        const resp = await fetch('/api/queue/bulk', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+            },
+            body: JSON.stringify({ action, ids }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            showQueueBanner(getActionErrorMessage(resp, data, 'Bulk action failed'), true);
+            return;
+        }
+        (data.items || []).forEach((item) => {
+            const row = document.getElementById(`queue-row-${item.id}`);
+            if (!row) return;
+            if (item.status === 'cancelled') {
+                row.remove();
+            } else {
+                row.dataset.status = item.status;
+                row.dataset.error = '';
+                _queueUpdateRowScheduled(row, item.scheduled_at || row.dataset.scheduledUtc || '');
+                _queueUpdateRowStatusAndActions(row);
+                const cb = row.querySelector('.queue-row-check');
+                if (cb) cb.checked = false;
+            }
+        });
+        queueRefreshCountsAndFilters(false);
+        const verb = action === 'approve' ? 'Approved' : (action === 'retry' ? 'Retried' : 'Cancelled');
+        const skippedSuffix = data.skipped > 0 ? ` (${data.skipped} skipped)` : '';
+        showQueueBanner(`${verb} ${data.updated} post${data.updated === 1 ? '' : 's'}${skippedSuffix}.`);
+    } catch (e) {
+        showQueueBanner('Bulk request failed: ' + e.message, true);
+    } finally {
+        actionBtns.forEach((b) => { b.disabled = false; });
+    }
+}
+
+async function _handleQueueRowActionSubmit(event) {
+    const form = event.target.closest('form.queue-action-form');
+    if (!form) return;
+    event.preventDefault();
+
+    const action = form.dataset.queueAction;
+    const postId = form.dataset.postId;
+    if (action === 'cancel' && form.dataset.confirmMsg) {
+        const ok = await feConfirm({
+            title: form.dataset.confirmMsg,
+            message: 'This post will be removed from the queue.',
+            confirmLabel: 'Remove',
+            danger: true,
+        });
+        if (!ok) return;
+    }
+
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+        const resp = await fetch(form.action, {
+            method: 'POST',
+            body: new FormData(form),
+            headers: { Accept: 'application/json' },
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            showQueueBanner(getActionErrorMessage(resp, data, 'Action failed'), true);
+            return;
+        }
+        const row = document.getElementById(`queue-row-${postId}`);
+        if (action === 'cancel') {
+            if (row) row.remove();
+            showQueueBanner('Post removed from queue.');
+        } else if (action === 'approve' && row) {
+            row.dataset.status = 'queued';
+            row.dataset.error = '';
+            _queueUpdateRowScheduled(row, data.scheduled_at || '');
+            _queueUpdateRowStatusAndActions(row);
+            showQueueBanner('Post approved and scheduled.');
+        } else if (action === 'retry' && row) {
+            row.dataset.status = 'queued';
+            row.dataset.error = '';
+            _queueUpdateRowScheduled(row, data.scheduled_at || row.dataset.scheduledUtc || '');
+            _queueUpdateRowStatusAndActions(row);
+            showQueueBanner('Post queued for retry.');
+        } else if (action === 'reorder' && row && data.swapped && data.other_id) {
+            const otherRow = document.getElementById(`queue-row-${data.other_id}`);
+            _queueUpdateRowScheduled(row, data.scheduled_at || '');
+            if (otherRow) {
+                _queueUpdateRowScheduled(otherRow, data.other_scheduled_at || '');
+                const parent = row.parentNode;
+                if (parent && parent === otherRow.parentNode) {
+                    const dir = form.querySelector('input[name="direction"]')?.value;
+                    if (dir === 'up') {
+                        parent.insertBefore(row, otherRow);
+                    } else {
+                        parent.insertBefore(otherRow, row);
+                    }
+                }
+            }
+            showQueueBanner('Queue order updated.');
+        }
+        queueRefreshCountsAndFilters(false);
+    } catch (e) {
+        showQueueBanner('Request failed: ' + e.message, true);
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+    }
 }
 
 function _utcHmToLocal(hm, tzOffsetMins) {
@@ -2481,19 +2986,34 @@ function _localHmToUtc(hm, tzOffsetMins) {
     return _pad2(Math.floor(utcMins / 60)) + ':' + _pad2(utcMins % 60);
 }
 
+const _QUEUE_DAY_NAMES = { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 7: 'Sun' };
+
+function _formatActiveDaysSummary(dayNums) {
+    if (!dayNums || dayNums.length === 0 || dayNums.length === 7) return 'Daily';
+    const sorted = [...dayNums].sort((a, b) => a - b);
+    if (sorted.join(',') === '1,2,3,4,5') return 'Mon–Fri';
+    if (sorted.join(',') === '6,7') return 'Sat–Sun';
+    return sorted.map((d) => _QUEUE_DAY_NAMES[d] || '').filter(Boolean).join(', ');
+}
+
 function initQueuePage() {
     if (window.location.pathname === '/queue' && window.history && history.replaceState) {
         const url = new URL(window.location.href);
-        if (url.searchParams.has('status')) {
+        if (url.searchParams.get('status') === 'saved') {
             url.searchParams.delete('status');
             history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
         }
     }
 
+    // Edit modal listeners
     const editLocalInput = document.getElementById('queue-edit-local-dt');
     if (editLocalInput) {
         editLocalInput.addEventListener('input', updateQueueEditPreview);
         editLocalInput.addEventListener('change', updateQueueEditPreview);
+    }
+    const editContentEl = document.getElementById('queue-edit-content');
+    if (editContentEl) {
+        editContentEl.addEventListener('input', updateQueueEditCounter);
     }
     const editDlg = document.getElementById('queue-edit-dialog');
     if (editDlg) {
@@ -2505,26 +3025,87 @@ function initQueuePage() {
         });
     }
 
+    // Filter tabs & destination filter dropdown
+    document.querySelectorAll('.queue-status-tab').forEach((tab) => {
+        tab.addEventListener('click', () => {
+            document.querySelectorAll('.queue-status-tab').forEach((t) => {
+                const active = t === tab;
+                t.classList.toggle('is-active', active);
+                t.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            queueRefreshCountsAndFilters(true);
+        });
+    });
+
+    const destFilter = document.getElementById('queue-dest-filter');
+    if (destFilter) {
+        destFilter.addEventListener('change', () => {
+            queueRefreshCountsAndFilters(true);
+        });
+    }
+
+    // Selection checkboxes & bulk toolbar
+    const selectAll = document.getElementById('queue-select-all');
+    if (selectAll) {
+        selectAll.addEventListener('change', () => {
+            const tbody = document.getElementById('queue-tbody');
+            if (!tbody) return;
+            tbody.querySelectorAll('tr:not([hidden]) .queue-row-check').forEach((cb) => {
+                cb.checked = selectAll.checked;
+            });
+            queueSyncSelectionUI();
+        });
+    }
+
+    const tbody = document.getElementById('queue-tbody');
+    if (tbody) {
+        tbody.addEventListener('change', (e) => {
+            if (e.target && e.target.classList.contains('queue-row-check')) {
+                queueSyncSelectionUI();
+            }
+        });
+        tbody.addEventListener('submit', _handleQueueRowActionSubmit);
+        queueRefreshCountsAndFilters(false);
+    }
+
+    document.querySelectorAll('#queue-bulk-bar button[data-bulk-action]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            queueRunBulkAction(btn.dataset.bulkAction, btn);
+        });
+    });
+
+    // Cadence forms (IANA timezone + weekdays + active hours)
     document.querySelectorAll('form.queue-cadence-form').forEach((form) => {
         const tzInput = form.querySelector('input[name="tz_offset_minutes"]');
+        const tzSelect = form.querySelector('select[name="timezone"]');
         const enabledBox = form.querySelector('input[name="active_hours_enabled"]');
         const startInput = form.querySelector('input[name="active_start"]');
         const endInput = form.querySelector('input[name="active_end"]');
         const previewEl = form.querySelector('.queue-cadence-preview');
         const utcWindow = (form.dataset.utcWindow || '').trim();
+        const savedTz = (form.dataset.timezone || '').trim();
         const tzOffset = new Date().getTimezoneOffset();
 
         if (tzInput) tzInput.value = String(tzOffset);
         const winMatch = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(utcWindow);
         if (winMatch) {
             if (enabledBox) enabledBox.checked = true;
-            if (startInput) startInput.value = _utcHmToLocal(winMatch[1], tzOffset);
-            if (endInput) endInput.value = _utcHmToLocal(winMatch[2], tzOffset);
+            if (savedTz) {
+                // Saved with an explicit IANA timezone: values are already local wall-clock.
+                if (startInput) startInput.value = winMatch[1];
+                if (endInput) endInput.value = winMatch[2];
+            } else {
+                // Legacy UTC window: hydrate to browser local time.
+                if (startInput) startInput.value = _utcHmToLocal(winMatch[1], tzOffset);
+                if (endInput) endInput.value = _utcHmToLocal(winMatch[2], tzOffset);
+            }
         } else {
             if (enabledBox) enabledBox.checked = false;
             if (startInput && !startInput.value) startInput.value = '09:00';
             if (endInput && !endInput.value) endInput.value = '21:00';
         }
+
+        const dayCheckboxes = Array.from(form.querySelectorAll('input[name="active_days"]'));
 
         const syncState = () => {
             const curOffset = new Date().getTimezoneOffset();
@@ -2538,19 +3119,30 @@ function initQueuePage() {
                 endInput.disabled = !on;
                 endInput.required = on;
             }
+            const activeDays = [];
+            dayCheckboxes.forEach((cb) => {
+                const lbl = cb.closest('.queue-weekday-btn');
+                if (lbl) lbl.classList.toggle('is-active', cb.checked);
+                if (cb.checked) activeDays.push(Number(cb.value));
+            });
             if (previewEl) {
+                const daysText = _formatActiveDaysSummary(activeDays);
+                const tzLabel = tzSelect ? tzSelect.value : 'UTC';
                 if (!on) {
-                    previewEl.textContent = '24h (posts any hour)';
+                    previewEl.textContent = `24h (${daysText}, ${tzLabel})`;
                 } else {
-                    const uStart = _localHmToUtc(startInput ? startInput.value : '', curOffset);
-                    const uEnd = _localHmToUtc(endInput ? endInput.value : '', curOffset);
-                    previewEl.textContent = (uStart && uEnd) ? `UTC window: ${uStart}–${uEnd}` : '';
+                    const sVal = startInput ? startInput.value : '';
+                    const eVal = endInput ? endInput.value : '';
+                    previewEl.textContent = (sVal && eVal)
+                        ? `${sVal}–${eVal} ${tzLabel} · ${daysText}`
+                        : '';
                 }
             }
         };
 
         syncState();
         if (enabledBox) enabledBox.addEventListener('change', syncState);
+        if (tzSelect) tzSelect.addEventListener('change', syncState);
         if (startInput) {
             startInput.addEventListener('input', syncState);
             startInput.addEventListener('change', syncState);
@@ -2559,6 +3151,15 @@ function initQueuePage() {
             endInput.addEventListener('input', syncState);
             endInput.addEventListener('change', syncState);
         }
+        dayCheckboxes.forEach((cb) => {
+            cb.addEventListener('change', () => {
+                // Keep at least one weekday selected.
+                if (!dayCheckboxes.some((other) => other.checked)) {
+                    cb.checked = true;
+                }
+                syncState();
+            });
+        });
         form.addEventListener('submit', syncState);
     });
 

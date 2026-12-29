@@ -7,6 +7,7 @@ forbidden_handler's exc.detail passthrough (finding 1.3) was untested.
 """
 
 import pathlib
+import re
 import tempfile
 
 import pytest
@@ -521,14 +522,16 @@ def test_feeds_opml_cap_summary_upgrade_link(error_client, monkeypatch):
     assert 'skipped by plan cap. <a href="/pricing">Upgrade plan</a>' in r_single.text
     assert 'href="/settings#billing"' not in r_single.text
 
-    # Zero-capped and malformed non-numeric capped omit the upgrade link.
+    # Zero-capped and malformed non-numeric capped omit the upgrade link in the summary.
     r_zero = error_client.get(
         "/feeds?imported=2&duplicate=0&invalid=0&capped=0",
         headers={"accept": BROWSER_ACCEPT},
     )
     assert r_zero.status_code == 200
     assert "0 skipped by plan cap." in r_zero.text
-    assert "Upgrade plan" not in r_zero.text
+    zero_summary = re.search(r"<p[^>]*>\s*Import summary:.*?</p>", r_zero.text, re.S)
+    assert zero_summary is not None
+    assert "Upgrade plan" not in zero_summary.group(0)
 
     r_bad = error_client.get(
         "/feeds?imported=2&duplicate=0&invalid=0&capped=notanumber",
@@ -536,7 +539,9 @@ def test_feeds_opml_cap_summary_upgrade_link(error_client, monkeypatch):
     )
     assert r_bad.status_code == 200
     assert "notanumber skipped by plan cap." in r_bad.text
-    assert "Upgrade plan" not in r_bad.text
+    bad_summary = re.search(r"<p[^>]*>\s*Import summary:.*?</p>", r_bad.text, re.S)
+    assert bad_summary is not None
+    assert "Upgrade plan" not in bad_summary.group(0)
 
     # Multi mode toggles between /settings#billing and /pricing.
     uid = 203

@@ -1043,7 +1043,8 @@ class TestWebhookRoutes:
         r = multi_client.get("/echoes")
         assert r.status_code == 200
         assert 'optgroup label="Webhook"' in r.text
-        assert 'value="webhook:' in r.text
+        assert 'data-dest-type="webhook"' in r.text
+        assert 'value="webhook:1"' in r.text
 
     def test_add_echo_with_webhook_destination(self, multi_client):
         multi_client.post(

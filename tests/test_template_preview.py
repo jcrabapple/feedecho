@@ -719,6 +719,7 @@ function makeEl(tag, opts = {}) {
             dispatchDoc(ev.type, ev);
             return true;
         },
+        addEventListener() {},
         matches(sel) {
             return sel.split(',').map(s => s.trim()).some((part) => {
                 if (part === 'textarea[name="template"]') return el.tagName === 'TEXTAREA' && el.name === 'template';
@@ -727,6 +728,8 @@ function makeEl(tag, opts = {}) {
                 if (part === 'input[name="filter_keywords"]') return el.tagName === 'INPUT' && el.name === 'filter_keywords';
                 if (part === 'select[name="feed_id"]') return el.tagName === 'SELECT' && el.name === 'feed_id';
                 if (part === 'select[name="destination_type"]') return el.tagName === 'SELECT' && el.name === 'destination_type';
+                if (part === 'input[name="destinations"]') return el.tagName === 'INPUT' && el.name === 'destinations';
+                if (part === 'input[name="destinations"]:checked') return el.tagName === 'INPUT' && el.name === 'destinations' && el.checked;
                 if (part === 'select[name="delivery_mode"]') return el.tagName === 'SELECT' && el.name === 'delivery_mode';
                 if (part === 'select[name="filter_mode"]') return el.tagName === 'SELECT' && el.name === 'filter_mode';
                 if (part === 'option[value="digest"]') return el.tagName === 'OPTION' && el.value === 'digest';
@@ -781,16 +784,18 @@ function reg(el) {
     return el;
 }
 
-// Build unified Echo drawer form DOM
-const createForm = makeEl('form', { classes: ['echo-form'] });
+// Build Create Echo form DOM
+const createForm = reg(makeEl('form', { id: 'echo-editor-form', classes: ['echo-form'] }));
 const feedSelect = makeEl('select', { name: 'feed_id', value: '1' });
-const destTypeInput = reg(makeEl('input', { id: 'destination-type', name: 'destination_type', value: 'mastodon' }));
-const destIdInput = reg(makeEl('input', { id: 'echo-destination-id', name: 'account_id', value: '1' }));
-const destSelect = reg(makeEl('select', { id: 'echo-destination', value: 'mastodon:1' }));
-createForm.appendChild(destTypeInput);
-createForm.appendChild(destIdInput);
+const destList = reg(makeEl('div', { id: 'echo-destinations-list' }));
+const destMastodon = makeEl('input', { name: 'destinations', value: 'mastodon:1', checked: true, dataset: { destType: 'mastodon' } });
+const destEmail = makeEl('input', { name: 'destinations', value: 'email:1', checked: false, dataset: { destType: 'email' } });
+const destMatrix = makeEl('input', { name: 'destinations', value: 'matrix:1', checked: false, dataset: { destType: 'matrix' } });
+destList.appendChild(destMastodon);
+destList.appendChild(destEmail);
+destList.appendChild(destMatrix);
 createForm.appendChild(feedSelect);
-createForm.appendChild(destSelect);
+createForm.appendChild(destList);
 
 const destIds = [
     'mastodon-fields', 'email-fields', 'bluesky-fields', 'microblog-fields',
@@ -802,9 +807,9 @@ for (const id of destIds) {
     destBlocks[id] = reg(makeEl('div', { id, classes: ['dest-block'] }));
     createForm.appendChild(destBlocks[id]);
 }
-const emailRenderHtml = reg(makeEl('input', { id: 'echo-email-render-html', name: 'render_html' }));
+const emailRenderHtml = reg(makeEl('input', { id: 'echo-email-render-html', name: 'email_render_html' }));
 destBlocks['email-fields'].appendChild(emailRenderHtml);
-const matrixRenderHtml = reg(makeEl('input', { id: 'echo-matrix-render-html', name: 'render_html' }));
+const matrixRenderHtml = reg(makeEl('input', { id: 'echo-matrix-render-html', name: 'matrix_render_html' }));
 destBlocks['matrix-fields'].appendChild(matrixRenderHtml);
 
 const deliverySelect = makeEl('select', { name: 'delivery_mode', value: 'instant' });
@@ -967,7 +972,9 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
     results.newsletterDisabledOnMastodon = presetNewsletter.disabled;
     results.newsletterTitleOnMastodon = presetNewsletter.title;
 
-    destSelect.value = 'email:2';
+    destMastodon.checked = false;
+    destEmail.checked = true;
+    destMatrix.checked = false;
     deliverySelect.value = 'instant';
     sandbox.toggleDestFields();
     results.newsletterEnabledOnInstantEmail = !presetNewsletter.disabled && !presetNewsletter.title;
@@ -987,7 +994,8 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
     results.customTemplatePreservedOnDigest = createTextarea.value;
 
     // Switching to instant Matrix enables Newsletter HTML and checks #echo-matrix-render-html
-    destSelect.value = 'matrix:3';
+    destEmail.checked = false;
+    destMatrix.checked = true;
     deliverySelect.value = 'instant';
     sandbox.toggleDestFields();
     results.newsletterEnabledOnInstantMatrix = !presetNewsletter.disabled;

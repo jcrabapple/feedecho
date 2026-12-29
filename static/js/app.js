@@ -509,21 +509,81 @@ function setEchoPresetHighlight(templateValue) {
     });
 }
 
+function _isEchoEditMode(form) {
+    return Boolean(form && form.dataset.editingEchoId);
+}
+
+function _validateEchoCreateForm(form, { requireSelection = false } = {}) {
+    if (_isEchoEditMode(form)) return '';
+    const checkboxes = Array.from(form.querySelectorAll('input[name="destinations"]'));
+    const checked = checkboxes.filter((cb) => cb.checked);
+    const deliveryMode = form.querySelector('select[name="delivery_mode"]');
+    const mode = deliveryMode ? deliveryMode.value : 'instant';
+    const hasNonEmail = checked.some((cb) => cb.dataset.destType !== 'email');
+
+    if (checked.length > 5) {
+        return 'You can select up to 5 destinations at a time.';
+    }
+    if (mode === 'digest' && checked.length > 0 && hasNonEmail) {
+        return 'Digest mode is only available for Email destinations.';
+    }
+    if (requireSelection && checked.length === 0) {
+        return 'Select at least one destination.';
+    }
+    if (requireSelection && mode === 'digest' && checked.length === 0) {
+        return 'Select at least one Email destination for Digest mode.';
+    }
+    return '';
+}
+
+function _setEchoDrawerMode(mode) {
+    const form = document.getElementById('echo-editor-form');
+    const isEdit = mode === 'edit';
+    const multiWrap = document.getElementById('echo-destinations-wrap');
+    const singleWrap = document.getElementById('echo-destination-wrap');
+    const destSelect = document.getElementById('echo-destination');
+    const destTypeInput = document.getElementById('destination-type');
+    const destIdInput = document.getElementById('echo-destination-id');
+
+    if (multiWrap) multiWrap.hidden = isEdit;
+    if (form) {
+        form.querySelectorAll('input[name="destinations"]').forEach((cb) => {
+            cb.disabled = isEdit;
+        });
+    }
+    if (singleWrap) singleWrap.hidden = !isEdit;
+    if (destSelect) {
+        destSelect.disabled = !isEdit;
+        destSelect.required = isEdit;
+    }
+    if (destTypeInput) destTypeInput.disabled = !isEdit;
+    if (destIdInput) destIdInput.disabled = !isEdit;
+}
+
 function resetEchoDrawerToCreate() {
     const form = document.getElementById('echo-editor-form');
     if (!form) return;
     form.action = '/api/echoes';
     delete form.dataset.editingEchoId;
     form.reset();
+    _setEchoDrawerMode('create');
 
     const summary = document.getElementById('echo-drawer-summary');
     if (summary) summary.textContent = 'Create a new echo';
     const submitBtn = document.getElementById('echo-submit-btn');
-    if (submitBtn) submitBtn.textContent = 'Create Echo';
+    if (submitBtn) {
+        submitBtn.textContent = 'Create Echo';
+        submitBtn.disabled = false;
+    }
     const cancelBtn = document.getElementById('echo-cancel-btn');
     if (cancelBtn) {
         cancelBtn.hidden = true;
         cancelBtn.style.display = 'none';
+    }
+    const dupNotice = document.getElementById('echo-duplicate-notice');
+    if (dupNotice) {
+        dupNotice.hidden = true;
+        dupNotice.textContent = '';
     }
 
     const advDetails = document.getElementById('echo-advanced-options');
@@ -535,13 +595,13 @@ function resetEchoDrawerToCreate() {
     const templateField = document.getElementById('echo-template');
     if (templateField) setEchoPresetHighlight(templateField.value);
 
-    syncEchoDestination();
+    toggleDestFields();
 }
 
 function openCreateEchoDrawer() {
     echoDrawerReturnFocusEl = document.activeElement;
     resetEchoDrawerToCreate();
-    openPageDrawer('new-echo-drawer', 'echo-destination');
+    openPageDrawer('new-echo-drawer', 'echo-feed');
 }
 
 function editEcho(echoId, triggerBtn) {
@@ -573,15 +633,24 @@ function editEcho(echoId, triggerBtn) {
 
     form.action = `/api/echoes/${echoId}/edit`;
     form.dataset.editingEchoId = String(echoId);
+    _setEchoDrawerMode('edit');
 
     const summary = document.getElementById('echo-drawer-summary');
     if (summary) summary.textContent = 'Edit echo';
     const submitBtn = document.getElementById('echo-submit-btn');
-    if (submitBtn) submitBtn.textContent = 'Save';
+    if (submitBtn) {
+        submitBtn.textContent = 'Save';
+        submitBtn.disabled = false;
+    }
     const cancelBtn = document.getElementById('echo-cancel-btn');
     if (cancelBtn) {
         cancelBtn.hidden = false;
         cancelBtn.style.display = '';
+    }
+    const dupNotice = document.getElementById('echo-duplicate-notice');
+    if (dupNotice) {
+        dupNotice.hidden = true;
+        dupNotice.textContent = '';
     }
 
     const previewBox = form.querySelector('.template-preview');
@@ -657,7 +726,10 @@ function editEcho(echoId, triggerBtn) {
 
 function syncEchoDestination() {
     const destSelect = document.getElementById('echo-destination');
-    if (!destSelect) return;
+    if (!destSelect) {
+        toggleDestFields();
+        return;
+    }
 
     const selectedOpt = destSelect.selectedOptions && destSelect.selectedOptions[0];
     let destType = selectedOpt?.dataset.destType || '';
@@ -678,6 +750,60 @@ function syncEchoDestination() {
         destIdInput.value = destId;
     }
 
+    toggleDestFields();
+}
+
+function toggleDestFields() {
+    const form = document.getElementById('echo-editor-form') || document.querySelector('.echo-form');
+    if (!form) return;
+    const isEdit = _isEchoEditMode(form);
+    const destList = document.getElementById('echo-destinations-list');
+    const destSelect = document.getElementById('echo-destination');
+
+    let selectedTypes = new Set();
+    let count = 0;
+
+    if (isEdit && destSelect) {
+        const selectedOpt = destSelect.selectedOptions && destSelect.selectedOptions[0];
+        let destType = selectedOpt?.dataset.destType || '';
+        if (!destType && destSelect.value && destSelect.value.includes(':')) {
+            destType = destSelect.value.split(':')[0];
+        }
+        if (destType) {
+            selectedTypes.add(destType);
+            count = 1;
+        }
+    } else if (destList) {
+        const checkboxes = Array.from(destList.querySelectorAll('input[name="destinations"]'));
+        const checked = checkboxes.filter((cb) => cb.checked);
+        count = checked.length;
+        selectedTypes = new Set(checked.map((cb) => cb.dataset.destType || (cb.value || '').split(':')[0]).filter(Boolean));
+
+        const countEl = document.getElementById('echo-dest-count');
+        if (countEl) countEl.textContent = `(${count} selected)`;
+
+        const submitBtn = document.getElementById('echo-submit-btn');
+        if (submitBtn) {
+            submitBtn.textContent = count > 1 ? `Create ${count} Echoes` : 'Create Echo';
+        }
+
+        const dupNotice = document.getElementById('echo-duplicate-notice');
+        if (dupNotice && !dupNotice.hidden && count > 0) {
+            dupNotice.hidden = true;
+        }
+
+        const atLimit = count >= 5;
+        checkboxes.forEach((cb) => {
+            cb.disabled = atLimit && !cb.checked;
+        });
+    } else if (destSelect) {
+        const destType = (destSelect.value || '').split(':')[0];
+        if (destType) {
+            selectedTypes.add(destType);
+            count = 1;
+        }
+    }
+
     const scopedBlocks = {
         mastodon: 'mastodon-fields',
         email: 'email-fields',
@@ -688,38 +814,43 @@ function syncEchoDestination() {
     Object.entries(scopedBlocks).forEach(([type, blockId]) => {
         const block = document.getElementById(blockId);
         if (!block) return;
-        const active = destType === type;
+        const active = selectedTypes.has(type);
         block.style.display = active ? '' : 'none';
         block.querySelectorAll('input, select, textarea').forEach((el) => {
             el.disabled = !active;
         });
     });
 
+    const hasMastodon = selectedTypes.has('mastodon');
     const cwBlock = document.getElementById('content-warning-fields');
     if (cwBlock) {
-        const isMastodon = destType === 'mastodon';
-        cwBlock.style.display = isMastodon ? '' : 'none';
+        cwBlock.style.display = hasMastodon ? '' : 'none';
         cwBlock.querySelectorAll('input, select, textarea').forEach((el) => {
-            el.disabled = !isMastodon;
+            el.disabled = !hasMastodon;
         });
     }
 
     const advSummary = document.getElementById('echo-advanced-summary');
     if (advSummary) {
-        advSummary.textContent = destType === 'mastodon'
+        advSummary.textContent = hasMastodon
             ? 'Filters, content warning & rate limits (optional)'
             : 'Filters & rate limits (optional)';
     }
 
-    const form = destSelect.closest('form') || document;
     const deliveryMode = form.querySelector('select[name="delivery_mode"]');
     const digestOption = deliveryMode?.querySelector('option[value="digest"]');
-    if (digestOption) {
-        digestOption.disabled = destType !== 'email';
-        digestOption.hidden = destType !== 'email';
-    }
-    if (deliveryMode && destType !== 'email' && deliveryMode.value === 'digest') {
-        deliveryMode.value = 'instant';
+    if (isEdit) {
+        const isEmail = selectedTypes.has('email');
+        if (digestOption) {
+            digestOption.disabled = !isEmail;
+            digestOption.hidden = !isEmail;
+        }
+        if (deliveryMode && !isEmail && deliveryMode.value === 'digest') {
+            deliveryMode.value = 'instant';
+        }
+    } else if (digestOption) {
+        digestOption.disabled = false;
+        digestOption.hidden = false;
     }
 
     const dripFields = document.getElementById('drip-fields');
@@ -728,15 +859,33 @@ function syncEchoDestination() {
         dripFields.style.display = showDrip ? '' : 'none';
     }
 
+    const onlyGithub = count > 0 && selectedTypes.size === 1 && selectedTypes.has('github');
     const attachRow = document.getElementById('attach-image-fields');
     const attachCb = document.getElementById('echo-attach-image') || form.querySelector('input[name="attach_image"]');
-    if (attachRow) attachRow.style.display = destType === 'github' ? 'none' : '';
+    if (attachRow) attachRow.style.display = onlyGithub ? 'none' : '';
     if (attachCb) {
-        attachCb.disabled = destType === 'github';
-        if (destType === 'github') attachCb.checked = false;
+        attachCb.disabled = onlyGithub;
+        if (onlyGithub) attachCb.checked = false;
     }
+
+    const errorEl = document.getElementById('echo-dest-validation-error');
+    const submitBtn = document.getElementById('echo-submit-btn');
+    const errMsg = _validateEchoCreateForm(form, { requireSelection: false });
+    if (errorEl) {
+        if (errMsg) {
+            errorEl.textContent = errMsg;
+            errorEl.hidden = false;
+        } else {
+            errorEl.textContent = '';
+            errorEl.hidden = true;
+        }
+    }
+    if (submitBtn) {
+        submitBtn.disabled = Boolean(errMsg);
+    }
+
     const mode = deliveryMode ? deliveryMode.value : 'instant';
-    const htmlAllowed = (destType === 'email' || destType === 'matrix') && mode === 'instant';
+    const htmlAllowed = (selectedTypes.has('email') || selectedTypes.has('matrix')) && mode === 'instant';
     const htmlPresetBtn = form.querySelector('.template-preset-btn[data-preset="newsletter-html"]');
     if (htmlPresetBtn) {
         htmlPresetBtn.disabled = !htmlAllowed;
@@ -750,12 +899,118 @@ function syncEchoDestination() {
     invalidateTemplatePreview(form);
 }
 
-function toggleDestFields() {
-    syncEchoDestination();
+function duplicateEcho(echoId) {
+    const row = document.getElementById(`echo-row-${echoId}`);
+    const drawer = document.getElementById('new-echo-drawer');
+    const form = document.getElementById('echo-editor-form');
+    if (!row || !drawer || !form) return;
+
+    resetEchoDrawerToCreate();
+
+    const feedSelect = form.querySelector('select[name="feed_id"]');
+    if (feedSelect && row.dataset.feedId) feedSelect.value = row.dataset.feedId;
+
+    const templateField = form.querySelector('textarea[name="template"]');
+    if (templateField) {
+        templateField.value = row.dataset.template || '';
+        setEchoPresetHighlight(templateField.value);
+    }
+
+    const deliverySelect = form.querySelector('select[name="delivery_mode"]');
+    if (deliverySelect) deliverySelect.value = row.dataset.deliveryMode || 'instant';
+
+    const enabledCb = document.getElementById('echo-enabled');
+    if (enabledCb) enabledCb.checked = row.dataset.enabled === '1';
+
+    const attachCb = document.getElementById('echo-attach-image');
+    if (attachCb) attachCb.checked = row.dataset.attachImage === '1';
+
+    const kwInput = document.getElementById('echo-filter-keywords');
+    const filterKeywords = row.dataset.filterKeywords || '';
+    if (kwInput) kwInput.value = filterKeywords;
+
+    const filterModeSelect = document.getElementById('echo-filter-mode');
+    if (filterModeSelect) filterModeSelect.value = row.dataset.filterMode || 'exclude';
+
+    const cwInput = document.getElementById('echo-content-warning');
+    const contentWarning = row.dataset.contentWarning || '';
+    if (cwInput) cwInput.value = contentWarning;
+
+    const dripInput = document.getElementById('echo-drip-limit');
+    const dripLimit = row.dataset.dripLimit || '0';
+    if (dripInput) dripInput.value = dripLimit;
+
+    const visSelect = form.querySelector('select[name="visibility"]');
+    if (visSelect && row.dataset.visibility) visSelect.value = row.dataset.visibility;
+
+    const mdCb = document.getElementById('echo-use-markdown');
+    if (mdCb) mdCb.checked = row.dataset.useMarkdown === '1';
+
+    const emailHtmlCb = document.getElementById('echo-email-render-html');
+    if (emailHtmlCb) emailHtmlCb.checked = row.dataset.renderHtml === '1';
+
+    const matrixHtmlCb = document.getElementById('echo-matrix-render-html');
+    if (matrixHtmlCb) matrixHtmlCb.checked = row.dataset.renderHtml === '1';
+
+    const ghPathInput = document.getElementById('echo-github-path');
+    if (ghPathInput) ghPathInput.value = row.dataset.githubPath || '';
+
+    const ghCommitInput = document.getElementById('echo-github-commit');
+    if (ghCommitInput) ghCommitInput.value = row.dataset.githubCommit || '';
+
+    const tumblrStateSelect = document.getElementById('echo-tumblr-state');
+    if (tumblrStateSelect && row.dataset.tumblrState) tumblrStateSelect.value = row.dataset.tumblrState;
+
+    const tumblrTagsInput = document.getElementById('echo-tumblr-tags');
+    if (tumblrTagsInput) tumblrTagsInput.value = row.dataset.tumblrTags || '';
+
+    const advDetails = document.getElementById('echo-advanced-options');
+    if (advDetails) {
+        advDetails.open = Boolean(
+            filterKeywords.trim() || contentWarning.trim() || Number(dripLimit) > 0
+        );
+    }
+
+    form.querySelectorAll('input[name="destinations"]').forEach((cb) => {
+        cb.checked = false;
+    });
+
+    toggleDestFields();
+
+    const dupNotice = document.getElementById('echo-duplicate-notice');
+    if (dupNotice) {
+        dupNotice.textContent = 'Echo settings copied. Select one or more destinations below and click Create Echo.';
+        dupNotice.hidden = false;
+    }
+
+    drawer.open = true;
+    drawer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const firstDestCb = form.querySelector('input[name="destinations"]');
+    if (firstDestCb) {
+        setTimeout(() => firstDestCb.focus(), 60);
+    }
 }
 
-if (document.getElementById('echo-destination')) {
-    syncEchoDestination();
+const echoEditorForm = document.getElementById('echo-editor-form');
+if (echoEditorForm) {
+    if (_isEchoEditMode(echoEditorForm)) {
+        syncEchoDestination();
+    } else {
+        toggleDestFields();
+    }
+    echoEditorForm.addEventListener('submit', (e) => {
+        const errMsg = _validateEchoCreateForm(echoEditorForm, { requireSelection: true });
+        if (errMsg) {
+            e.preventDefault();
+            const errorEl = document.getElementById('echo-dest-validation-error');
+            if (errorEl) {
+                errorEl.textContent = errMsg;
+                errorEl.hidden = false;
+            }
+            const firstCb = echoEditorForm.querySelector('input[name="destinations"]:not(:disabled)');
+            if (firstCb) firstCb.focus();
+        }
+    });
 }
 
 function cancelEdit(echoId) {
@@ -939,7 +1194,13 @@ async function previewTemplate(btn) {
 
     const templateField = form.querySelector('textarea[name="template"]');
     const feedSelect = form.querySelector('select[name="feed_id"]');
-    const destSelect = form.querySelector('[name="destination_type"]');
+    const destTypeEl = form.querySelector('[name="destination_type"]:not(:disabled)');
+    const destSelect = form.querySelector('#echo-destination:not(:disabled)');
+    const checkedDest = form.querySelector('input[name="destinations"]:not(:disabled):checked');
+    const resolvedDestType = (destTypeEl && destTypeEl.value)
+        || (destSelect && destSelect.value && destSelect.value.split(':')[0])
+        || (checkedDest && (checkedDest.dataset.destType || (checkedDest.value || '').split(':')[0]))
+        || '';
     const filterKeywordsInput = form.querySelector('input[name="filter_keywords"]');
     const filterModeSelect = form.querySelector('select[name="filter_mode"]');
     if (!templateField) return;
@@ -999,7 +1260,7 @@ async function previewTemplate(btn) {
             return;
         }
 
-        const destKey = data.destination_type || (destSelect ? destSelect.value : '') || '';
+        const destKey = data.destination_type || (resolvedDestType) || '';
         const destLabel = PREVIEW_DEST_LABELS[destKey] || (destKey ? destKey.charAt(0).toUpperCase() + destKey.slice(1) : 'Destination');
         const limitLabel = data.limit != null
             ? `<span class="preview-limit-meta">${escapeHTML(destLabel)} limit: ${escapeHTML(String(data.limit))} ${escapeHTML(data.unit || 'chars')}</span>`

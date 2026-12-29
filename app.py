@@ -7830,11 +7830,60 @@ def _verify_echo_ownership(
         raise HTTPException(status_code=404, detail="Destination not found")
 
 
+_ECHO_DEST_ID_FIELD_BY_TYPE = {
+    "mastodon": "account_id",
+    "email": "email_account_id",
+    "bluesky": "bluesky_account_id",
+    "microblog": "microblog_account_id",
+    "matrix": "matrix_account_id",
+    "discord": "discord_account_id",
+    "telegram": "telegram_account_id",
+    "webhook": "webhook_account_id",
+    "github": "github_account_id",
+    "tumblr": "tumblr_account_id",
+}
+
+_MAX_ECHO_FANOUT_DESTINATIONS = 5
+
+
+def _parse_echo_destinations(destinations: list[str]) -> list[tuple[str, int]]:
+    """Parse ``type:id`` destination keys from repeated or comma-separated form values."""
+    raw_keys: list[str] = []
+    for entry in destinations:
+        for part in entry.split(","):
+            part = part.strip()
+            if part:
+                raw_keys.append(part)
+    unique_keys = list(dict.fromkeys(raw_keys))
+    if not (1 <= len(unique_keys) <= _MAX_ECHO_FANOUT_DESTINATIONS):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Must select between 1 and {_MAX_ECHO_FANOUT_DESTINATIONS} destinations",
+        )
+    parsed: list[tuple[str, int]] = []
+    for key in unique_keys:
+        if ":" not in key:
+            raise HTTPException(status_code=400, detail="Invalid destination format")
+        dest_type, raw_id = key.split(":", 1)
+        dest_type = dest_type.strip()
+        if dest_type not in VALID_DEST_TYPES:
+            raise HTTPException(status_code=400, detail="Invalid destination type")
+        try:
+            dest_id = int(raw_id.strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid destination ID")
+        if dest_id <= 0:
+            raise HTTPException(status_code=400, detail="Invalid destination ID")
+        parsed.append((dest_type, dest_id))
+    return parsed
+
+
 @app.post("/api/echoes")
 def add_echo(
     request: Request,
     feed_id: int = Form(...),
-    destination_type: str = Form("mastodon"),
+    destinations: list[str] = Form(default=[]),
+    destination_type: str | None = Form(None),
     account_id: int = Form(None),
     email_account_id: int = Form(None),
     bluesky_account_id: int = Form(None),
@@ -7856,6 +7905,8 @@ def add_echo(
     content_warning: str = Form(""),
     attach_image: str = Form(""),
     render_html: str = Form(""),
+    email_render_html: str = Form(""),
+    matrix_render_html: str = Form(""),
     use_markdown: str = Form(""),
     delivery_mode: str = Form("instant"),
     drip_limit: int = Form(0),
@@ -7863,52 +7914,144 @@ def add_echo(
     return_to: str = Form("/echoes"),
 ):
     uid = current_user_id(request)
-    validated = _validate_echo_form(
-        uid=uid,
-        destination_type=destination_type,
-        account_id=account_id,
-        email_account_id=email_account_id,
-        bluesky_account_id=bluesky_account_id,
-        microblog_account_id=microblog_account_id,
-        matrix_account_id=matrix_account_id,
-        discord_account_id=discord_account_id,
-        telegram_account_id=telegram_account_id,
-        webhook_account_id=webhook_account_id,
-        github_account_id=github_account_id,
-        tumblr_account_id=tumblr_account_id,
-        github_path=github_path,
-        github_commit=github_commit,
-        tumblr_state=tumblr_state,
-        tumblr_tags=tumblr_tags,
-        template=template,
-        visibility=visibility,
-        filter_keywords=filter_keywords,
-        filter_mode=filter_mode,
-        content_warning=content_warning,
-        attach_image=attach_image,
-        render_html=render_html,
-        use_markdown=use_markdown,
-        delivery_mode=delivery_mode,
-        drip_limit=drip_limit,
-        enabled=enabled,
-    )
-    with get_db() as db:
-        _verify_echo_ownership(db, uid, feed_id, destination_type, validated["destination_id"])
+    if not isinstance(destinations, (list, tuple)):
+        destinations = []
+    if not isinstance(destination_type, str):
+        destination_type = None
+    if not isinstance(email_render_html, str):
+        email_render_html = ""
+    if not isinstance(matrix_render_html, str):
+        matrix_render_html = ""
+    has_destinations_param = any(part.strip() for entry in destinations for part in entry.split(","))
 
-        db.execute(
-            """INSERT INTO echoes (feed_id, destination_type, destination_id, template, visibility,
-                                   filter_keywords, filter_mode, content_warning, attach_image,
-                                   render_html, use_markdown, delivery_mode, drip_limit, enabled,
-                                   github_path, github_commit, tumblr_state, tumblr_tags, user_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (feed_id, destination_type, validated["destination_id"], template, visibility,
-             validated["filter_keywords"], filter_mode, validated["content_warning"],
-             validated["is_attach_image"], validated["is_render_html"],
-             validated["is_use_markdown"], validated["delivery_mode"],
-             validated["drip_limit"], validated["is_enabled"],
-             validated["github_path"], validated["github_commit"],
-             validated["tumblr_state"], validated["tumblr_tags"], uid),
+    if has_destinations_param:
+        parsed_destinations = _parse_echo_destinations(destinations)
+        if delivery_mode == "digest" and any(dt != "email" for dt, _ in parsed_destinations):
+            raise HTTPException(
+                status_code=400,
+                detail="Digest mode is only available for email destinations",
+            )
+        rows_to_insert: list[tuple[str, dict]] = []
+        for dest_type, dest_id in parsed_destinations:
+            id_kwargs = {field: None for field in _ECHO_DEST_ID_FIELD_BY_TYPE.values()}
+            id_kwargs[_ECHO_DEST_ID_FIELD_BY_TYPE[dest_type]] = dest_id
+            if dest_type == "email":
+                dest_render_html = email_render_html or render_html
+            elif dest_type == "matrix":
+                dest_render_html = matrix_render_html or render_html
+            else:
+                dest_render_html = ""
+            validated = _validate_echo_form(
+                uid=uid,
+                destination_type=dest_type,
+                **id_kwargs,
+                github_path=github_path,
+                github_commit=github_commit,
+                tumblr_state=tumblr_state,
+                tumblr_tags=tumblr_tags,
+                template=template,
+                visibility=visibility,
+                filter_keywords=filter_keywords,
+                filter_mode=filter_mode,
+                content_warning=content_warning,
+                attach_image=attach_image,
+                render_html=dest_render_html,
+                use_markdown=use_markdown,
+                delivery_mode=delivery_mode,
+                drip_limit=drip_limit,
+                enabled=enabled,
+            )
+            rows_to_insert.append((dest_type, validated))
+
+        with get_db() as db:
+            for dest_type, validated in rows_to_insert:
+                _verify_echo_ownership(db, uid, feed_id, dest_type, validated["destination_id"])
+            for dest_type, validated in rows_to_insert:
+                db.execute(
+                    """INSERT INTO echoes (feed_id, destination_type, destination_id, template, visibility,
+                                           filter_keywords, filter_mode, content_warning, attach_image,
+                                           render_html, use_markdown, delivery_mode, drip_limit, enabled,
+                                           github_path, github_commit, tumblr_state, tumblr_tags, user_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (feed_id, dest_type, validated["destination_id"], template, visibility,
+                     validated["filter_keywords"], filter_mode, validated["content_warning"],
+                     validated["is_attach_image"], validated["is_render_html"],
+                     validated["is_use_markdown"], validated["delivery_mode"],
+                     validated["drip_limit"], validated["is_enabled"],
+                     validated["github_path"], validated["github_commit"],
+                     validated["tumblr_state"], validated["tumblr_tags"], uid),
+                )
+    else:
+        has_legacy_id = any(
+            v is not None
+            for v in (
+                account_id,
+                email_account_id,
+                bluesky_account_id,
+                microblog_account_id,
+                matrix_account_id,
+                discord_account_id,
+                telegram_account_id,
+                webhook_account_id,
+                github_account_id,
+                tumblr_account_id,
+            )
         )
+        if destination_type is None and not has_legacy_id:
+            raise HTTPException(status_code=400, detail="Select at least one destination")
+        resolved_dest_type = destination_type if destination_type is not None else "mastodon"
+        if resolved_dest_type == "email":
+            legacy_render_html = email_render_html or render_html
+        elif resolved_dest_type == "matrix":
+            legacy_render_html = matrix_render_html or render_html
+        else:
+            legacy_render_html = render_html
+        validated = _validate_echo_form(
+            uid=uid,
+            destination_type=resolved_dest_type,
+            account_id=account_id,
+            email_account_id=email_account_id,
+            bluesky_account_id=bluesky_account_id,
+            microblog_account_id=microblog_account_id,
+            matrix_account_id=matrix_account_id,
+            discord_account_id=discord_account_id,
+            telegram_account_id=telegram_account_id,
+            webhook_account_id=webhook_account_id,
+            github_account_id=github_account_id,
+            tumblr_account_id=tumblr_account_id,
+            github_path=github_path,
+            github_commit=github_commit,
+            tumblr_state=tumblr_state,
+            tumblr_tags=tumblr_tags,
+            template=template,
+            visibility=visibility,
+            filter_keywords=filter_keywords,
+            filter_mode=filter_mode,
+            content_warning=content_warning,
+            attach_image=attach_image,
+            render_html=legacy_render_html,
+            use_markdown=use_markdown,
+            delivery_mode=delivery_mode,
+            drip_limit=drip_limit,
+            enabled=enabled,
+        )
+        with get_db() as db:
+            _verify_echo_ownership(db, uid, feed_id, resolved_dest_type, validated["destination_id"])
+
+            db.execute(
+                """INSERT INTO echoes (feed_id, destination_type, destination_id, template, visibility,
+                                       filter_keywords, filter_mode, content_warning, attach_image,
+                                       render_html, use_markdown, delivery_mode, drip_limit, enabled,
+                                       github_path, github_commit, tumblr_state, tumblr_tags, user_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (feed_id, resolved_dest_type, validated["destination_id"], template, visibility,
+                 validated["filter_keywords"], filter_mode, validated["content_warning"],
+                 validated["is_attach_image"], validated["is_render_html"],
+                 validated["is_use_markdown"], validated["delivery_mode"],
+                 validated["drip_limit"], validated["is_enabled"],
+                 validated["github_path"], validated["github_commit"],
+                 validated["tumblr_state"], validated["tumblr_tags"], uid),
+            )
     # Return to the originating surface. Allowlist rather than prefix checks:
     # the WHATWG URL parser treats backslashes as slashes, so a prefix check
     # that accepts "/\evil.com" would be an open redirect.
@@ -8035,12 +8178,24 @@ def edit_echo(
     content_warning: str = Form(""),
     attach_image: str = Form(""),
     render_html: str = Form(""),
+    email_render_html: str = Form(""),
+    matrix_render_html: str = Form(""),
     use_markdown: str = Form(""),
     delivery_mode: str = Form("instant"),
     drip_limit: int = Form(0),
     enabled: str = Form(""),
 ):
     uid = current_user_id(request)
+    if not isinstance(email_render_html, str):
+        email_render_html = ""
+    if not isinstance(matrix_render_html, str):
+        matrix_render_html = ""
+    if destination_type == "email":
+        effective_render_html = email_render_html or render_html
+    elif destination_type == "matrix":
+        effective_render_html = matrix_render_html or render_html
+    else:
+        effective_render_html = render_html
     validated = _validate_echo_form(
         uid=uid,
         destination_type=destination_type,
@@ -8064,7 +8219,7 @@ def edit_echo(
         filter_mode=filter_mode,
         content_warning=content_warning,
         attach_image=attach_image,
-        render_html=render_html,
+        render_html=effective_render_html,
         use_markdown=use_markdown,
         delivery_mode=delivery_mode,
         drip_limit=drip_limit,

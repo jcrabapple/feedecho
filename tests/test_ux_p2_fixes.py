@@ -302,13 +302,13 @@ class TestEchoesForm:
         assert "dest_hidden" in page
 
     def test_first_dest_matches_option_order(self):
-        """The macro's fallback chain must mirror the <option> if-chain."""
+        """The macro's fallback chain must mirror the checkbox list order."""
         page = _tpl("echoes.html")
-        option_order = re.findall(r"<option value=\"(\w+)\"", page)
+        dest_order = re.findall(r'data-dest-type="(\w+)"', page)
         macro = re.search(r"first_dest = (.+?) %\}", page, re.S).group(1)
         first_macro = re.match(r"'(\w+)' if", macro.strip()).group(1)
-        assert option_order, "destination options missing"
-        assert option_order[0] == first_macro or first_macro == "mastodon", (
+        assert dest_order, "destination checkboxes missing"
+        assert dest_order[0] == first_macro or first_macro == "mastodon", (
             "dest_hidden fallback chain starts with the wrong type"
         )
 

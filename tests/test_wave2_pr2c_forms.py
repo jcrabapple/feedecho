@@ -761,21 +761,17 @@ class TestPr2cBrowser:
                 if (drawer) drawer.open = true;
                 const varsDetails = document.querySelector('.echo-form details.template-vars');
                 const advDetails = document.querySelector('.echo-form details.echo-advanced-options');
-                const destSel = document.getElementById('echo-destination');
+                const destBoxes = Array.from(document.querySelectorAll('.echo-form input[name="destinations"]'));
+                const setOnlyDest = (type) => {
+                    destBoxes.forEach((cb) => { cb.checked = cb.dataset.destType === type; });
+                    toggleDestFields();
+                };
                 const delivSel = document.querySelector('.echo-form select[name="delivery_mode"]');
                 const attachRow = document.getElementById('attach-image-fields');
                 const attachCb = document.querySelector('.echo-form input[name="attach_image"]');
 
-                const selectDestType = (type) => {
-                    const opt = Array.from(destSel.options).find(o => o.value.startsWith(type + ':'));
-                    if (opt) {
-                        destSel.value = opt.value;
-                        syncEchoDestination();
-                    }
-                };
-
                 // Concise accessible label check on filter_keywords & content_warning
-                selectDestType('mastodon');
+                setOnlyDest('mastodon');
                 const kwInp = document.querySelector('.echo-form input[name="filter_keywords"]');
                 const cwInp = document.querySelector('.echo-form input[name="content_warning"]');
                 const kwLabel = kwInp?.labels?.[0]?.textContent?.trim() || '';
@@ -783,23 +779,25 @@ class TestPr2cBrowser:
                 const cwDescId = cwInp?.getAttribute('aria-describedby') || '';
                 const cwDescText = cwDescId ? (document.getElementById(cwDescId)?.textContent || '') : '';
 
-                // Switch to email + digest, then switch away to mastodon -> resets to instant
-                selectDestType('email');
+                // Switch to email + digest, then switch away to mastodon -> shows inline error
+                setOnlyDest('email');
                 delivSel.value = 'digest';
                 toggleDestFields();
                 const dripDuringDigest = getComputedStyle(document.getElementById('drip-fields')).display;
 
-                selectDestType('mastodon');
-                const modeAfterMasto = delivSel.value;
+                setOnlyDest('mastodon');
+                const digestErrOnMasto = document.getElementById('echo-dest-validation-error')?.textContent || '';
+                delivSel.value = 'instant';
+                toggleDestFields();
                 const dripAfterMasto = getComputedStyle(document.getElementById('drip-fields')).display;
 
-                // Switch to github -> hides and disables attach_image; back to bluesky -> restores
+                // Switch to github only -> hides and disables attach_image; back to bluesky -> restores
                 attachCb.checked = true;
-                selectDestType('github');
+                setOnlyDest('github');
                 const ghAttachDisplay = attachRow ? getComputedStyle(attachRow).display : 'missing';
                 const ghAttachDisabled = attachCb.disabled;
 
-                selectDestType('bluesky');
+                setOnlyDest('bluesky');
                 const bskyAttachDisplay = attachRow ? getComputedStyle(attachRow).display : 'missing';
                 const bskyAttachDisabled = attachCb.disabled;
 
@@ -811,7 +809,7 @@ class TestPr2cBrowser:
                     cwLabel,
                     cwDescHasMastodon: cwDescText.includes('Applied as spoiler text on Mastodon destinations'),
                     dripDuringDigest,
-                    modeAfterMasto,
+                    digestErrOnMasto,
                     dripAfterMasto,
                     ghAttachDisplay,
                     ghAttachDisabled,
@@ -827,7 +825,7 @@ class TestPr2cBrowser:
         assert create_state["cwLabel"] == "Content warning"
         assert create_state["cwDescHasMastodon"] is True
         assert create_state["dripDuringDigest"] == "none"
-        assert create_state["modeAfterMasto"] == "instant"
+        assert "Email destinations" in create_state["digestErrOnMasto"]
         assert create_state["dripAfterMasto"] != "none"
         assert create_state["ghAttachDisplay"] == "none"
         assert create_state["ghAttachDisabled"] is True

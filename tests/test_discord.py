@@ -687,7 +687,8 @@ class TestDiscordRoutes:
         r = multi_client.get("/echoes")
         assert r.status_code == 200
         assert 'optgroup label="Discord"' in r.text
-        assert 'value="discord:' in r.text
+        assert 'data-dest-type="discord"' in r.text
+        assert 'value="discord:1"' in r.text
 
     def test_add_echo_with_discord_destination(self, multi_client):
         with mock.patch("app.discord_connect", return_value=CONNECT_INFO):

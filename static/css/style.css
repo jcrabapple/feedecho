@@ -4728,5 +4728,145 @@ button.provider-picker-btn.is-active {
     }
 }
 
+/* Multi-destination echo creation & Duplicate button */
+.echo-route-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+    gap: 1.25rem;
+    align-items: start;
+}
+.echo-route-grid > .form-field > select {
+    margin-top: 0.3rem;
+    padding: 0.5rem 2.25rem 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background-color: var(--input-bg);
+    color: var(--text);
+    font-size: 0.9rem;
+    font-family: inherit;
+    min-height: 44px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.echo-route-grid > .form-field > select:focus {
+    border-color: var(--primary);
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+}
+.echo-dest-column {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-width: 0;
+}
+.echo-dest-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.echo-dest-label {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text);
+}
+.echo-dest-count {
+    font-weight: 500;
+    color: var(--text-muted);
+}
+.echo-dest-limit-hint {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+.echo-dest-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--input-bg);
+    max-height: 15rem;
+    overflow-y: auto;
+}
+.echo-dest-option {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 0.55rem;
+    padding: 0.35rem 0.45rem;
+    margin: 0 !important;
+    border-radius: var(--radius-sm);
+    font-size: 0.88rem !important;
+    font-weight: 400 !important;
+    color: var(--text) !important;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+.echo-dest-option:hover {
+    background: var(--surface-light);
+}
+.echo-dest-option:has(input:checked) {
+    font-weight: 500 !important;
+}
+.echo-dest-option:not(:has(input:checked)) {
+    color: var(--text-muted) !important;
+}
+.echo-dest-option.is-disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+.echo-dest-option input[type="checkbox"] {
+    width: auto !important;
+    min-width: 1rem;
+    min-height: 1rem;
+    margin: 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+.dest-options-panel {
+    padding: 0.75rem 0.9rem;
+    margin-bottom: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-light);
+}
+.dest-options-heading {
+    margin: 0 0 0.2rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text);
+}
+.echo-inline-error {
+    margin: 0;
+    padding: 0.55rem 0.75rem;
+    font-size: 0.84rem;
+}
+.echo-inline-error[hidden],
+.echo-duplicate-notice[hidden] {
+    display: none;
+}
+.echo-duplicate-notice {
+    margin-bottom: 1rem;
+    font-size: 0.88rem;
+}
+.btn-duplicate {
+    border-color: var(--primary);
+    color: var(--primary);
+    background: var(--primary-wash);
+}
+.btn-duplicate:hover {
+    background: var(--primary);
+    color: var(--primary-contrast);
+}
+
+@media (max-width: 720px) {
+    .echo-route-grid {
+        grid-template-columns: 1fr;
+    }
+    .echo-dest-option {
+        min-height: 44px;
+    }
+}
+
 
 

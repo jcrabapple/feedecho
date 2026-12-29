@@ -60,19 +60,19 @@
             <label for="deeplink-feed-url">Feed URL</label>
             <input type="url" id="deeplink-feed-url" value="{{ deeplink_feed.url | e }}" readonly>
         </span>
-        <button type="submit" class="btn-primary">Add feed and continue</button>
+        <button type="submit" class="btn btn-primary">Add feed and continue</button>
     </form>
     {% if not has_destination %}
-    <p class="hint" style="margin-bottom: 0;">After adding this feed, you'll connect a destination before creating your echo.</p>
+    <p class="hint mb-0">After adding this feed, you'll connect a destination before creating your echo.</p>
     {% endif %}
 </section>
 {% elif deeplink_existing_feed %}
-<div class="alert alert-success alert-next-step" role="status">
+<div class="flash flash-ok flash-next-step" role="status">
     <span>
         Feed <strong>{{ deeplink_existing_feed.name }}</strong> is already in your feeds{% if has_destination %} and has been selected below.{% else %}. Connect a destination to finish creating your echo.{% endif %}
     </span>
     {% if not has_destination %}
-    <a href="/accounts" class="alert-action-link">Connect a destination &rarr;</a>
+    <a href="/accounts" class="flash-action-link">Connect a destination &rarr;</a>
     {% endif %}
 </div>
 {% endif %}
@@ -412,7 +412,7 @@
                         </div>
                         <div class="form-field form-field--compact" id="drip-fields">
                             <label for="echo-drip-limit">Max posts per hour</label>
-                            <input type="number" id="echo-drip-limit" name="drip_limit" min="0" max="1000" value="0" style="max-width: 8rem;" aria-describedby="echo-drip-limit-hint">
+                            <input type="number" id="echo-drip-limit" name="drip_limit" min="0" max="1000" value="0" class="input-compact" aria-describedby="echo-drip-limit-hint">
                             <span class="hint" id="echo-drip-limit-hint">Drip mode: once an echo posts N times in the last hour, further items wait in a queue and release as the window slides. 0 = off. Digest-mode echoes ignore this, and disabling an echo discards its queued backlog.</span>
                         </div>
                     </div>
@@ -421,7 +421,7 @@
 
             <input type="hidden" name="return_to" value="{{ return_to }}">
             <div class="form-footer form-footer--start">
-                <button type="submit">Create Echo</button>
+                <button type="submit" class="btn btn-primary">Create Echo</button>
             </div>
         </form>
     </div>
@@ -466,25 +466,25 @@
                 <span class="dest-cell">
                     <span class="dest-type">
                         {% if echo.destination_type == 'mastodon' %}
-                        <span class="badge badge-success">Mastodon</span>
+                        <span class="badge badge-muted">Mastodon</span>
                         {% elif echo.destination_type == 'email' %}
-                        <span class="badge badge-success">Email</span>
+                        <span class="badge badge-muted">Email</span>
                         {% elif echo.destination_type == 'bluesky' %}
-                        <span class="badge badge-info">Bluesky</span>
+                        <span class="badge badge-muted">Bluesky</span>
                         {% elif echo.destination_type == 'microblog' %}
-                        <span class="badge badge-info">Micro.blog</span>
+                        <span class="badge badge-muted">Micro.blog</span>
                         {% elif echo.destination_type == 'matrix' %}
-                        <span class="badge badge-info">Matrix</span>
+                        <span class="badge badge-muted">Matrix</span>
                         {% elif echo.destination_type == 'discord' %}
-                        <span class="badge badge-info">Discord</span>
+                        <span class="badge badge-muted">Discord</span>
                         {% elif echo.destination_type == 'telegram' %}
-                        <span class="badge badge-info">Telegram</span>
+                        <span class="badge badge-muted">Telegram</span>
                         {% elif echo.destination_type == 'webhook' %}
-                        <span class="badge badge-info">Webhook</span>
+                        <span class="badge badge-muted">Webhook</span>
                         {% elif echo.destination_type == 'github' %}
-                        <span class="badge badge-info">GitHub</span>
+                        <span class="badge badge-muted">GitHub</span>
                         {% elif echo.destination_type == 'tumblr' %}
-                        <span class="badge badge-info">Tumblr</span>
+                        <span class="badge badge-muted">Tumblr</span>
                         {% endif %}
                     </span>
                     <code class="dest-name">{{ echo.destination_name }}</code>
@@ -493,40 +493,40 @@
                 {% if has_badges %}
                 <div class="echo-badges">
                     {% if echo.filter_keywords %}
-                    <span class="badge badge-warning" title="Filter keywords: {{ echo.filter_keywords | e }}">{{ 'only' if echo.filter_mode == 'include' else 'not' }}: {{ echo.filter_keywords }}</span>
+                    <span class="badge badge-warning" title="Filter keywords: {{ echo.filter_keywords | e }}">{{ 'Only' if echo.filter_mode == 'include' else 'Not' }}: {{ echo.filter_keywords }}</span>
                     {% endif %}
                     {% if echo.content_warning %}
                     <span class="badge badge-muted" title="Content warning">CW: {{ echo.content_warning }}</span>
                     {% endif %}
                     {% if echo.attach_image %}
-                    <span class="badge badge-info">IMG</span>
+                    <span class="badge badge-info">Image</span>
                     {% endif %}
                     {% if echo.destination_type in ('email', 'matrix') and echo.render_html %}
                     <span class="badge badge-info">HTML</span>
                     {% endif %}
                     {% if echo.destination_type == 'mastodon' and echo.use_markdown %}
-                    <span class="badge badge-info">MD</span>
+                    <span class="badge badge-info">Markdown</span>
                     {% endif %}
                     {% if echo.delivery_mode == 'queue' %}
-                    <span class="badge badge-info">AUTO-QUEUE</span>
+                    <span class="badge badge-info">Auto-Queue</span>
                     {% endif %}
                     {% if echo.delivery_mode == 'review' %}
-                    <span class="badge badge-info">REVIEW</span>
+                    <span class="badge badge-info">Review</span>
                     {% endif %}
                     {% if echo.destination_type == 'email' and echo.delivery_mode == 'digest' %}
-                    <span class="badge badge-info">DIGEST</span>
+                    <span class="badge badge-info">Digest</span>
                     {% endif %}
                     {% if echo.destination_type == 'github' and echo.github_path %}
-                    <span class="badge badge-muted" title="GitHub file path template">path: {{ echo.github_path }}</span>
+                    <span class="badge badge-muted" title="GitHub file path template">Path: {{ echo.github_path }}</span>
                     {% endif %}
                     {% if echo.destination_type == 'tumblr' and echo.tumblr_state and echo.tumblr_state != 'published' %}
-                    <span class="badge badge-muted" title="Tumblr post state">{{ echo.tumblr_state | upper }}</span>
+                    <span class="badge badge-muted" title="Tumblr post state">{{ echo.tumblr_state | title }}</span>
                     {% endif %}
                     {% if echo.destination_type == 'tumblr' and echo.tumblr_tags %}
-                    <span class="badge badge-muted" title="Tumblr tags template">tags: {{ echo.tumblr_tags }}</span>
+                    <span class="badge badge-muted" title="Tumblr tags template">Tags: {{ echo.tumblr_tags }}</span>
                     {% endif %}
                     {% if echo.drip_limit and echo.delivery_mode != 'digest' %}
-                    <span class="badge badge-warning">DRIP {{ echo.drip_limit }}/h</span>
+                    <span class="badge badge-warning">Drip {{ echo.drip_limit }}/h</span>
                     {% endif %}
                 </div>
                 {% endif %}
@@ -555,8 +555,12 @@
                 {% else %}
                 <button class="btn-sm" onclick="withBusy(this, (btn) => enableEcho({{ echo.id }}, btn))">Enable</button>
                 {% endif %}
-                <form method="post" action="/api/echoes/{{ echo.id }}/delete" class="inline">
-                    <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this echo?')">Delete</button>
+                <form method="post" action="/api/echoes/{{ echo.id }}/delete" class="inline"
+                      data-confirm="Future items from this feed will no longer be cross-posted to this destination."
+                      data-confirm-title="Delete this echo?"
+                      data-confirm-label="Delete echo"
+                      data-confirm-danger="1">
+                    <button type="submit" class="btn-sm btn-danger">Delete</button>
                 </form>
             </td>
         </tr>

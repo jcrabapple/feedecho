@@ -10,12 +10,12 @@
         <p class="page-header-subtitle">RSS, Atom, and JSON feeds FeedEcho monitors for new items.</p>
     </div>
     <div class="page-header-actions">
-        <button type="button" onclick="openPageDrawer('add-feed-drawer', 'feed-name')">+ Add Feed</button>
+        <button type="button" class="btn btn-primary" onclick="openPageDrawer('add-feed-drawer', 'feed-name')">+ Add Feed</button>
     </div>
 </div>
 
 {% if request.query_params.get('status') == 'added' %}
-<div class="alert alert-success alert-next-step" role="status">
+<div class="flash flash-ok flash-next-step" role="status">
     <span>
         {% if added_feed %}Feed <strong>{{ added_feed.name }}</strong> added.{% else %}Feed added.{% endif %}
         {% if not has_destination %}
@@ -75,9 +75,9 @@
                         {% endfor %}
                     </select>
                 </span>
-                <button type="submit">Add Feed</button>
+                <button type="submit" class="btn btn-primary">Add Feed</button>
             </div>
-            <p class="hint" style="margin-bottom: 0;">A new feed starts tracking automatically: the first check records the feed's latest item as the starting point, so nothing already published is back-posted. After that, each check cross-posts only items newer than the last one seen.</p>
+            <p class="hint mb-0">A new feed starts tracking automatically: the first check records the feed's latest item as the starting point, so nothing already published is back-posted. After that, each check cross-posts only items newer than the last one seen.</p>
         </form>
     </div>
 </details>
@@ -145,7 +145,7 @@
             <td data-label="Last Fetched"><small>{% if feed.last_fetched %}<time class="local-time" datetime="{{ feed.last_fetched | iso_utc }}">{{ feed.last_fetched | utc_text }} UTC</time>{% else %}Never{% endif %}</small></td>
             <td data-label="Echoes">
                 {% if feed_echoes[feed.id] %}
-                <a href="/echoes" class="badge badge-success" title="{{ feed_echoes[feed.id] }} active echo{{ 's' if feed_echoes[feed.id] != 1 else '' }} — manage on the Echoes page">{{ feed_echoes[feed.id] }} echo{{ 's' if feed_echoes[feed.id] != 1 else '' }}</a>
+                <a href="/echoes" class="badge badge-muted" title="{{ feed_echoes[feed.id] }} active echo{{ 's' if feed_echoes[feed.id] != 1 else '' }} — manage on the Echoes page">{{ feed_echoes[feed.id] }} echo{{ 's' if feed_echoes[feed.id] != 1 else '' }}</a>
                 {% else %}
                 <span class="hint">—</span>
                 {% endif %}
@@ -166,8 +166,12 @@
                     {% endif %}
                     <span>Read</span>
                 </button>
-                <form method="post" action="/api/feeds/{{ feed.id }}/delete" class="inline">
-                    <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this feed? Echoes and post history are preserved.')">Delete</button>
+                <form method="post" action="/api/feeds/{{ feed.id }}/delete" class="inline"
+                      data-confirm="Echoes and post history are preserved."
+                      data-confirm-title="Delete this feed?"
+                      data-confirm-label="Delete feed"
+                      data-confirm-danger="1">
+                    <button type="submit" class="btn-sm btn-danger">Delete</button>
                 </form>
             </td>
         </tr>
@@ -209,7 +213,7 @@
             <span class="account-count{% if folders %} count-active{% endif %}">{{ folders | length if folders else 0 }} folder{{ '' if folders | length == 1 else 's' }}</span>
         </summary>
         <div class="utility-body">
-            <form method="post" action="/api/folders" class="inline-form" style="max-width: 30rem;">
+            <form method="post" action="/api/folders" class="inline-form inline-form--narrow">
                 <label for="new-folder-name" class="sr-only">New folder</label>
                 <input type="text" name="name" id="new-folder-name" placeholder="New folder name…" maxlength="60" required>
                 <button type="submit" class="btn-sm btn-primary">Create Folder</button>
@@ -236,7 +240,7 @@
                 {% endfor %}
             </ul>
             {% else %}
-            <p class="hint" style="margin-bottom: 0;">No folders yet. Create one to group feeds in the Reader sidebar.</p>
+            <p class="hint mb-0">No folders yet. Create one to group feeds in the Reader sidebar.</p>
             {% endif %}
         </div>
     </details>
@@ -256,7 +260,7 @@
                     <button type="submit" class="btn-sm btn-primary">Import OPML</button>
                 </form>
                 {% if request.query_params.get('imported') is not none %}
-                <p class="hint" style="margin-bottom: 0;">
+                <p class="hint mb-0">
                     Import summary: {{ request.query_params.get('imported', 0) }} imported,
                     {{ request.query_params.get('duplicate', 0) }} duplicate,
                     {{ request.query_params.get('invalid', 0) }} invalid,

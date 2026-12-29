@@ -712,7 +712,7 @@ class TestTumblrRoutes:
         # Echoes page renders Tumblr badge & state/tags badges
         echoes_html = client.get("/echoes").text
         assert "Tumblr" in echoes_html
-        assert "DRAFT" in echoes_html
+        assert ">Draft</span>" in echoes_html
 
         # Dashboard and history render cleanly with Tumblr destination
         assert client.get("/").status_code == 200

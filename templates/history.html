@@ -37,7 +37,7 @@
         <option value="filtered"{% if filters.status == 'filtered' %} selected{% endif %}>Filtered</option>
         <option value="queued"{% if filters.status == 'queued' %} selected{% endif %}>Queued</option>
     </select>
-    <button type="submit">Filter</button>
+    <button type="submit" class="btn btn-primary">Filter</button>
     {% if filtered %}<a class="filter-clear" href="/history">Clear</a>{% endif %}
 </form>
 {% endif %}

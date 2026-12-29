@@ -31,79 +31,79 @@
 {% endmacro %}
 
 {% if request.query_params.get('status') == 'connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Mastodon account connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Mastodon account connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'email_added' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Email address added.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Email address added.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'bluesky_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Bluesky account connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Bluesky account connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'bluesky_deleted' %}
-<div class="alert alert-success" role="status">Bluesky account deleted.</div>
+<div class="flash flash-ok" role="status">Bluesky account deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'microblog_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Micro.blog blog(s) connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Micro.blog blog(s) connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'microblog_deleted' %}
-<div class="alert alert-success" role="status">Micro.blog blog deleted.</div>
+<div class="flash flash-ok" role="status">Micro.blog blog deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'matrix_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Matrix room connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Matrix room connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'matrix_deleted' %}
-<div class="alert alert-success" role="status">Matrix room deleted.</div>
+<div class="flash flash-ok" role="status">Matrix room deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'discord_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Discord webhook connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Discord webhook connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'discord_deleted' %}
-<div class="alert alert-success" role="status">Discord webhook deleted.</div>
+<div class="flash flash-ok" role="status">Discord webhook deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'telegram_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Telegram bot connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Telegram bot connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'telegram_deleted' %}
-<div class="alert alert-success" role="status">Telegram account deleted.</div>
+<div class="flash flash-ok" role="status">Telegram account deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'webhook_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Webhook connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Webhook connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'webhook_deleted' %}
-<div class="alert alert-success" role="status">Webhook deleted.</div>
+<div class="flash flash-ok" role="status">Webhook deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'github_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>GitHub repository connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>GitHub repository connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'github_deleted' %}
-<div class="alert alert-success" role="status">GitHub repository deleted.</div>
+<div class="flash flash-ok" role="status">GitHub repository deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'tumblr_connected' %}
-<div class="alert alert-success alert-next-step" role="status"><span>Tumblr blog(s) connected successfully.</span>{{ next_step_link() }}</div>
+<div class="flash flash-ok flash-next-step" role="status"><span>Tumblr blog(s) connected successfully.</span>{{ next_step_link() }}</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'tumblr_deleted' %}
-<div class="alert alert-success" role="status">Tumblr blog deleted.</div>
+<div class="flash flash-ok" role="status">Tumblr blog deleted.</div>
 {% endif %}
 
 {% if request.query_params.get('status') == 'updated' %}
-<div class="alert alert-success" role="status">Account credentials updated.</div>
+<div class="flash flash-ok" role="status">Account credentials updated.</div>
 {% endif %}
 
 <details class="account-section"{% if mastodon_accounts %} open{% endif %}>
@@ -125,7 +125,7 @@
         <section class="manual-section">
             <details>
                 <summary>Or add Mastodon manually with a token</summary>
-                <form method="post" action="/api/accounts" class="inline-form stacked" style="margin-top: 0.75rem;">
+                <form method="post" action="/api/accounts" class="inline-form stacked">
                     <label for="masto-name">Display name</label>
                     <input type="text" name="name" id="masto-name" placeholder="Display name" required>
                     <label for="masto-username">Username</label>
@@ -169,8 +169,12 @@
                         </button>
                     </form>
                     {% endif %}
-                    <form method="post" action="/api/accounts/{{ account.id }}/delete" class="inline">
-                        <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this account? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
+                    <form method="post" action="/api/accounts/{{ account.id }}/delete" class="inline"
+                          data-confirm="Any echo that posts through it will stop working until you point it somewhere else."
+                          data-confirm-title="Delete this account?"
+                          data-confirm-label="Delete"
+                          data-confirm-danger="1">
+                        <button type="submit" class="btn-sm btn-danger">Delete</button>
                     </form>
                 </td>
             </tr>
@@ -219,8 +223,12 @@
                     <td data-label="Email">{{ account.email }}</td>
                     <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                     <td data-label="Actions" class="action-cell">
-                        <form method="post" action="/api/email-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this email address? Any echo that delivers to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/email-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that delivers to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this email address?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -280,8 +288,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/bluesky-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this account? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/bluesky-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts through it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this account?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -337,8 +349,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/microblog-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this blog? Any echo that posts through it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/microblog-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts through it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this blog?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -402,8 +418,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/matrix-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this room? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/matrix-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this room?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -461,8 +481,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/discord-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this webhook? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/discord-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this webhook?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -531,8 +555,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/webhook-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this webhook? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/webhook-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this webhook?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -601,8 +629,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/github-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this GitHub repository? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/github-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this GitHub repository?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -662,8 +694,12 @@
                                 <button type="submit" class="btn-sm btn-primary">Save</button>
                             </form>
                         </details>
-                        <form method="post" action="/api/telegram-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Telegram account? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/telegram-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this Telegram account?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -720,8 +756,12 @@
                         {% if tumblr_oauth_configured %}
                         <a href="/oauth/tumblr/connect" class="btn-sm">Reconnect</a>
                         {% endif %}
-                        <form method="post" action="/api/tumblr-accounts/{{ account.id }}/delete" class="inline">
-                            <button type="submit" class="btn-sm btn-danger" onclick="return confirm('Delete this Tumblr blog? Any echo that posts to it will stop working until you point it somewhere else.')">Delete</button>
+                        <form method="post" action="/api/tumblr-accounts/{{ account.id }}/delete" class="inline"
+                              data-confirm="Any echo that posts to it will stop working until you point it somewhere else."
+                              data-confirm-title="Delete this Tumblr blog?"
+                              data-confirm-label="Delete"
+                              data-confirm-danger="1">
+                            <button type="submit" class="btn-sm btn-danger">Delete</button>
                         </form>
                     </td>
                 </tr>

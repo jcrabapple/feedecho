@@ -88,4 +88,4 @@ class TestAdminMobileActions:
 
     def test_cache_buster_bumped(self):
         base = (REPO_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-        assert 'style.css?v=73' in base
+        assert 'style.css?v=74' in base

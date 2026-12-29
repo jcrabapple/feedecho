@@ -250,9 +250,9 @@ function editFeed(feedId, focusField) {
     const kwList = muteKeywords.split(',').map(s => s.trim()).filter(Boolean);
     let chipsHtml = '';
     if (kwList.length) {
-        chipsHtml = `<div class="mute-chips" style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.4rem;">` +
-            kwList.map((kw) => `<span class="badge badge-muted mute-chip" style="display:inline-flex; align-items:center; gap:0.3rem;">` +
-                `${escapeHTML(kw)} <button type="button" class="btn-chip-remove" data-mute-kw="${escapeHTML(kw)}" onclick="removeFeedMuteChip(${feedId}, this.dataset.muteKw, this)" style="background:none; border:none; padding:0; cursor:pointer; font-weight:bold; color:inherit;" aria-label="Remove ${escapeHTML(kw)}">&times;</button>` +
+        chipsHtml = `<div class="mute-chips">` +
+            kwList.map((kw) => `<span class="badge badge-muted mute-chip">` +
+                `${escapeHTML(kw)} <button type="button" class="btn-chip-remove" data-mute-kw="${escapeHTML(kw)}" onclick="removeFeedMuteChip(${feedId}, this.dataset.muteKw, this)" aria-label="Remove ${escapeHTML(kw)}">&times;</button>` +
             `</span>`).join('') +
             `</div>`;
     }
@@ -286,8 +286,8 @@ function editFeed(feedId, focusField) {
                     <span class="hint">When on, AI-generated alt text replaces the alt text this feed provides for its images. AI alt text must be enabled in Settings.</span>
                 </div>
                 <label class="form-full">Poke URL
-                    <div class="poke-row" style="display:flex; gap:0.4rem; align-items:center;">
-                        <input type="text" id="poke-url-${feedId}" readonly value="" placeholder="${hasPokeToken ? 'Token active (click Reveal)' : 'Not generated'}" style="flex:1;">
+                    <div class="poke-row">
+                        <input type="text" id="poke-url-${feedId}" readonly value="" placeholder="${hasPokeToken ? 'Token active (click Reveal)' : 'Not generated'}">
                         <button type="button" class="btn-sm" onclick="generatePokeUrl(${feedId}, this)">${hasPokeToken ? 'Reveal' : 'Generate'}</button>
                     </div>
                     <span class="hint">Share this secret URL with a publisher or automation to trigger an immediate fetch the moment new content goes live. Regenerating revokes the old URL.</span>
@@ -425,7 +425,13 @@ async function testSmtp(form, event) {
 }
 
 async function giveUpPost(postedId, btn) {
-    if (!confirm('Give up on this item? The feed will move past it and it will not be delivered.')) return;
+    const confirmed = await feConfirm({
+        title: 'Give up on this item?',
+        message: 'The feed will move past it and it will not be delivered.',
+        confirmLabel: 'Give up',
+        danger: true,
+    });
+    if (!confirmed) return;
     try {
         const resp = await fetch(`/api/history/${postedId}/give-up`, { method: 'POST' });
         const data = await parseActionResponse(resp);
@@ -749,7 +755,7 @@ function editEcho(echoId) {
                         </div>
                         <div class="form-field form-field--compact" id="edit-drip-fields-${echoId}">
                             <label for="edit-drip-${echoId}">Max posts per hour</label>
-                            <input type="number" id="edit-drip-${echoId}" name="drip_limit" min="0" max="1000" value="${escapeHTML(dripLimit)}" style="max-width: 8rem;" aria-describedby="edit-drip-hint-${echoId}">
+                            <input type="number" id="edit-drip-${echoId}" name="drip_limit" min="0" max="1000" value="${escapeHTML(dripLimit)}" class="input-compact" aria-describedby="edit-drip-hint-${echoId}">
                             <span class="hint" id="edit-drip-hint-${echoId}">0 = off. Excess items queue and release as the 1-hour window slides.</span>
                         </div>
                     </div>
@@ -3068,76 +3074,327 @@ async function readerLoadMore(btn) {
     }
 })();
 
-// Admin user deletion: require the account's email to be typed exactly
-// (server re-validates; this keeps irreversible admin deletes two-step).
+// ── Shared accessible <dialog> helper (confirm, prompt, typed-confirm) ────
+
+function openDialog(options) {
+    var dlg = document.getElementById('fe-dialog');
+    var form = document.getElementById('fe-dialog-form');
+    var titleEl = document.getElementById('fe-dialog-title');
+    var msgEl = document.getElementById('fe-dialog-message');
+    var inputWrap = document.getElementById('fe-dialog-input-wrap');
+    var inputLabel = document.getElementById('fe-dialog-input-label');
+    var inputEl = document.getElementById('fe-dialog-input');
+    var helperEl = document.getElementById('fe-dialog-helper');
+    var errorEl = document.getElementById('fe-dialog-error');
+    var cancelBtn = document.getElementById('fe-dialog-cancel');
+    var confirmBtn = document.getElementById('fe-dialog-confirm');
+
+    if (!dlg || !form || !dlg.showModal) {
+        return Promise.resolve(options.mode === 'prompt' ? null : false);
+    }
+
+    var mode = options.mode || 'confirm';
+    var previousFocus = document.activeElement;
+    var requiredText = options.requiredText || '';
+
+    titleEl.textContent = options.title || 'Confirm action';
+    msgEl.textContent = options.message || '';
+    cancelBtn.textContent = options.cancelLabel || 'Cancel';
+    confirmBtn.textContent = options.confirmLabel || 'Confirm';
+
+    confirmBtn.classList.remove('btn-primary', 'btn-danger');
+    confirmBtn.classList.add(options.danger ? 'btn-danger' : 'btn-primary');
+
+    errorEl.textContent = '';
+    errorEl.hidden = true;
+
+    if (mode === 'prompt' || mode === 'typed-confirm') {
+        inputWrap.hidden = false;
+        inputLabel.textContent = options.label || '';
+        inputEl.value = options.value || '';
+        inputEl.placeholder = options.placeholder || '';
+        if (options.helperText) {
+            helperEl.textContent = options.helperText;
+            helperEl.hidden = false;
+        } else {
+            helperEl.textContent = '';
+            helperEl.hidden = true;
+        }
+        confirmBtn.disabled = mode === 'typed-confirm' && inputEl.value.trim() !== requiredText;
+    } else {
+        inputWrap.hidden = true;
+        inputEl.value = '';
+        helperEl.textContent = '';
+        helperEl.hidden = true;
+        confirmBtn.disabled = false;
+    }
+
+    return new Promise(function (resolve) {
+        var settled = false;
+
+        function cleanup() {
+            form.removeEventListener('submit', onSubmit);
+            cancelBtn.removeEventListener('click', onCancelClick);
+            dlg.removeEventListener('cancel', onDialogCancel);
+            dlg.removeEventListener('click', onBackdropClick);
+            inputEl.removeEventListener('input', onInput);
+        }
+
+        function finish(result) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (dlg.open) dlg.close();
+            if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
+                previousFocus.focus();
+            }
+            resolve(result);
+        }
+
+        function onInput() {
+            errorEl.textContent = '';
+            errorEl.hidden = true;
+            if (mode === 'typed-confirm') {
+                confirmBtn.disabled = inputEl.value.trim() !== requiredText;
+            }
+        }
+
+        function onSubmit(e) {
+            e.preventDefault();
+            if (mode === 'prompt') {
+                var val = inputEl.value.trim();
+                if (!val) {
+                    errorEl.textContent = options.requiredMessage || 'This field cannot be empty.';
+                    errorEl.hidden = false;
+                    inputEl.focus();
+                    return;
+                }
+                finish(val);
+                return;
+            }
+            if (mode === 'typed-confirm') {
+                if (inputEl.value.trim() !== requiredText) {
+                    errorEl.textContent = options.helperText || ('Type ' + requiredText + ' to continue.');
+                    errorEl.hidden = false;
+                    inputEl.focus();
+                    return;
+                }
+                finish(true);
+                return;
+            }
+            finish(true);
+        }
+
+        function onCancelClick() {
+            finish(mode === 'prompt' ? null : false);
+        }
+
+        function onDialogCancel(e) {
+            e.preventDefault();
+            finish(mode === 'prompt' ? null : false);
+        }
+
+        function onBackdropClick(e) {
+            if (e.target !== dlg) return;
+            var rect = dlg.getBoundingClientRect();
+            var inside = (
+                e.clientX >= rect.left && e.clientX <= rect.right &&
+                e.clientY >= rect.top && e.clientY <= rect.bottom
+            );
+            if (!inside) {
+                finish(mode === 'prompt' ? null : false);
+            }
+        }
+
+        form.addEventListener('submit', onSubmit);
+        cancelBtn.addEventListener('click', onCancelClick);
+        dlg.addEventListener('cancel', onDialogCancel);
+        dlg.addEventListener('click', onBackdropClick);
+        inputEl.addEventListener('input', onInput);
+
+        dlg.showModal();
+        if (mode === 'prompt' || mode === 'typed-confirm') {
+            inputEl.focus();
+            if (mode === 'prompt' && inputEl.value) inputEl.select();
+        } else {
+            cancelBtn.focus();
+        }
+    });
+}
+
+function feConfirm(options) {
+    return openDialog(Object.assign({ mode: 'confirm' }, options || {}));
+}
+
+function fePrompt(options) {
+    return openDialog(Object.assign({ mode: 'prompt' }, options || {}));
+}
+
+function feTypedConfirm(options) {
+    return openDialog(Object.assign({ mode: 'typed-confirm' }, options || {}));
+}
+
+function submitFormProgrammatically(form) {
+    form.dataset.confirmBypass = '1';
+    HTMLFormElement.prototype.submit.call(form);
+}
+
+// Declarative data-confirm delegation for POST forms across templates
+document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || form.tagName !== 'FORM') return;
+    if (form.dataset.confirmBypass === '1') {
+        delete form.dataset.confirmBypass;
+        return;
+    }
+    var submitter = e.submitter || null;
+    var message = form.dataset.confirm || (submitter && submitter.dataset.confirm) || '';
+    if (!message) return;
+
+    e.preventDefault();
+    var title = form.dataset.confirmTitle || (submitter && submitter.dataset.confirmTitle) || 'Confirm action';
+    var confirmLabel = form.dataset.confirmLabel || (submitter && submitter.dataset.confirmLabel) || 'Confirm';
+    var isDanger = (form.dataset.confirmDanger || (submitter && submitter.dataset.confirmDanger)) === '1';
+
+    feConfirm({
+        title: title,
+        message: message,
+        confirmLabel: confirmLabel,
+        danger: isDanger,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+});
+
+// Admin user deletion: require typing DELETE in the confirmation modal before
+// submitting (server re-validates confirm_text === 'DELETE').
 function adminConfirmDelete(form) {
     var email = (form.dataset.email || '').trim();
-    var input = form.querySelector('[name="confirm_text"]');
-    var typed = ((input || {}).value || '').trim().toUpperCase();
-    if (typed !== 'DELETE') {
-        var submitBtn = form.querySelector('button[type="submit"], button');
-        showStatus(
-            submitBtn,
-            'Type DELETE to confirm deleting ' + (email || 'this user') + '.',
-            'error'
-        );
-        if (input && typeof input.focus === 'function') {
-            input.focus();
-        }
-        return false;
-    }
-    return confirm('Permanently delete ' + email + ' and ALL their data (feeds, echoes, destinations, post history)? This cannot be undone.');
+    feTypedConfirm({
+        title: 'Delete user account?',
+        message: 'Permanently delete ' + email + ' and ALL their data (feeds, echoes, destinations, post history)? This cannot be undone.',
+        label: 'Type DELETE to confirm',
+        requiredText: 'DELETE',
+        helperText: 'Type DELETE in capitals to enable deletion.',
+        placeholder: 'DELETE',
+        confirmLabel: 'Delete user',
+        danger: true,
+    }).then(function (ok) {
+        if (!ok) return;
+        var input = form.querySelector('[name="confirm_text"]');
+        if (input) input.value = 'DELETE';
+        submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 // The admin action forms below all follow the same safety pattern as
 // adminConfirmDelete: the user's email (attacker-controlled at registration
 // time) travels through a data-* attribute, which Jinja autoescapes into a
-// safe HTML attribute value. We read it here with .dataset and build the
-// confirm() text via plain string concatenation, so it is never re-parsed as
-// JS the way a template-generated inline onsubmit string would be.
+// safe HTML attribute value. We read it here with .dataset and pass plain
+// text to the shared <dialog> helper via textContent, so it is never
+// re-parsed as HTML or JS.
 
 function adminConfirmSuspend(form) {
     var email = (form.dataset.email || '').trim();
-    return confirm('Suspend ' + email + '? Their feeds stop posting until unsuspended.');
+    feConfirm({
+        title: 'Suspend user?',
+        message: 'Suspend ' + email + '? Their feeds stop posting until unsuspended.',
+        confirmLabel: 'Suspend',
+        danger: true,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 function adminConfirmRemoveAdmin(form) {
     var email = (form.dataset.email || '').trim();
-    return confirm('Remove admin access from ' + email + '?');
+    feConfirm({
+        title: 'Remove admin access?',
+        message: 'Remove admin access from ' + email + '?',
+        confirmLabel: 'Remove admin',
+        danger: true,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 function adminConfirmMakeAdmin(form) {
     var email = (form.dataset.email || '').trim();
-    return confirm('Make ' + email + ' an admin? They gain full operator access, including user and invite management.');
+    feConfirm({
+        title: 'Make user an admin?',
+        message: 'Make ' + email + ' an admin? They gain full operator access, including user and invite management.',
+        confirmLabel: 'Make admin',
+        danger: false,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 function adminConfirmSetPlan(form) {
     var email = (form.dataset.email || '').trim();
     var plan = (form.plan || {}).value || '';
-    return confirm('Set plan for ' + email + ' to ' + plan + '? This changes their access and billing.');
+    feConfirm({
+        title: 'Change user plan?',
+        message: 'Set plan for ' + email + ' to ' + plan + '? This changes their access and billing.',
+        confirmLabel: 'Set plan',
+        danger: false,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 function adminConfirmExtendTrial(form) {
     var email = (form.dataset.email || '').trim();
     var days = (form.days || {}).value || '';
-    return confirm('Extend ' + email + '\'s trial by ' + days + ' day(s)?');
+    feConfirm({
+        title: 'Extend trial?',
+        message: 'Extend ' + email + '\'s trial by ' + days + ' day(s)?',
+        confirmLabel: 'Extend trial',
+        danger: false,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+    return false;
 }
 
-// Folder rename/delete confirm dialogs follow the same pattern: the folder
-// name (free text the owner chose) comes in via data-folder-name rather than
-// being interpolated straight into the inline onsubmit JS string.
+// Folder rename/delete dialogs follow the same pattern: the folder name
+// (free text the owner chose) comes in via data-folder-name rather than
+// being interpolated straight into an inline JS string.
 
 function folderConfirmRename(form) {
     var name = (form.dataset.folderName || '').trim();
-    var n = prompt('Rename folder:', name);
-    if (!n) return false;
-    form.name.value = n;
-    return true;
+    fePrompt({
+        title: 'Rename folder',
+        message: 'Enter a new name for this folder.',
+        label: 'Folder name',
+        value: name,
+        placeholder: 'Folder name',
+        confirmLabel: 'Save',
+        requiredMessage: 'Please enter a folder name.',
+    }).then(function (n) {
+        if (!n) return;
+        form.name.value = n;
+        submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 function folderConfirmDelete(form) {
     var name = (form.dataset.folderName || '').trim();
-    return confirm('Delete folder \'' + name + '\'? Feeds inside will become uncategorized.');
+    feConfirm({
+        title: 'Delete folder \'' + name + '\'?',
+        message: 'Feeds inside this folder will become uncategorized. Your subscriptions and history stay intact.',
+        confirmLabel: 'Delete folder',
+        danger: true,
+    }).then(function (ok) {
+        if (ok) submitFormProgrammatically(form);
+    });
+    return false;
 }
 
 // ── Feed discovery (F4): resolve a pasted site URL to its feed URL ─────────

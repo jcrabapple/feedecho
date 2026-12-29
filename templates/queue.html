@@ -20,7 +20,7 @@
 <details class="queue-cadence-panel">
     <summary class="queue-cadence-summary">Queue Cadence &amp; Active Hours</summary>
     <div class="queue-cadence-body">
-        <p class="hint" style="margin-bottom: 0;">Set the minimum spacing between auto-queued posts and the local hours when each destination may send.</p>
+        <p class="hint mb-0">Set the minimum spacing between auto-queued posts and the local hours when each destination may send.</p>
         {% for dest in cadence_destinations %}
         <form method="post" action="/api/queue/settings" class="queue-cadence-form" data-utc-window="{{ dest.queue_active_hours }}">
             <input type="hidden" name="destination_key" value="{{ dest.destination_key }}">
@@ -86,12 +86,12 @@
             <td data-label="Destination"><strong>{{ post.destination_label }}</strong></td>
             <td data-label="Feed"><small>{{ post.feed_name }}</small></td>
             <td data-label="Content" class="cell-prose">
-                <p style="margin: 0; white-space: pre-wrap; font-size: 0.9rem;">{{ post.content }}</p>
+                <p class="queue-content-text">{{ post.content }}</p>
             </td>
             <td data-label="Status">
                 <span class="cell-stack">
-                    <span class="badge {% if post.status == 'queued' or post.status == 'draft' %}badge-info{% elif post.status == 'sending' %}badge-warning{% elif post.status == 'failed' %}badge-danger{% else %}badge-muted{% endif %}">{{ post.status }}</span>
-                    {% if post.status == 'failed' and post.error_message %}<br><small style="color: var(--text-muted);">{{ post.error_message }}</small>{% endif %}
+                    <span class="badge {% if post.status == 'queued' or post.status == 'draft' %}badge-info{% elif post.status == 'sending' %}badge-warning{% elif post.status == 'failed' %}badge-danger{% else %}badge-muted{% endif %}">{{ post.status | title }}</span>
+                    {% if post.status == 'failed' and post.error_message %}<br><small class="queue-error-text">{{ post.error_message }}</small>{% endif %}
                 </span>
             </td>
             <td data-label="Actions" class="action-cell">
@@ -121,7 +121,11 @@
                 </form>
                 {% endif %}
                 {% endif %}
-                <form method="post" action="/api/queue/{{ post.id }}/cancel" class="inline" onsubmit="return confirm('{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}');">
+                <form method="post" action="/api/queue/{{ post.id }}/cancel" class="inline"
+                      data-confirm="{% if post.status == 'failed' %}This failed post will be removed from the queue.{% else %}This queued post will be cancelled and will not be sent.{% endif %}"
+                      data-confirm-title="{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}"
+                      data-confirm-label="Remove"
+                      data-confirm-danger="1">
                     <button class="btn-sm btn-danger" type="submit">Remove</button>
                 </form>
             </td>
@@ -146,7 +150,7 @@
             <label for="queue-edit-local-dt" class="compose-label">Scheduled time (local)</label>
             <input type="datetime-local" id="queue-edit-local-dt" required>
             <input type="hidden" name="scheduled_at" id="queue-edit-utc-dt" value="">
-            <p id="queue-edit-tz-preview" class="hint" style="margin-bottom: 0;"></p>
+            <p id="queue-edit-tz-preview" class="hint mb-0"></p>
         </div>
         <div class="compose-actions">
             <button type="button" class="btn-sm" id="queue-edit-cancel" onclick="closeQueueEdit()">Cancel</button>

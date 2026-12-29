@@ -311,11 +311,23 @@ const appJsPath = process.argv[1];
 
 function makeEl(tag, opts = {}) {
     const attrs = Object.assign({}, opts.attrs || {});
+    const classes = new Set((opts.className || '').split(/\s+/).filter(Boolean));
+    const listeners = {};
     return {
         tagName: tag.toUpperCase(),
-        className: opts.className || '',
+        get className() { return Array.from(classes).join(' '); },
+        set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+        classList: {
+            add(...cs) { cs.forEach(c => classes.add(c)); },
+            remove(...cs) { cs.forEach(c => classes.delete(c)); },
+            contains(c) { return classes.has(c); },
+        },
         value: opts.value || '',
+        placeholder: '',
         textContent: opts.textContent || '',
+        hidden: false,
+        disabled: false,
+        open: false,
         dataset: Object.assign({}, opts.dataset || {}),
         parentElement: null,
         children: [],
@@ -328,35 +340,66 @@ function makeEl(tag, opts = {}) {
             return child;
         },
         focus() { this.focused = true; },
+        select() {},
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        removeEventListener(type, fn) {
+            if (!listeners[type]) return;
+            listeners[type] = listeners[type].filter(f => f !== fn);
+        },
+        dispatch(type, evt = {}) {
+            const e = Object.assign({ preventDefault() {}, target: this }, evt);
+            (listeners[type] || []).slice().forEach(fn => fn(e));
+        },
         querySelector(sel) {
             for (const c of this.children) {
                 if (sel === '[name="confirm_text"]' && c.getAttribute('name') === 'confirm_text') return c;
                 if (sel === 'button[type="submit"], button' && c.tagName === 'BUTTON') return c;
-                if (sel === '.action-status' && String(c.className || '').split(/\s+/).includes('action-status')) return c;
             }
             return null;
         },
     };
 }
 
+const byId = {
+    'fe-dialog': makeEl('dialog'),
+    'fe-dialog-form': makeEl('form'),
+    'fe-dialog-title': makeEl('h2'),
+    'fe-dialog-message': makeEl('p'),
+    'fe-dialog-input-wrap': makeEl('div'),
+    'fe-dialog-input-label': makeEl('label'),
+    'fe-dialog-input': makeEl('input'),
+    'fe-dialog-helper': makeEl('p'),
+    'fe-dialog-error': makeEl('p'),
+    'fe-dialog-cancel': makeEl('button'),
+    'fe-dialog-confirm': makeEl('button'),
+};
+
 let confirmCalls = [];
-let confirmResult = true;
+let submittedForms = [];
 const doc = {
     body: makeEl('body'),
-    getElementById: () => null,
+    activeElement: null,
+    contains: () => false,
+    getElementById: (id) => byId[id] || null,
     querySelector: () => null,
     querySelectorAll: () => [],
     createElement: (tag) => makeEl(tag),
     addEventListener: () => {},
 };
+function HTMLFormElement() {}
+HTMLFormElement.prototype.submit = function () { submittedForms.push(this); };
+
 const sandbox = {
     window: { scrollY: 0, location: { search: '' }, addEventListener: () => {} },
     document: doc,
+    HTMLFormElement,
     location: { reload: () => {} },
     sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     navigator: { languages: ['en-US'] },
-    confirm: (msg) => { confirmCalls.push(msg); return confirmResult; },
+    confirm: (msg) => { confirmCalls.push(msg); return true; },
     console,
 };
 vm.createContext(sandbox);
@@ -368,41 +411,54 @@ const submitBtn = makeEl('button', { attrs: { type: 'submit' }, textContent: 'De
 form.appendChild(input);
 form.appendChild(submitBtn);
 
-// 1. Empty token -> returns false, no confirm(), shows inline error, focuses input
-const emptyReturn = sandbox.adminConfirmDelete(form);
-const emptyBox = form.querySelector('.action-status');
-const emptyState = {
-    ret: emptyReturn,
-    confirmCalls: confirmCalls.length,
-    focused: input.focused,
-    statusClass: emptyBox ? emptyBox.className : null,
-    statusText: emptyBox ? emptyBox.textContent : null,
-};
+(async () => {
+    // 1. Opening adminConfirmDelete returns false synchronously, opens modal, never calls native confirm()
+    const ret = sandbox.adminConfirmDelete(form);
+    const dlg = byId['fe-dialog'];
+    const dlgForm = byId['fe-dialog-form'];
+    const dlgInput = byId['fe-dialog-input'];
+    const dlgConfirm = byId['fe-dialog-confirm'];
+    const dlgError = byId['fe-dialog-error'];
+    const dlgMsg = byId['fe-dialog-message'];
 
-// 2. Wrong token -> returns false, no confirm(), focuses input
-input.value = 'nope';
-input.focused = false;
-const wrongReturn = sandbox.adminConfirmDelete(form);
-const wrongState = {
-    ret: wrongReturn,
-    confirmCalls: confirmCalls.length,
-    focused: input.focused,
-};
+    const initialState = {
+        ret,
+        open: dlg.open,
+        confirmDisabled: dlgConfirm.disabled,
+        message: dlgMsg.textContent,
+        confirmCalls: confirmCalls.length,
+        inputFocused: dlgInput.focused,
+    };
 
-// 3. Valid token (case-insensitive, trimmed) -> calls confirm() and returns its result
-input.value = '  delete  ';
-confirmResult = true;
-const validOk = sandbox.adminConfirmDelete(form);
-confirmResult = false;
-const validCancel = sandbox.adminConfirmDelete(form);
+    // 2. Wrong token keeps confirm disabled and blocks submit with inline error
+    dlgInput.value = 'nope';
+    dlgInput.dispatch('input');
+    const wrongDisabled = dlgConfirm.disabled;
+    dlgForm.dispatch('submit');
+    const wrongBlocked = {
+        disabled: wrongDisabled,
+        stillOpen: dlg.open,
+        errorShown: !dlgError.hidden,
+        submitted: submittedForms.length,
+    };
 
-process.stdout.write(JSON.stringify({
-    emptyState,
-    wrongState,
-    validOk,
-    validCancel,
-    confirmCalls,
-}));
+    // 3. Typing DELETE enables confirm and submits the form with confirm_text='DELETE'
+    dlgInput.value = 'DELETE';
+    dlgInput.dispatch('input');
+    const validEnabled = !dlgConfirm.disabled;
+    dlgForm.dispatch('submit');
+    await new Promise(r => setImmediate(r));
+
+    process.stdout.write(JSON.stringify({
+        initialState,
+        wrongBlocked,
+        validEnabled,
+        closedAfterConfirm: !dlg.open,
+        submittedCount: submittedForms.length,
+        confirmTextValue: input.value,
+        confirmCalls: confirmCalls.length,
+    }));
+})();
 """
         proc = subprocess.run(
             [node, "-e", harness, str(app_js_path)],
@@ -414,18 +470,24 @@ process.stdout.write(JSON.stringify({
         assert proc.returncode == 0, f"JS harness failed:\n{proc.stderr}"
         out = json.loads(proc.stdout)
 
-        assert out["emptyState"]["ret"] is False
-        assert out["emptyState"]["confirmCalls"] == 0
-        assert out["emptyState"]["focused"] is True
-        assert out["emptyState"]["statusClass"] == "action-status action-status-error"
-        assert "DELETE" in out["emptyState"]["statusText"]
-        assert "spam@uberip.com" in out["emptyState"]["statusText"]
+        assert out["initialState"]["ret"] is False
+        assert out["initialState"]["open"] is True
+        assert out["initialState"]["confirmDisabled"] is True
+        assert out["initialState"]["confirmCalls"] == 0
+        assert out["initialState"]["inputFocused"] is True
+        assert "Permanently delete spam@uberip.com" in out["initialState"]["message"]
 
-        assert out["wrongState"] == {"ret": False, "confirmCalls": 0, "focused": True}
-        assert out["validOk"] is True
-        assert out["validCancel"] is False
-        assert len(out["confirmCalls"]) == 2
-        assert "Permanently delete spam@uberip.com" in out["confirmCalls"][0]
+        assert out["wrongBlocked"] == {
+            "disabled": True,
+            "stillOpen": True,
+            "errorShown": True,
+            "submitted": 0,
+        }
+        assert out["validEnabled"] is True
+        assert out["closedAfterConfirm"] is True
+        assert out["submittedCount"] == 1
+        assert out["confirmTextValue"] == "DELETE"
+        assert out["confirmCalls"] == 0
 
 
 @pytest.fixture

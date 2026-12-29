@@ -136,7 +136,7 @@ class TestAdminEmailXss:
         # quotes on the confirm() line once escaped apostrophes (\') are
         # discounted, since those are literal characters inside a string,
         # not delimiters.
-        confirm_line = next(line for line in body.splitlines() if "confirm(" in line)
+        confirm_line = next(line for line in body.splitlines() if "trial by " in line)
         unescaped = confirm_line.replace("\\'", "")
         assert unescaped.count("'") % 2 == 0
 

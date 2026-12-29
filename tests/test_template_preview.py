@@ -460,7 +460,7 @@ class TestEchoesVariableChipsMarkup:
         ):
             assert f'data-var="{primary}"' in unescaped
         assert 'class="template-var-more-btn"' in raw_html
-        assert 'id="template-var-chips-html"' in raw_html
+        assert 'class="template-var-chip"' in raw_html
         # Every variable from available_variables() is present as a clickable chip
         for entry in available_variables():
             assert f'data-var="{entry["var"]}"' in unescaped
@@ -781,10 +781,14 @@ function reg(el) {
     return el;
 }
 
-// Build Create Echo form DOM
+// Build unified Echo drawer form DOM
 const createForm = makeEl('form', { classes: ['echo-form'] });
 const feedSelect = makeEl('select', { name: 'feed_id', value: '1' });
-const destSelect = reg(makeEl('select', { id: 'destination-type', name: 'destination_type', value: 'mastodon' }));
+const destTypeInput = reg(makeEl('input', { id: 'destination-type', name: 'destination_type', value: 'mastodon' }));
+const destIdInput = reg(makeEl('input', { id: 'echo-destination-id', name: 'account_id', value: '1' }));
+const destSelect = reg(makeEl('select', { id: 'echo-destination', value: 'mastodon:1' }));
+createForm.appendChild(destTypeInput);
+createForm.appendChild(destIdInput);
 createForm.appendChild(feedSelect);
 createForm.appendChild(destSelect);
 
@@ -963,7 +967,7 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
     results.newsletterDisabledOnMastodon = presetNewsletter.disabled;
     results.newsletterTitleOnMastodon = presetNewsletter.title;
 
-    destSelect.value = 'email';
+    destSelect.value = 'email:2';
     deliverySelect.value = 'instant';
     sandbox.toggleDestFields();
     results.newsletterEnabledOnInstantEmail = !presetNewsletter.disabled && !presetNewsletter.title;
@@ -983,7 +987,7 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
     results.customTemplatePreservedOnDigest = createTextarea.value;
 
     // Switching to instant Matrix enables Newsletter HTML and checks #echo-matrix-render-html
-    destSelect.value = 'matrix';
+    destSelect.value = 'matrix:3';
     deliverySelect.value = 'instant';
     sandbox.toggleDestFields();
     results.newsletterEnabledOnInstantMatrix = !presetNewsletter.disabled;
@@ -1002,24 +1006,20 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
     await sandbox.previewTemplate(previewBtn);
     results.preview502Html = templateField.querySelector('.template-preview')?.innerHTML || '';
 
-    // 8. Preview invalidation on template, feed_id, filter_keywords, filter_mode, and toggleDestFields / toggleEditDest
+    // 8. Preview invalidation on template, feed_id, filter_keywords, filter_mode, and toggleDestFields / syncEchoDestination
     for (const [label, trigger] of [
         ['templateInput', () => createTextarea.dispatchEvent(new sandbox.Event('input', { bubbles: true }))],
         ['feedChange', () => feedSelect.dispatchEvent(new sandbox.Event('change', { bubbles: true }))],
         ['filterKeywordsInput', () => filterKeywords.dispatchEvent(new sandbox.Event('input', { bubbles: true }))],
         ['filterModeChange', () => filterMode.dispatchEvent(new sandbox.Event('change', { bubbles: true }))],
         ['toggleDestFields', () => sandbox.toggleDestFields()],
+        ['syncEchoDestination', () => sandbox.syncEchoDestination()],
     ]) {
         const box = makeEl('div', { classes: ['template-preview'] });
         templateField.appendChild(box);
         trigger();
         results['cleared_' + label] = !templateField.querySelector('.template-preview');
     }
-
-    const editPreview = makeEl('div', { classes: ['template-preview'] });
-    editField.appendChild(editPreview);
-    sandbox.toggleEditDest(7);
-    results.cleared_toggleEditDest = !editField.querySelector('.template-preview');
 
     console.log(JSON.stringify(results));
 })().catch((err) => {
@@ -1066,5 +1066,5 @@ vm.runInNewContext(code, sandbox, { filename: 'app.js' });
         assert res["cleared_filterKeywordsInput"] is True
         assert res["cleared_filterModeChange"] is True
         assert res["cleared_toggleDestFields"] is True
-        assert res["cleared_toggleEditDest"] is True
+        assert res["cleared_syncEchoDestination"] is True
 

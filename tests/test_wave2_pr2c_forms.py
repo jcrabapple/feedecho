@@ -130,13 +130,9 @@ class TestPr2cApiAndTemplates:
         dest_ids = [
             "mastodon-fields",
             "email-fields",
-            "bluesky-fields",
-            "microblog-fields",
             "matrix-fields",
-            "discord-fields",
-            "telegram-fields",
-            "webhook-fields",
             "github-fields",
+            "tumblr-fields",
         ]
         vars_pos = tpl.index('<details class="template-vars"')
         assert "<details class=\"template-vars\" open>" not in tpl
@@ -250,19 +246,16 @@ class TestPr2cApiAndTemplates:
         for m in re.finditer(r"<label\b[^>]*>(.*?)</label>", echoes_tpl, re.S):
             assert 'class="hint"' not in m.group(1), f"Hint still nested inside <label>: {m.group(0)[:80]!r}"
         assert 'aria-describedby=' in echoes_tpl
-        assert "Applied as spoiler text on Mastodon destinations; ignored by other destination types." in echoes_tpl
+        assert "Applied as spoiler text on Mastodon destinations." in echoes_tpl
 
-        # Optional rules disclosure in both echoes.html and editEcho()
-        assert '<details class="echo-advanced-options">' in echoes_tpl
+        # Optional rules disclosure in unified echoes.html drawer and editEcho()
+        assert '<details class="echo-advanced-options"' in echoes_tpl
         assert 'echo-advanced-options' in app_js
 
-        # Cancel left, Save right in editEcho()
-        m_edit = re.search(r"function editEcho\(.*?\n}", app_js, re.S)
-        assert m_edit is not None
-        edit_echo_body = m_edit.group(0)
-        cancel_idx = edit_echo_body.index(">Cancel</button>")
-        save_idx = edit_echo_body.index(">Save</button>")
-        assert cancel_idx < save_idx, "editEcho footer must place Cancel before Save"
+        # Cancel left, Save right in unified drawer footer
+        cancel_idx = echoes_tpl.index('id="echo-cancel-btn"')
+        save_idx = echoes_tpl.index('id="echo-submit-btn"')
+        assert cancel_idx < save_idx, "echo drawer footer must place Cancel before Save"
 
     def test_fe27_accounts_markup_copy_and_credential_rotation(self, pr2c_env, monkeypatch):
         import webhook
@@ -764,14 +757,25 @@ class TestPr2cBrowser:
 
         create_state = page.eval(
             """(() => {
+                const drawer = document.getElementById('new-echo-drawer');
+                if (drawer) drawer.open = true;
                 const varsDetails = document.querySelector('.echo-form details.template-vars');
                 const advDetails = document.querySelector('.echo-form details.echo-advanced-options');
-                const destSel = document.getElementById('destination-type');
+                const destSel = document.getElementById('echo-destination');
                 const delivSel = document.querySelector('.echo-form select[name="delivery_mode"]');
                 const attachRow = document.getElementById('attach-image-fields');
                 const attachCb = document.querySelector('.echo-form input[name="attach_image"]');
 
+                const selectDestType = (type) => {
+                    const opt = Array.from(destSel.options).find(o => o.value.startsWith(type + ':'));
+                    if (opt) {
+                        destSel.value = opt.value;
+                        syncEchoDestination();
+                    }
+                };
+
                 // Concise accessible label check on filter_keywords & content_warning
+                selectDestType('mastodon');
                 const kwInp = document.querySelector('.echo-form input[name="filter_keywords"]');
                 const cwInp = document.querySelector('.echo-form input[name="content_warning"]');
                 const kwLabel = kwInp?.labels?.[0]?.textContent?.trim() || '';
@@ -780,26 +784,22 @@ class TestPr2cBrowser:
                 const cwDescText = cwDescId ? (document.getElementById(cwDescId)?.textContent || '') : '';
 
                 // Switch to email + digest, then switch away to mastodon -> resets to instant
-                destSel.value = 'email';
-                toggleDestFields();
+                selectDestType('email');
                 delivSel.value = 'digest';
                 toggleDestFields();
                 const dripDuringDigest = getComputedStyle(document.getElementById('drip-fields')).display;
 
-                destSel.value = 'mastodon';
-                toggleDestFields();
+                selectDestType('mastodon');
                 const modeAfterMasto = delivSel.value;
                 const dripAfterMasto = getComputedStyle(document.getElementById('drip-fields')).display;
 
                 // Switch to github -> hides and disables attach_image; back to bluesky -> restores
                 attachCb.checked = true;
-                destSel.value = 'github';
-                toggleDestFields();
+                selectDestType('github');
                 const ghAttachDisplay = attachRow ? getComputedStyle(attachRow).display : 'missing';
                 const ghAttachDisabled = attachCb.disabled;
 
-                destSel.value = 'bluesky';
-                toggleDestFields();
+                selectDestType('bluesky');
                 const bskyAttachDisplay = attachRow ? getComputedStyle(attachRow).display : 'missing';
                 const bskyAttachDisabled = attachCb.disabled;
 
@@ -834,40 +834,46 @@ class TestPr2cBrowser:
         assert create_state["bskyAttachDisplay"] != "none"
         assert create_state["bskyAttachDisabled"] is False
 
-        # Inline editEcho(1) (email + digest + filter_keywords='spoiler') & editEcho(2) (no optional rules)
+        # Shared drawer editEcho(1) (email + digest + filter_keywords='spoiler') & editEcho(2) (no optional rules)
         edit_state = page.eval(
             """(() => {
+                const form = document.getElementById('echo-editor-form');
+                const destSel = document.getElementById('echo-destination');
+                const selectDestType = (type) => {
+                    const opt = Array.from(destSel.options).find(o => o.value.startsWith(type + ':'));
+                    if (opt) {
+                        destSel.value = opt.value;
+                        syncEchoDestination();
+                    }
+                };
+
                 editEcho(1);
-                const row1 = document.getElementById('echo-row-1');
-                const adv1 = row1.querySelector('details.echo-advanced-options');
-                const vars1 = row1.querySelector('details.template-vars');
-                const btns = Array.from(row1.querySelectorAll('.edit-actions button'));
-                const cancelBtn = btns.find(b => b.textContent.trim() === 'Cancel');
-                const saveBtn = btns.find(b => b.textContent.trim() === 'Save');
+                const adv1 = form.querySelector('details.echo-advanced-options');
+                const adv1Open = Boolean(adv1?.open);
+                const vars1 = form.querySelector('details.template-vars');
+                const cancelBtn = document.getElementById('echo-cancel-btn');
+                const saveBtn = document.getElementById('echo-submit-btn');
                 const cancelLeft = cancelBtn.getBoundingClientRect().left;
                 const saveLeft = saveBtn.getBoundingClientRect().left;
 
                 // Switch editEcho(1) from email (digest) -> bluesky -> delivery_mode resets to instant
-                const editDest1 = document.getElementById('edit-dest-type-1');
-                const editDeliv1 = row1.querySelector('select[name="delivery_mode"]');
+                const editDeliv1 = form.querySelector('select[name="delivery_mode"]');
                 const beforeMode = editDeliv1.value;
-                editDest1.value = 'bluesky';
-                toggleEditDest(1);
+                selectDestType('bluesky');
                 const afterBskyMode = editDeliv1.value;
 
                 // Switch editEcho(1) -> github -> attach_image hidden & disabled
-                editDest1.value = 'github';
-                toggleEditDest(1);
-                const attachCb1 = row1.querySelector('input[name="attach_image"]');
-                const attachRow1 = document.getElementById('edit-attach-image-fields-1');
+                selectDestType('github');
+                const attachCb1 = form.querySelector('input[name="attach_image"]');
+                const attachRow1 = document.getElementById('attach-image-fields');
                 const ghEditDisplay = attachRow1 ? getComputedStyle(attachRow1).display : 'missing';
                 const ghEditDisabled = attachCb1.disabled;
 
                 editEcho(2);
-                const adv2 = document.querySelector('#echo-row-2 details.echo-advanced-options');
+                const adv2 = form.querySelector('details.echo-advanced-options');
 
                 return {
-                    adv1Open: Boolean(adv1?.open),
+                    adv1Open,
                     vars1Exists: Boolean(vars1),
                     cancelBeforeSave: cancelLeft < saveLeft,
                     savePrimary: saveBtn.classList.contains('btn-primary'),

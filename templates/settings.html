@@ -114,7 +114,7 @@
     <div class="settings-card-header">
         <div>
             <h2>Retries &amp; Failure Notifications</h2>
-            <p class="hint">Failed deliveries retry automatically with exponential backoff. After the max attempts, the item is marked "Gave up" and the feed moves on. Notifications require SMTP to be configured on the Email &amp; SMTP tab.</p>
+            <p class="hint">Failed deliveries retry automatically with increasing wait times. After the max attempts, the item is marked "Gave up" and the feed moves on. Notifications require SMTP to be configured on the Email &amp; SMTP tab.</p>
         </div>
     </div>
 
@@ -129,7 +129,7 @@
             </div>
             <div class="form-row">
                 <div class="form-field">
-                    <label for="retry-backoff">Retry backoff (minutes)</label>
+                    <label for="retry-backoff">Initial retry wait (minutes)</label>
                     <input type="number" id="retry-backoff" name="retry_backoff_minutes" value="{{ retry_notify.get('retry_backoff_minutes', '5') }}" min="1" max="1440" aria-describedby="retry-backoff-hint">
                     <span class="hint" id="retry-backoff-hint">First retry delay; doubles each attempt</span>
                 </div>

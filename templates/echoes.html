@@ -28,12 +28,12 @@
             <h1>Echoes</h1>
             {% if echoes %}<span class="count-pill">{{ echoes | length }}</span>{% endif %}
         </div>
-        <p class="page-header-subtitle">Route items from a Feed to a destination using a Jinja2 template, filters, and pacing rules.</p>
+        <p class="page-header-subtitle">Automatically share feed items to your connected destinations using post templates, filters, and schedules.</p>
         {% include "_echoes_subnav.html" %}
     </div>
     {% if feeds and has_destination %}
     <div class="page-header-actions">
-        <button type="button" onclick="openPageDrawer('new-echo-drawer', 'destination-type')">+ New Echo</button>
+        <button type="button" onclick="openCreateEchoDrawer()">+ New Echo</button>
     </div>
     {% endif %}
 </div>
@@ -94,96 +94,128 @@
 </p>
 {% elif feeds and has_destination %}
 <details class="page-drawer" id="new-echo-drawer"{% if not echoes or preselect_feed_id or error %} open{% endif %}>
-    <summary class="page-drawer-summary">Create a new echo</summary>
+    <summary class="page-drawer-summary" id="echo-drawer-summary">Create a new echo</summary>
     <div class="page-drawer-body">
-        <form method="post" action="/api/echoes" class="echo-form">
+        {# The first <option> in #echo-destination is whichever account type exists
+           first in the same if-chain below. Its field block starts visible and the
+           rest hidden server-side so there is no flash on load. #}
+        {% set first_dest = 'mastodon' if mastodon_accounts else ('email' if email_accounts else ('bluesky' if bluesky_accounts else ('microblog' if microblog_accounts else ('matrix' if matrix_accounts else ('discord' if discord_accounts else ('telegram' if telegram_accounts else ('webhook' if webhook_accounts else ('github' if github_accounts else ('tumblr' if tumblr_accounts else ''))))))))) %}
+        {% set first_dest_id = (mastodon_accounts[0].id if mastodon_accounts else (email_accounts[0].id if email_accounts else (bluesky_accounts[0].id if bluesky_accounts else (microblog_accounts[0].id if microblog_accounts else (matrix_accounts[0].id if matrix_accounts else (discord_accounts[0].id if discord_accounts else (telegram_accounts[0].id if telegram_accounts else (webhook_accounts[0].id if webhook_accounts else (github_accounts[0].id if github_accounts else (tumblr_accounts[0].id if tumblr_accounts else '')))))))))) %}
+        {% set first_dest_field = 'account_id' if first_dest == 'mastodon' else (first_dest ~ '_account_id') %}
+        {% macro dest_hidden(dest) %}{% if dest != first_dest %} style="display: none;"{% endif %}{% endmacro %}
+
+        <form method="post" action="/api/echoes" class="echo-form" id="echo-editor-form">
+            <input type="hidden" id="destination-type" name="destination_type" value="{{ first_dest }}">
+            <input type="hidden" id="echo-destination-id" name="{{ first_dest_field }}" value="{{ first_dest_id }}">
+
             <div class="form-section">
                 <div class="form-section-title">1. Route</div>
                 <div class="form-row">
-                    <label>Feed
-                        <select name="feed_id" required>
+                    <div class="form-field">
+                        <label for="echo-feed">Feed</label>
+                        <select id="echo-feed" name="feed_id" required>
                             {% for feed in feeds %}
                             <option value="{{ feed.id }}"{% if preselect_feed_id == feed.id %} selected{% endif %}>{{ feed.name }}</option>
                             {% endfor %}
                         </select>
-                    </label>
-                    <label>Destination
-                        <select name="destination_type" id="destination-type" onchange="toggleDestFields()">
+                    </div>
+                    <div class="form-field">
+                        <label for="echo-destination">Destination</label>
+                        <select id="echo-destination" onchange="syncEchoDestination()" required>
                             {% if mastodon_accounts %}
-                            <option value="mastodon">Mastodon Account</option>
+                            <optgroup label="Mastodon">
+                                {% for account in mastodon_accounts %}
+                                <option value="mastodon:{{ account.id }}" data-dest-type="mastodon" data-dest-id="{{ account.id }}">Mastodon — @{{ account.username }}@{{ account.instance | replace('https://', '') }}</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if email_accounts %}
-                            <option value="email">Email Address</option>
+                            <optgroup label="Email">
+                                {% for account in email_accounts %}
+                                <option value="email:{{ account.id }}" data-dest-type="email" data-dest-id="{{ account.id }}">Email — {{ account.name }} ({{ account.email }})</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if bluesky_accounts %}
-                            <option value="bluesky">Bluesky Account</option>
+                            <optgroup label="Bluesky">
+                                {% for account in bluesky_accounts %}
+                                <option value="bluesky:{{ account.id }}" data-dest-type="bluesky" data-dest-id="{{ account.id }}">Bluesky — @{{ account.handle }}</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if microblog_accounts %}
-                            <option value="microblog">Micro.blog Blog</option>
+                            <optgroup label="Micro.blog">
+                                {% for account in microblog_accounts %}
+                                <option value="microblog:{{ account.id }}" data-dest-type="microblog" data-dest-id="{{ account.id }}">Micro.blog — {{ account.name }} ({{ account.uid }})</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if matrix_accounts %}
-                            <option value="matrix">Matrix Room</option>
+                            <optgroup label="Matrix">
+                                {% for account in matrix_accounts %}
+                                <option value="matrix:{{ account.id }}" data-dest-type="matrix" data-dest-id="{{ account.id }}">Matrix — {{ account.name }} ({{ account.room_alias or account.room_id }})</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if discord_accounts %}
-                            <option value="discord">Discord Channel</option>
+                            <optgroup label="Discord">
+                                {% for account in discord_accounts %}
+                                <option value="discord:{{ account.id }}" data-dest-type="discord" data-dest-id="{{ account.id }}">Discord — {{ account.name }}</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if telegram_accounts %}
-                            <option value="telegram">Telegram Chat</option>
+                            <optgroup label="Telegram">
+                                {% for account in telegram_accounts %}
+                                <option value="telegram:{{ account.id }}" data-dest-type="telegram" data-dest-id="{{ account.id }}">Telegram — {{ account.name }}</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if webhook_accounts %}
-                            <option value="webhook">Webhook</option>
+                            <optgroup label="Webhook">
+                                {% for account in webhook_accounts %}
+                                <option value="webhook:{{ account.id }}" data-dest-type="webhook" data-dest-id="{{ account.id }}">Webhook — {{ account.name }}</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if github_accounts %}
-                            <option value="github">GitHub Repository</option>
+                            <optgroup label="GitHub">
+                                {% for account in github_accounts %}
+                                <option value="github:{{ account.id }}" data-dest-type="github" data-dest-id="{{ account.id }}">GitHub — {{ account.name }} ({{ account.repo }}, {{ account.branch }})</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                             {% if tumblr_accounts %}
-                            <option value="tumblr">Tumblr Blog</option>
+                            <optgroup label="Tumblr">
+                                {% for account in tumblr_accounts %}
+                                <option value="tumblr:{{ account.id }}" data-dest-type="tumblr" data-dest-id="{{ account.id }}">Tumblr — {{ account.name }} ({{ account.blog_name }})</option>
+                                {% endfor %}
+                            </optgroup>
                             {% endif %}
                         </select>
-                    </label>
+                    </div>
                 </div>
-
-                {# The first <option> in #destination-type is whichever account type exists
-                   first in the same if-chain below. Its field block starts visible and the
-                   rest hidden server-side so there is no flash on load. #}
-                {% set first_dest = 'mastodon' if mastodon_accounts else ('email' if email_accounts else ('bluesky' if bluesky_accounts else ('microblog' if microblog_accounts else ('matrix' if matrix_accounts else ('discord' if discord_accounts else ('telegram' if telegram_accounts else ('webhook' if webhook_accounts else ('github' if github_accounts else ('tumblr' if tumblr_accounts else ''))))))))) %}
-                {% macro dest_hidden(dest) %}{% if dest != first_dest %} style="display: none;"{% endif %}{% endmacro %}
 
                 <div class="dest-block" id="mastodon-fields"{{ dest_hidden('mastodon') }}>
                     <div class="form-row">
-                        <label>Mastodon Account
-                            <select name="account_id">
-                                {% for account in mastodon_accounts %}
-                                <option value="{{ account.id }}">@{{ account.username }}@{{ account.instance | replace('https://', '') }}</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                        <label>Visibility
-                            <select name="visibility">
+                        <div class="form-field form-field--medium">
+                            <label for="echo-visibility">Visibility</label>
+                            <select id="echo-visibility" name="visibility">
                                 <option value="public">Public</option>
                                 <option value="unlisted">Unlisted</option>
                                 <option value="private">Private (followers only)</option>
                                 <option value="direct">Direct</option>
                             </select>
-                        </label>
+                        </div>
                     </div>
                     <div class="check-field">
                         <input type="checkbox" id="echo-use-markdown" name="use_markdown" value="true" aria-describedby="echo-use-markdown-hint">
                         <label for="echo-use-markdown">Parse as Markdown</label>
-                        <span class="hint" id="echo-use-markdown-hint">Send <code>content_type=text/markdown</code> (GoToSocial and other Markdown-capable APIs). Stock Mastodon ignores the field and treats the body as plain text.</span>
+                        <span class="hint" id="echo-use-markdown-hint">Format posts as Markdown on servers that support it (such as GoToSocial). Standard Mastodon servers ignore this setting and post plain text.</span>
                     </div>
                 </div>
 
                 <div class="dest-block" id="email-fields"{{ dest_hidden('email') }}>
-                    <div class="form-row">
-                        <label>Email Address
-                            <select name="email_account_id">
-                                {% for account in email_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }} ({{ account.email }})</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
                     <div class="check-field">
                         <input type="checkbox" id="echo-email-render-html" name="render_html" value="true" aria-describedby="echo-email-render-html-hint">
                         <label for="echo-email-render-html">Render body as HTML</label>
@@ -191,40 +223,7 @@
                     </div>
                 </div>
 
-                <div class="dest-block" id="bluesky-fields"{{ dest_hidden('bluesky') }}>
-                    <div class="form-row">
-                        <label>Bluesky Account
-                            <select name="bluesky_account_id">
-                                {% for account in bluesky_accounts %}
-                                <option value="{{ account.id }}">@{{ account.handle }}</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
-                <div class="dest-block" id="microblog-fields"{{ dest_hidden('microblog') }}>
-                    <div class="form-row">
-                        <label>Micro.blog Blog
-                            <select name="microblog_account_id">
-                                {% for account in microblog_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }} ({{ account.uid }})</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
                 <div class="dest-block" id="matrix-fields"{{ dest_hidden('matrix') }}>
-                    <div class="form-row">
-                        <label>Matrix Room
-                            <select name="matrix_account_id">
-                                {% for account in matrix_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }} ({{ account.room_alias or account.room_id }})</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
                     <div class="check-field">
                         <input type="checkbox" id="echo-matrix-render-html" name="render_html" value="true" aria-describedby="echo-matrix-render-html-hint">
                         <label for="echo-matrix-render-html">Render body as HTML</label>
@@ -232,52 +231,7 @@
                     </div>
                 </div>
 
-                <div class="dest-block" id="discord-fields"{{ dest_hidden('discord') }}>
-                    <div class="form-row">
-                        <label>Discord Channel
-                            <select name="discord_account_id">
-                                {% for account in discord_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }}</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
-                <div class="dest-block" id="telegram-fields"{{ dest_hidden('telegram') }}>
-                    <div class="form-row">
-                        <label>Telegram Chat
-                            <select name="telegram_account_id">
-                                {% for account in telegram_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }}</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
-                <div class="dest-block" id="webhook-fields"{{ dest_hidden('webhook') }}>
-                    <div class="form-row">
-                        <label>Webhook
-                            <select name="webhook_account_id">
-                                {% for account in webhook_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }}</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
                 <div class="dest-block" id="github-fields"{{ dest_hidden('github') }}>
-                    <div class="form-row">
-                        <label>GitHub Repository
-                            <select name="github_account_id">
-                                {% for account in github_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }} ({{ account.repo }}, {{ account.branch }})</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                    </div>
                     <div class="form-row">
                         <div class="form-field">
                             <label for="echo-github-path">File path template</label>
@@ -294,27 +248,19 @@
 
                 <div class="dest-block" id="tumblr-fields"{{ dest_hidden('tumblr') }}>
                     <div class="form-row">
-                        <label>Tumblr Blog
-                            <select name="tumblr_account_id">
-                                {% for account in tumblr_accounts %}
-                                <option value="{{ account.id }}">{{ account.name }} ({{ account.blog_name }})</option>
-                                {% endfor %}
-                            </select>
-                        </label>
-                        <label>Post State
-                            <select name="tumblr_state">
+                        <div class="form-field form-field--medium">
+                            <label for="echo-tumblr-state">Post State</label>
+                            <select id="echo-tumblr-state" name="tumblr_state">
                                 <option value="published">Published</option>
                                 <option value="draft">Draft</option>
                                 <option value="queue">Queue</option>
                                 <option value="private">Private</option>
                             </select>
-                        </label>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-field">
+                        </div>
+                        <div class="form-field form-field--wide">
                             <label for="echo-tumblr-tags">Tags template (optional)</label>
                             {% raw %}<input type="text" id="echo-tumblr-tags" name="tumblr_tags" placeholder="{{ tags | join(', ') }}" aria-describedby="echo-tumblr-tags-hint">{% endraw %}
-                            <span class="hint" id="echo-tumblr-tags-hint">Comma-separated Tumblr tags (Jinja2 allowed, e.g. <code>{% raw %}rss, {{ tags | join(', ') }}{% endraw %}</code>). Templates using <code>{% raw %}{{ content_html }}{% endraw %}</code> automatically convert rich HTML to Tumblr NPF blocks.</span>
+                            <span class="hint" id="echo-tumblr-tags-hint">Comma-separated Tumblr tags (template syntax supported, e.g. <code>{% raw %}rss, {{ tags | join(', ') }}{% endraw %}</code>). Templates using <code>{% raw %}{{ content_html }}{% endraw %}</code> automatically convert rich HTML into rich Tumblr post blocks.</span>
                         </div>
                     </div>
                 </div>
@@ -330,14 +276,14 @@
                         </div>
                         <div class="template-presets" role="group" aria-label="Starter template presets">
                             <span class="template-presets-label">Starter presets:</span>
-                            <button type="button" class="btn-sm template-preset-btn" data-preset="title-link" onclick="applyTemplatePreset(this)">Title + Link</button>
+                            <button type="button" class="btn-sm template-preset-btn is-active" data-preset="title-link" onclick="applyTemplatePreset(this)">Title + Link</button>
                             <button type="button" class="btn-sm template-preset-btn" data-preset="title-summary" onclick="applyTemplatePreset(this)">Title + Summary</button>
-                            <button type="button" class="btn-sm template-preset-btn" data-preset="micro-post" onclick="applyTemplatePreset(this)">Micro-post</button>
+                            <button type="button" class="btn-sm template-preset-btn" data-preset="article-excerpt" onclick="applyTemplatePreset(this)">Article Excerpt</button>
                             <button type="button" class="btn-sm template-preset-btn" data-preset="newsletter-html" onclick="applyTemplatePreset(this)"{% if first_dest not in ('email', 'matrix') %} disabled title="Available only for instant Email and Matrix echoes."{% endif %}>Newsletter HTML</button>
                         </div>
                         {{ render_var_chips() }}
                         <textarea id="echo-template" name="template" rows="3" placeholder="{{ '{{ title }} {{ link }}' }}" aria-describedby="echo-template-hint">{{ '{{ title }} {{ link }}' }}</textarea>
-                        <span class="hint" id="echo-template-hint">Jinja2 template. Use Preview to render it against this feed's latest items before saving.</span>
+                        <span class="hint" id="echo-template-hint">Post template. Customize how each post looks, and use Preview to test with recent items before saving.</span>
                     </div>
                 </div>
                 <details class="template-vars">
@@ -353,11 +299,11 @@
                     </table>
                     </div>
                     <div class="template-help">
-                        <p>Templates are Jinja2, so you can use conditionals and filters:</p>
+                        <p>Post templates support conditionals and filters:</p>
                         {% raw %}<p><code>{% if summary %}{{ title }} - {{ summary | truncate(80) }}{% else %}{{ title }} {{ link }}{% endif %}</code></p>
                         <p><code>{{ title | default('Untitled') }} {{ link }}</code></p>
                         <p><code>{{ item['title'] }} by {{ author | default('unknown') }}</code></p>{% endraw %}
-                        <p>Mastodon posts cap at 500 characters and Bluesky at 300 graphemes; rendered text longer than the limit is truncated before posting. Micro.blog has no hard cap — long posts appear in the timeline with a "more" link. Use <code>| truncate(N)</code> to control where the cut happens yourself.</p>
+                        <p>Mastodon posts cap at 500 characters and Bluesky at 300 characters; rendered text longer than the limit is truncated before posting. Micro.blog has no hard cap — long posts appear in the timeline with a "more" link. Use <code>| truncate(N)</code> to control where the cut happens yourself.</p>
                     </div>
                 </details>
             </div>
@@ -367,7 +313,7 @@
                 <div class="form-row form-row--delivery" id="delivery-mode-fields">
                     <div class="form-field">
                         <label for="echo-delivery-mode">Delivery mode</label>
-                        <select id="echo-delivery-mode" name="delivery_mode" onchange="toggleDestFields()" aria-describedby="echo-delivery-mode-hint">
+                        <select id="echo-delivery-mode" name="delivery_mode" onchange="syncEchoDestination()" aria-describedby="echo-delivery-mode-hint">
                             <option value="instant">Instant (post each item as it arrives)</option>
                             <option value="digest">Digest (batch items into one email, sent hourly)</option>
                             <option value="queue">Auto-queue (schedule into the curation queue)</option>
@@ -389,8 +335,8 @@
                     </div>
                 </div>
 
-                <details class="echo-advanced-options">
-                    <summary>Filters, content warning &amp; rate limits (optional)</summary>
+                <details class="echo-advanced-options" id="echo-advanced-options">
+                    <summary id="echo-advanced-summary">{% if first_dest == 'mastodon' %}Filters, content warning &amp; rate limits (optional){% else %}Filters &amp; rate limits (optional){% endif %}</summary>
                     <div class="form-row">
                         <div class="form-field form-field--wide">
                             <label for="echo-filter-keywords">Keyword filter</label>
@@ -406,10 +352,10 @@
                         </div>
                     </div>
                     <div class="form-row">
-                        <div class="form-field form-field--wide">
+                        <div class="form-field form-field--wide" id="content-warning-fields"{{ dest_hidden('mastodon') }}>
                             <label for="echo-content-warning">Content warning</label>
                             <input type="text" id="echo-content-warning" name="content_warning" placeholder="e.g. Spoilers, US Politics" maxlength="500" aria-describedby="echo-content-warning-hint">
-                            <span class="hint" id="echo-content-warning-hint">Optional. Applied as spoiler text on Mastodon destinations; ignored by other destination types.</span>
+                            <span class="hint" id="echo-content-warning-hint">Optional. Applied as spoiler text on Mastodon destinations.</span>
                         </div>
                         <div class="form-field form-field--compact" id="drip-fields">
                             <label for="echo-drip-limit">Max posts per hour</label>
@@ -421,8 +367,9 @@
             </div>
 
             <input type="hidden" name="return_to" value="{{ return_to }}">
-            <div class="form-footer form-footer--start">
-                <button type="submit" class="btn btn-primary">Create Echo</button>
+            <div class="form-footer form-footer--start edit-actions">
+                <button type="button" class="btn-sm" id="echo-cancel-btn" onclick="cancelEdit()" hidden>Cancel</button>
+                <button type="submit" class="btn btn-primary" id="echo-submit-btn">Create Echo</button>
             </div>
         </form>
     </div>
@@ -436,7 +383,6 @@
         <tr>
             <th scope="col">Feed</th>
             <th scope="col">Destination</th>
-            <th scope="col">Visibility</th>
             <th scope="col">Status</th>
             <th scope="col">Actions</th>
         </tr>
@@ -489,14 +435,17 @@
                         {% endif %}
                     </span>
                     <code class="dest-name">{{ echo.destination_name }}</code>
+                    {% if echo.destination_type == 'mastodon' and echo.visibility %}
+                    <span class="badge badge-muted" title="Mastodon visibility">{{ echo.visibility | capitalize }}</span>
+                    {% endif %}
                 </span>
-                {% set has_badges = echo.filter_keywords or echo.content_warning or echo.attach_image or (echo.destination_type in ('email', 'matrix') and echo.render_html) or (echo.destination_type == 'mastodon' and echo.use_markdown) or echo.delivery_mode in ('queue', 'review') or (echo.destination_type == 'email' and echo.delivery_mode == 'digest') or (echo.destination_type == 'github' and echo.github_path) or (echo.destination_type == 'tumblr' and ((echo.tumblr_state and echo.tumblr_state != 'published') or echo.tumblr_tags)) or (echo.drip_limit and echo.delivery_mode != 'digest') %}
+                {% set has_badges = echo.filter_keywords or (echo.destination_type == 'mastodon' and echo.content_warning) or echo.attach_image or (echo.destination_type in ('email', 'matrix') and echo.render_html) or (echo.destination_type == 'mastodon' and echo.use_markdown) or echo.delivery_mode in ('queue', 'review') or (echo.destination_type == 'email' and echo.delivery_mode == 'digest') or (echo.destination_type == 'github' and echo.github_path) or (echo.destination_type == 'tumblr' and ((echo.tumblr_state and echo.tumblr_state != 'published') or echo.tumblr_tags)) or (echo.drip_limit and echo.delivery_mode != 'digest') %}
                 {% if has_badges %}
                 <div class="echo-badges">
                     {% if echo.filter_keywords %}
                     <span class="badge badge-warning" title="Filter keywords: {{ echo.filter_keywords | e }}">{{ 'Only' if echo.filter_mode == 'include' else 'Not' }}: {{ echo.filter_keywords }}</span>
                     {% endif %}
-                    {% if echo.content_warning %}
+                    {% if echo.destination_type == 'mastodon' and echo.content_warning %}
                     <span class="badge badge-muted" title="Content warning">CW: {{ echo.content_warning }}</span>
                     {% endif %}
                     {% if echo.attach_image %}
@@ -532,7 +481,6 @@
                 </div>
                 {% endif %}
             </td>
-            <td data-label="Visibility">{{ '—' if echo.destination_type in ('bluesky', 'microblog', 'matrix', 'discord', 'telegram', 'webhook', 'github', 'tumblr') else echo.visibility }}</td>
             <td data-label="Status">
                 {% if echo.enabled %}
                 <span class="badge badge-success">Enabled</span>
@@ -550,11 +498,11 @@
                     </form>
                     {% endif %}
                 {% endif %}
-                <button class="btn-sm" onclick="editEcho({{ echo.id }})">Edit</button>
+                <button type="button" class="btn-sm echo-edit-btn" onclick="editEcho({{ echo.id }}, this)">Edit</button>
                 {% if echo.enabled %}
-                <button class="btn-sm" onclick="withBusy(this, (btn) => disableEcho({{ echo.id }}, btn))">Disable</button>
+                <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => disableEcho({{ echo.id }}, btn))">Disable</button>
                 {% else %}
-                <button class="btn-sm" onclick="withBusy(this, (btn) => enableEcho({{ echo.id }}, btn))">Enable</button>
+                <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => enableEcho({{ echo.id }}, btn))">Enable</button>
                 {% endif %}
                 <form method="post" action="/api/echoes/{{ echo.id }}/delete" class="inline"
                       data-confirm="Future items from this feed will no longer be cross-posted to this destination."
@@ -572,55 +520,4 @@
 {% elif feeds and has_destination %}
 <p class="empty-state">No echoes yet. Create one above.</p>
 {% endif %}
-
-{# Pre-built option strings for inline edit dropdowns #}
-<script id="feed-options" type="text/html">
-    {% for feed in feeds %}<option value="{{ feed.id }}">{{ feed.name }}</option>{% endfor %}
-</script>
-<script id="mastodon-options" type="text/html">
-    {% for a in mastodon_accounts %}<option value="{{ a.id }}">@{{ a.username }}@{{ a.instance | replace('https://', '') }}</option>{% endfor %}
-</script>
-<script id="email-options" type="text/html">
-    {% for a in email_accounts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.email }})</option>{% endfor %}
-</script>
-<script id="bluesky-options" type="text/html">
-    {% for a in bluesky_accounts %}<option value="{{ a.id }}">@{{ a.handle }}</option>{% endfor %}
-</script>
-<script id="microblog-options" type="text/html">
-    {% for a in microblog_accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
-</script>
-<script id="matrix-options" type="text/html">
-    {% for a in matrix_accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
-</script>
-<script id="discord-options" type="text/html">
-    {% for a in discord_accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
-</script>
-<script id="telegram-options" type="text/html">
-    {% for a in telegram_accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
-</script>
-<script id="webhook-options" type="text/html">
-    {% for a in webhook_accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
-</script>
-<script id="github-options" type="text/html">
-    {% for a in github_accounts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.repo }}, {{ a.branch }})</option>{% endfor %}
-</script>
-<script id="tumblr-options" type="text/html">
-    {% for a in tumblr_accounts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.blog_name }})</option>{% endfor %}
-</script>
-<script id="template-var-chips-html" type="text/html">
-    {{ render_var_chips() }}
-</script>
-<script id="template-vars-html" type="text/html">
-    <summary>Available template variables</summary>
-    <div class="vars-table-wrap">
-    <table class="vars-table">
-        {% for v in template_vars %}
-        <tr>
-            <td><code>{{ v.var }}</code></td>
-            <td>{{ v.desc }}</td>
-        </tr>
-        {% endfor %}
-    </table>
-    </div>
-</script>
 {% endblock %}

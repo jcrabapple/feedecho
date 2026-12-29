@@ -160,7 +160,7 @@
         <h3>Add Email Address</h3>
         <p class="hint">Route feed items to an email inbox instead of (or in addition to) Mastodon.</p>
         {% if smtp_configured %}
-        <div class="alert alert-success" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}). Email destinations are ready to send.</div>
+        <div class="alert alert-success" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}). Email destinations are ready to send. <a href="/settings#smtp">Manage SMTP</a></div>
         {% else %}
         <div class="alert alert-warning" role="status">SMTP is not configured yet. <a href="/settings?tab=smtp">Configure SMTP in Settings</a> before sending email echoes.</div>
         {% endif %}

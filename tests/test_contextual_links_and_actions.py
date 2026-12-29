@@ -192,8 +192,8 @@ class TestReaderManageFeedsAndFoldersModal:
 class TestAccountsSmtpStatusAndSettingsAnchors:
     def test_accounts_shows_live_smtp_status_and_links_to_settings_smtp(self, client):
         html_unconf = client.get("/accounts").text
-        assert "SMTP not configured" in html_unconf
-        assert 'href="/settings#smtp"' in html_unconf
+        assert "SMTP is not configured yet." in html_unconf
+        assert 'href="/settings?tab=smtp"' in html_unconf
         assert "Configure SMTP" in html_unconf
 
         with database.get_db() as db:
@@ -201,7 +201,7 @@ class TestAccountsSmtpStatusAndSettingsAnchors:
             db.execute("INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (1, 'smtp_port', '587')")
 
         html_conf = client.get("/accounts").text
-        assert "SMTP configured" in html_conf
+        assert "SMTP is configured" in html_conf
         assert "smtp.fastmail.com:587" in html_conf
         assert 'href="/settings#smtp"' in html_conf
 

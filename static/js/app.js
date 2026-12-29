@@ -3569,7 +3569,7 @@ async function readerOpenManageModal() {
     if (!dlg.open) dlg.showModal();
     const container = document.getElementById('reader-manage-feeds-body');
     if (!container) return;
-    container.innerHTML = '<p class="hint" style="margin-bottom: 0;">Loading feeds&hellip;</p>';
+    container.innerHTML = '<p class="hint mb-0">Loading feeds&hellip;</p>';
     try {
         const resp = await fetch('/api/reader/manage-feeds');
         const data = await parseActionResponse(resp);
@@ -3584,7 +3584,7 @@ async function readerOpenManageModal() {
         }
         container.innerHTML = '';
         if (!data.feeds.length) {
-            container.innerHTML = '<p class="hint" style="margin-bottom: 0;">No feeds yet. <a href="/feeds">Add a feed on the Feeds page</a> to start reading.</p>';
+            container.innerHTML = '<p class="hint mb-0">No feeds yet. <a href="/feeds">Add a feed on the Feeds page</a> to start reading.</p>';
             return;
         }
         const folders = Array.isArray(data.folders) ? data.folders : [];

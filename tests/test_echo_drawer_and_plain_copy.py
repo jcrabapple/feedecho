@@ -426,8 +426,10 @@ with database.get_db() as db:
                     const createAction = form.getAttribute('action');
                     const createCancelHidden = getComputedStyle(cancelBtn).display === 'none';
 
-                    destSel.value = 'bluesky:1';
-                    syncEchoDestination();
+                    document.querySelectorAll('#echo-destinations-list input[name="destinations"]').forEach((cb) => {
+                        cb.checked = cb.value === 'bluesky:1';
+                    });
+                    toggleDestFields();
                     const bskyMastoHidden = getComputedStyle(mastoFields).display === 'none';
                     const bskyCwHidden = getComputedStyle(cwFields).display === 'none';
                     const bskyCwDisabled = cwInput.disabled;

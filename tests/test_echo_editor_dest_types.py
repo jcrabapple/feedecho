@@ -79,7 +79,10 @@ class TestEditEchoDiscordWebhookSupport:
         assert m, "syncEchoDestination() not found"
         body = m.group(0)
         assert "ECHO_DEST_ID_FIELDS[destType]" in body
-        assert "destType === 'mastodon'" in body
+        assert "toggleDestFields()" in body
+        tm = re.search(r"function toggleDestFields\(\) \{.*?\n\}", APP_JS, re.S)
+        assert tm, "toggleDestFields() not found"
+        assert "selectedTypes.has('mastodon')" in tm.group(0)
 
     def test_readerLoadMore_calls_the_real_formatLocalTimes(self):
         m = re.search(r"async function readerLoadMore\(btn\) \{.*?\n\}", APP_JS, re.S)

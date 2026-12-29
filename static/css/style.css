@@ -4612,6 +4612,12 @@ button.settings-tab:focus-visible {
     font-size: 1.05rem;
 }
 
+.destinations-empty-state .empty-state {
+    margin: 0.35rem 0 1rem;
+    padding: 0;
+    text-align: left;
+}
+
 .connect-picker-panel {
     margin-bottom: 1.25rem;
 }

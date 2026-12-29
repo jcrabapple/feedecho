@@ -110,7 +110,7 @@
     <div class="connect-picker-header">
         <div>
             <h2 id="connect-picker-heading">Connect a destination</h2>
-            <p class="hint" style="margin-bottom: 0;">Choose a provider to view its setup form.</p>
+            <p class="hint mb-0">Choose a provider to view its setup form.</p>
         </div>
         <button type="button" class="btn-sm" id="connect-destination-close">Close</button>
     </div>
@@ -141,7 +141,7 @@
         <div class="manual-section">
             <details>
                 <summary>Or add Mastodon manually with a token</summary>
-                <form method="post" action="/api/accounts" class="inline-form stacked" style="margin-top: 0.75rem;">
+                <form method="post" action="/api/accounts" class="inline-form stacked">
                     <label for="masto-name">Display name</label>
                     <input type="text" name="name" id="masto-name" placeholder="Display name" required>
                     <label for="masto-username">Username</label>
@@ -538,7 +538,7 @@
 {% else %}
 <section class="card destinations-empty-state" aria-labelledby="destinations-empty-heading">
     <h2 id="destinations-empty-heading">No accounts yet.</h2>
-    <p class="empty-state" style="margin: 0.35rem 0 1rem; padding: 0; text-align: left;">Connect a Mastodon instance, Bluesky account, Micro.blog blog, Tumblr blog, Matrix room, Discord webhook, Telegram chat, generic webhook, GitHub repository, or email address to start cross-posting your feeds.</p>
+    <p class="empty-state">Connect a Mastodon instance, Bluesky account, Micro.blog blog, Tumblr blog, Matrix room, Discord webhook, Telegram chat, generic webhook, GitHub repository, or email address to start cross-posting your feeds.</p>
     <button type="button" class="btn-primary" data-open-connect-picker>+ Connect destination</button>
 </section>
 {% endif %}

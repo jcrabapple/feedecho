@@ -112,7 +112,7 @@ class TestSettingsTabsAndConditionalWarnings:
         assert re.search(r'<div[^>]*id="panel-alt-text"[^>]*\bhidden\b', html)
         assert re.search(r'<div[^>]*id="panel-backup"[^>]*\bhidden\b', html)
         # Zero default amber warnings when optional features are unused
-        assert "alert-warning" not in html
+        assert "flash-warn" not in html
         assert "settings-note" in html
         # Vision API inputs hidden inside progressive disclosure
         assert re.search(r'<div id="alt-text-config-fields"[^>]*\bhidden\b', html)
@@ -129,7 +129,7 @@ class TestSettingsTabsAndConditionalWarnings:
             )
         html = single_client.get("/settings?tab=smtp").text
         assert not re.search(r'<div[^>]*id="panel-smtp"[^>]*\bhidden\b', html)
-        assert "alert-warning" in html
+        assert "flash-warn" in html
         assert "SMTP not configured." in html
 
     def test_smtp_amber_warning_shown_when_failure_notify_email_set(self, single_client):
@@ -141,7 +141,7 @@ class TestSettingsTabsAndConditionalWarnings:
                 "INSERT INTO settings (user_id, key, value) VALUES (1, 'notify_failure_threshold', '2')"
             )
         html = single_client.get("/settings?tab=smtp").text
-        assert "alert-warning" in html
+        assert "flash-warn" in html
         assert "SMTP not configured." in html
 
     def test_smtp_warning_not_shown_when_failure_notifications_disabled(self, single_client):
@@ -153,7 +153,7 @@ class TestSettingsTabsAndConditionalWarnings:
                 "INSERT INTO settings (user_id, key, value) VALUES (1, 'notify_failure_threshold', '0')"
             )
         html = single_client.get("/settings?tab=smtp").text
-        assert "alert-warning" not in html
+        assert "flash-warn" not in html
 
     def test_alt_text_amber_warning_and_disclosure_when_enabled(self, single_client):
         with database.get_db() as db:
@@ -162,7 +162,7 @@ class TestSettingsTabsAndConditionalWarnings:
             )
         html = single_client.get("/settings?tab=alt-text").text
         assert not re.search(r'<div[^>]*id="panel-alt-text"[^>]*\bhidden\b', html)
-        assert "alert-warning" in html
+        assert "flash-warn" in html
         assert "Vision API not configured." in html
         assert not re.search(r'<div id="alt-text-config-fields"[^>]*\bhidden\b', html)
 
@@ -176,7 +176,7 @@ class TestSettingsTabsAndConditionalWarnings:
                 (security.encrypt_secret("sk-test-secret"),),
             )
         html = single_client.get("/settings?tab=alt-text").text
-        assert "alert-warning" not in html
+        assert "flash-warn" not in html
         assert not re.search(r'<div id="alt-text-config-fields"[^>]*\bhidden\b', html)
 
     def test_settings_post_redirects_preserve_matching_tab(self, single_client):

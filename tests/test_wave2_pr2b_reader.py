@@ -914,7 +914,12 @@ class TestReaderBrowserPr2b:
         page.eval("document.querySelector('.reader-folder-group[data-folder-id=\"10\"] .reader-folder-link').click()")
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            if page.eval("new URLSearchParams(window.location.search).get('folder')") == "10":
+            ready = page.eval(
+                "new URLSearchParams(window.location.search).get('folder') === '10' "
+                "&& document.readyState === 'complete' "
+                "&& Boolean(document.querySelector('.reader-folder-group[data-folder-id=\"10\"] .reader-folder-link'))"
+            )
+            if ready:
                 break
             time.sleep(0.05)
         else:
@@ -1356,7 +1361,7 @@ class TestReaderBrowserPr2b:
                     document.querySelector('.reader-feeds-toggle').click();
                     const aside = document.getElementById('reader-feeds-sidebar');
                     const closeBtn = aside.querySelector('.reader-feeds-close');
-                    const hint = aside.querySelector('.reader-feeds-hint');
+                    const hint = aside.querySelector('.reader-feeds-header');
                     const headings = Array.from(aside.querySelectorAll('h2'));
                     const saved = aside.querySelector('.reader-saved-searches');
                     const rect = (el) => {
@@ -1387,9 +1392,9 @@ class TestReaderBrowserPr2b:
             assert metrics["closeRect"]["width"] >= 44 and metrics["closeRect"]["height"] >= 44, (
                 f"{width}px close button < 44x44: {metrics['closeRect']}"
             )
-            assert metrics["hintRect"] is not None, f"{width}px missing .reader-feeds-hint"
+            assert metrics["hintRect"] is not None, f"{width}px missing .reader-feeds-header"
             assert metrics["hintOverlap"]["w"] == 0 or metrics["hintOverlap"]["h"] == 0, (
-                f"{width}px .reader-feeds-close overlaps .reader-feeds-hint: {metrics}"
+                f"{width}px .reader-feeds-close overlaps .reader-feeds-header: {metrics}"
             )
             for ov in metrics["headingOverlaps"]:
                 assert ov["w"] == 0 or ov["h"] == 0, (

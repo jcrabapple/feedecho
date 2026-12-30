@@ -6,6 +6,8 @@
 {% set _filter_dest = filter_dest|default('') %}
 {% set _filter_dests = filter_destinations|default([]) %}
 {% set _common_tzs = common_timezones|default(['UTC', 'America/New_York', 'America/Los_Angeles', 'Europe/London']) %}
+{% set _all_tzs = all_timezones|default(_common_tzs) %}
+{% set _other_tzs = _all_tzs | reject('in', _common_tzs) | list %}
 {% set _weekdays = weekday_choices|default([(1,'Mon'),(2,'Tue'),(3,'Wed'),(4,'Thu'),(5,'Fri'),(6,'Sat'),(7,'Sun')]) %}
 <div class="queue-page">
 <div class="page-header">
@@ -52,14 +54,23 @@
                 <input type="number" name="queue_interval_minutes" min="15" max="10080" step="1" value="{{ dest.queue_interval_minutes }}" required>
             </label>
             <label class="queue-cadence-field queue-cadence-tz-field">
-                <span>Timezone</span>
+                <span>Timezone <span class="queue-cadence-tz-detected" hidden>&middot; Detected</span></span>
                 <select name="timezone" aria-label="Timezone for {{ dest.label }}">
-                    {% if _dest_tz and _dest_tz not in _common_tzs %}
+                    {% if _dest_tz and _dest_tz not in _common_tzs and _dest_tz not in _all_tzs %}
                     <option value="{{ _dest_tz }}" selected>{{ _dest_tz }}</option>
                     {% endif %}
+                    <optgroup label="Common timezones">
                     {% for tz in _common_tzs %}
-                    <option value="{{ tz }}" {% if (_dest_tz or 'UTC') == tz %}selected{% endif %}>{{ tz }}</option>
+                        <option value="{{ tz }}" {% if (_dest_tz or 'UTC') == tz %}selected{% endif %}>{{ tz }}</option>
                     {% endfor %}
+                    </optgroup>
+                    {% if _other_tzs %}
+                    <optgroup label="All timezones">
+                    {% for tz in _other_tzs %}
+                        <option value="{{ tz }}" {% if _dest_tz == tz %}selected{% endif %}>{{ tz }}</option>
+                    {% endfor %}
+                    </optgroup>
+                    {% endif %}
                 </select>
             </label>
             <label class="queue-cadence-check">
@@ -173,7 +184,7 @@
             data-error="{{ post.error_message or '' }}"
             {% if _row_hidden %}hidden{% endif %}>
             <td data-label="Select" class="queue-select-col">
-                <input type="checkbox" class="queue-row-check" value="{{ post.id }}" aria-label="Select post {{ post.id }}">
+                <input type="checkbox" class="queue-row-check" value="{{ post.id }}" aria-label="Select post {{ post.id }}"{% if post.status == 'sending' %} disabled{% endif %}>
             </td>
             <td data-label="Scheduled For" class="queue-scheduled-cell">
                 <small>
@@ -194,6 +205,9 @@
                 </span>
             </td>
             <td data-label="Actions" class="action-cell">
+                {% if post.status == 'sending' %}
+                <span class="queue-sending-label">Sending in progress</span>
+                {% else %}
                 {% if post.status == 'failed' %}
                 <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit</button>
                 <form method="post" action="/api/queue/{{ post.id }}/retry" class="inline queue-action-form" data-queue-action="retry" data-post-id="{{ post.id }}">
@@ -227,6 +241,7 @@
                       data-confirm-danger="1">
                     <button class="btn-sm btn-danger" type="submit">Remove</button>
                 </form>
+                {% endif %}
             </td>
         </tr>
         {% endfor %}

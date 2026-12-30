@@ -2546,8 +2546,26 @@ function _queueUpdateRowStatusAndActions(row) {
         statusCell.appendChild(stack);
     }
 
+    const rowCheck = row.querySelector('.queue-row-check');
+    if (rowCheck) {
+        const isSending = status === 'sending';
+        rowCheck.disabled = isSending;
+        if (isSending) {
+            rowCheck.checked = false;
+            row.classList.remove('is-selected');
+        }
+    }
+
     const actionCell = row.querySelector('td.action-cell');
     if (!actionCell) return;
+    if (status === 'sending') {
+        actionCell.innerHTML = '';
+        const sendingLabel = document.createElement('span');
+        sendingLabel.className = 'queue-sending-label';
+        sendingLabel.textContent = 'Sending in progress';
+        actionCell.appendChild(sendingLabel);
+        return;
+    }
     const makeForm = (action, url, btnText, btnCls, extraHtml = '', confirmMsg = '') => {
         const f = document.createElement('form');
         f.method = 'post';
@@ -2855,6 +2873,13 @@ function queueGetActiveFilter() {
     return activeTab ? (activeTab.dataset.filterStatus || 'all') : 'all';
 }
 
+function _queueIsEligibleForBulkAction(status, action) {
+    if (action === 'approve') return status === 'draft';
+    if (action === 'retry') return status === 'failed';
+    if (action === 'cancel') return status === 'queued' || status === 'failed' || status === 'draft';
+    return false;
+}
+
 function queueSyncSelectionUI() {
     const tbody = document.getElementById('queue-tbody');
     const selectAll = document.getElementById('queue-select-all');
@@ -2865,20 +2890,28 @@ function queueSyncSelectionUI() {
 
     const visibleChecks = [];
     const checkedVisible = [];
+    const eligibleCounts = { approve: 0, retry: 0, cancel: 0 };
     tbody.querySelectorAll('tr').forEach((row) => {
         const cb = row.querySelector('.queue-row-check');
         if (!cb) return;
-        if (row.hidden) {
+        if (row.hidden || cb.disabled) {
             cb.checked = false;
             row.classList.remove('is-selected');
             return;
         }
         visibleChecks.push(cb);
         row.classList.toggle('is-selected', cb.checked);
-        if (cb.checked) checkedVisible.push(cb);
+        if (cb.checked) {
+            checkedVisible.push(cb);
+            const status = row.dataset.status || '';
+            if (_queueIsEligibleForBulkAction(status, 'approve')) eligibleCounts.approve += 1;
+            if (_queueIsEligibleForBulkAction(status, 'retry')) eligibleCounts.retry += 1;
+            if (_queueIsEligibleForBulkAction(status, 'cancel')) eligibleCounts.cancel += 1;
+        }
     });
 
     if (selectAll) {
+        selectAll.disabled = visibleChecks.length === 0;
         selectAll.checked = visibleChecks.length > 0 && checkedVisible.length === visibleChecks.length;
         selectAll.indeterminate = checkedVisible.length > 0 && checkedVisible.length < visibleChecks.length;
     }
@@ -2887,6 +2920,18 @@ function queueSyncSelectionUI() {
     }
     if (countBadge) countBadge.textContent = String(checkedVisible.length);
     if (countLabel) countLabel.textContent = `${checkedVisible.length} selected`;
+
+    const bulkBtnConfig = [
+        ['queue-bulk-approve', 'Approve selected', eligibleCounts.approve],
+        ['queue-bulk-retry', 'Retry selected', eligibleCounts.retry],
+        ['queue-bulk-cancel', 'Cancel selected', eligibleCounts.cancel],
+    ];
+    bulkBtnConfig.forEach(([id, label, count]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.textContent = `${label} (${count})`;
+        btn.disabled = count === 0;
+    });
 }
 
 function queueRefreshCountsAndFilters(updateUrl = false) {
@@ -2948,7 +2993,10 @@ async function queueRunBulkAction(action, btn) {
     const tbody = document.getElementById('queue-tbody');
     if (!tbody) return;
     const ids = [];
-    tbody.querySelectorAll('tr:not([hidden]) .queue-row-check:checked').forEach((cb) => {
+    tbody.querySelectorAll('tr:not([hidden]) .queue-row-check:checked:not(:disabled)').forEach((cb) => {
+        const row = cb.closest('tr');
+        const status = row ? (row.dataset.status || '') : '';
+        if (!_queueIsEligibleForBulkAction(status, action)) return;
         const idNum = parseInt(cb.value, 10);
         if (!isNaN(idNum)) ids.push(idNum);
     });
@@ -3004,7 +3052,7 @@ async function queueRunBulkAction(action, btn) {
     } catch (e) {
         showQueueBanner('Bulk request failed: ' + e.message, true);
     } finally {
-        actionBtns.forEach((b) => { b.disabled = false; });
+        queueSyncSelectionUI();
     }
 }
 
@@ -3105,6 +3153,23 @@ function _formatActiveDaysSummary(dayNums) {
     return sorted.map((d) => _QUEUE_DAY_NAMES[d] || '').filter(Boolean).join(', ');
 }
 
+function _detectBrowserTimeZone() {
+    try {
+        if (typeof Intl === 'object' && Intl && typeof Intl.DateTimeFormat === 'function') {
+            const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (typeof tz === 'string' && tz.trim()) {
+                const cleaned = tz.trim();
+                // Validate resolved timezone string before accepting it.
+                new Intl.DateTimeFormat(undefined, { timeZone: cleaned });
+                return cleaned;
+            }
+        }
+    } catch (_e) {
+        // Detection failed or invalid timezone; fall back to UTC.
+    }
+    return '';
+}
+
 function initQueuePage() {
     if (window.location.pathname === '/queue' && window.history && history.replaceState) {
         const url = new URL(window.location.href);
@@ -3159,7 +3224,7 @@ function initQueuePage() {
         selectAll.addEventListener('change', () => {
             const tbody = document.getElementById('queue-tbody');
             if (!tbody) return;
-            tbody.querySelectorAll('tr:not([hidden]) .queue-row-check').forEach((cb) => {
+            tbody.querySelectorAll('tr:not([hidden]) .queue-row-check:not(:disabled)').forEach((cb) => {
                 cb.checked = selectAll.checked;
             });
             queueSyncSelectionUI();
@@ -3184,9 +3249,11 @@ function initQueuePage() {
     });
 
     // Cadence forms (IANA timezone + weekdays + active hours)
+    const detectedBrowserTz = _detectBrowserTimeZone();
     document.querySelectorAll('form.queue-cadence-form').forEach((form) => {
         const tzInput = form.querySelector('input[name="tz_offset_minutes"]');
         const tzSelect = form.querySelector('select[name="timezone"]');
+        const tzDetectedEl = form.querySelector('.queue-cadence-tz-detected');
         const enabledBox = form.querySelector('input[name="active_hours_enabled"]');
         const startInput = form.querySelector('input[name="active_start"]');
         const endInput = form.querySelector('input[name="active_end"]');
@@ -3196,6 +3263,22 @@ function initQueuePage() {
         const tzOffset = new Date().getTimezoneOffset();
 
         if (tzInput) tzInput.value = String(tzOffset);
+        let usedDetectedTz = false;
+        if (!savedTz && detectedBrowserTz && tzSelect) {
+            const hasOption = Array.from(tzSelect.options).some((opt) => opt.value === detectedBrowserTz);
+            if (!hasOption) {
+                const opt = document.createElement('option');
+                opt.value = detectedBrowserTz;
+                opt.textContent = detectedBrowserTz;
+                tzSelect.insertBefore(opt, tzSelect.firstChild);
+            }
+            tzSelect.value = detectedBrowserTz;
+            usedDetectedTz = tzSelect.value === detectedBrowserTz;
+        }
+        if (tzDetectedEl) {
+            tzDetectedEl.hidden = !usedDetectedTz;
+        }
+
         const winMatch = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(utcWindow);
         if (winMatch) {
             if (enabledBox) enabledBox.checked = true;
@@ -3203,10 +3286,14 @@ function initQueuePage() {
                 // Saved with an explicit IANA timezone: values are already local wall-clock.
                 if (startInput) startInput.value = winMatch[1];
                 if (endInput) endInput.value = winMatch[2];
-            } else {
-                // Legacy UTC window: hydrate to browser local time.
+            } else if (usedDetectedTz) {
+                // Unsaved/legacy UTC window with browser timezone detected: hydrate to browser local time.
                 if (startInput) startInput.value = _utcHmToLocal(winMatch[1], tzOffset);
                 if (endInput) endInput.value = _utcHmToLocal(winMatch[2], tzOffset);
+            } else {
+                // Timezone detection failed: keep UTC hours aligned with UTC dropdown.
+                if (startInput) startInput.value = winMatch[1];
+                if (endInput) endInput.value = winMatch[2];
             }
         } else {
             if (enabledBox) enabledBox.checked = false;
@@ -3219,6 +3306,9 @@ function initQueuePage() {
         const syncState = () => {
             const curOffset = new Date().getTimezoneOffset();
             if (tzInput) tzInput.value = String(curOffset);
+            if (tzDetectedEl && usedDetectedTz && tzSelect) {
+                tzDetectedEl.hidden = tzSelect.value !== detectedBrowserTz;
+            }
             const on = enabledBox ? enabledBox.checked : false;
             if (startInput) {
                 startInput.disabled = !on;

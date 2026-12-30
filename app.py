@@ -2774,6 +2774,7 @@ _COMMON_TIMEZONES: tuple[str, ...] = (
     "Pacific/Auckland",
 )
 _ALL_VALID_TIMEZONES: frozenset[str] = frozenset(available_timezones())
+_ALL_SORTED_TIMEZONES: tuple[str, ...] = tuple(sorted(_ALL_VALID_TIMEZONES))
 _WEEKDAY_CHOICES: tuple[tuple[int, str], ...] = (
     (1, "Mon"),
     (2, "Tue"),
@@ -2903,6 +2904,7 @@ def queue_page(request: Request):
         filter_status=filter_status,
         filter_dest=filter_dest,
         common_timezones=_COMMON_TIMEZONES,
+        all_timezones=_ALL_SORTED_TIMEZONES,
         weekday_choices=_WEEKDAY_CHOICES,
     )
 

@@ -609,8 +609,8 @@ function _isEchoEditMode(form) {
     return Boolean(form && form.dataset.editingEchoId);
 }
 
-function _validateEchoCreateForm(form, { requireSelection = false } = {}) {
-    if (_isEchoEditMode(form)) return '';
+function _validateEchoCreateFormResult(form, { requireSelection = false } = {}) {
+    if (_isEchoEditMode(form)) return { message: '', field: null };
     const checkboxes = Array.from(form.querySelectorAll('input[name="destinations"]'));
     const checked = checkboxes.filter((cb) => cb.checked);
     const deliveryMode = form.querySelector('select[name="delivery_mode"]');
@@ -618,18 +618,146 @@ function _validateEchoCreateForm(form, { requireSelection = false } = {}) {
     const hasNonEmail = checked.some((cb) => cb.dataset.destType !== 'email');
 
     if (checked.length > 5) {
-        return 'You can select up to 5 destinations at a time.';
+        return {
+            message: 'You can select up to 5 destinations at a time.',
+            field: 'destinations',
+        };
     }
     if (mode === 'digest' && checked.length > 0 && hasNonEmail) {
-        return 'Digest mode is only available for Email destinations.';
+        return {
+            message: 'Digest mode is only available for Email destinations. Switch delivery mode to Instant or uncheck non-Email destinations.',
+            field: 'delivery_mode',
+        };
     }
     if (requireSelection && checked.length === 0) {
-        return 'Select at least one destination.';
+        return {
+            message: mode === 'digest'
+                ? 'Select at least one Email destination for Digest mode.'
+                : 'Select at least one destination.',
+            field: 'destinations',
+        };
     }
-    if (requireSelection && mode === 'digest' && checked.length === 0) {
-        return 'Select at least one Email destination for Digest mode.';
+    return { message: '', field: null };
+}
+
+function _validateEchoCreateForm(form, opts = {}) {
+    return _validateEchoCreateFormResult(form, opts).message;
+}
+
+const _ECHO_FIELD_ELEMENT_IDS = {
+    template: 'echo-template',
+    github_path: 'echo-github-path',
+    github_commit: 'echo-github-commit',
+    tumblr_state: 'echo-tumblr-state',
+    tumblr_tags: 'echo-tumblr-tags',
+    delivery_mode: 'echo-delivery-mode',
+    drip_limit: 'echo-drip-limit',
+    visibility: 'echo-visibility',
+    filter_mode: 'echo-filter-mode',
+    filter_keywords: 'echo-filter-keywords',
+    content_warning: 'echo-content-warning',
+};
+
+const _ECHO_ADVANCED_FIELDS = new Set([
+    'drip_limit',
+    'filter_mode',
+    'filter_keywords',
+    'content_warning',
+]);
+
+function _focusEchoValidationField(form, field) {
+    if (!form || !field) return;
+    if (_ECHO_ADVANCED_FIELDS.has(field)) {
+        const adv = document.getElementById('echo-advanced-options');
+        if (adv) adv.open = true;
     }
-    return '';
+    let target = null;
+    if (field === 'destinations') {
+        if (_isEchoEditMode(form)) {
+            target = document.getElementById('echo-destination');
+        } else {
+            target = Array.from(form.querySelectorAll('input[name="destinations"]')).find((cb) => !cb.disabled) || null;
+        }
+    } else if (_ECHO_FIELD_ELEMENT_IDS[field]) {
+        target = document.getElementById(_ECHO_FIELD_ELEMENT_IDS[field]);
+    }
+    if (target && !target.disabled && typeof target.focus === 'function') {
+        target.focus();
+    }
+}
+
+function _showEchoFormError(message, { scroll = false, field = null, form = null } = {}) {
+    const errorEl = document.getElementById('echo-dest-validation-error');
+    if (errorEl) {
+        if (message) {
+            errorEl.textContent = message;
+            errorEl.hidden = false;
+            if (scroll && typeof errorEl.scrollIntoView === 'function') {
+                errorEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        } else {
+            errorEl.textContent = '';
+            errorEl.hidden = true;
+        }
+    }
+    if (message && field) {
+        _focusEchoValidationField(form || document.getElementById('echo-editor-form'), field);
+    }
+}
+
+function _getEchoSelectedDestTypes(form) {
+    const types = [];
+    if (!form) return types;
+    const isEdit = _isEchoEditMode(form);
+    const destList = document.getElementById('echo-destinations-list');
+    const destSelect = document.getElementById('echo-destination');
+
+    if (isEdit && destSelect) {
+        const selectedOpt = destSelect.selectedOptions && destSelect.selectedOptions[0];
+        let destType = selectedOpt?.dataset.destType || '';
+        if (!destType && destSelect.value && destSelect.value.includes(':')) {
+            destType = destSelect.value.split(':')[0];
+        }
+        if (destType) types.push(destType);
+    } else if (destList) {
+        const checkboxes = Array.from(destList.querySelectorAll('input[name="destinations"]'));
+        checkboxes.forEach((cb) => {
+            if (!cb.checked || cb.disabled) return;
+            const t = cb.dataset.destType || (cb.value || '').split(':')[0];
+            if (t && !types.includes(t)) types.push(t);
+        });
+    } else if (destSelect) {
+        const t = (destSelect.value || '').split(':')[0];
+        if (t) types.push(t);
+    }
+    return types;
+}
+
+const _HTML_TAG_RE = /<[a-z][a-z0-9]*(?:\s[^<>]*)?\/?>/i;
+const _CONTENT_HTML_VAR_RE = /\{\{[^}]*\bcontent_html\b[^}]*\}\}/i;
+
+function updateEchoHtmlMarkupWarning(form, selectedTypesSet) {
+    const warnEl = document.getElementById('echo-html-markup-warning');
+    if (!warnEl) return;
+    const activeForm = form || document.getElementById('echo-editor-form');
+    if (!activeForm) {
+        warnEl.hidden = true;
+        warnEl.textContent = '';
+        return;
+    }
+    const types = selectedTypesSet ? Array.from(selectedTypesSet) : _getEchoSelectedDestTypes(activeForm);
+    const hasPlainText = types.some((t) => t !== 'email' && t !== 'matrix');
+    const templateEl = activeForm.querySelector('textarea[name="template"]') || document.getElementById('echo-template');
+    const templateVal = templateEl ? (templateEl.value || '') : '';
+    const hasHtmlMarkup = _HTML_TAG_RE.test(templateVal) || _CONTENT_HTML_VAR_RE.test(templateVal);
+
+    if (hasPlainText && hasHtmlMarkup) {
+        warnEl.textContent = 'This template includes HTML tags or {{ content_html }}. Plain-text destinations will display raw markup.';
+        warnEl.hidden = false;
+    } else {
+        warnEl.textContent = '';
+        warnEl.hidden = true;
+    }
 }
 
 function _setEchoDrawerMode(mode) {
@@ -982,7 +1110,10 @@ function toggleDestFields() {
 
     updateEchoCadenceSummary();
     const mode = deliveryMode ? deliveryMode.value : 'instant';
-    const htmlAllowed = (selectedTypes.has('email') || selectedTypes.has('matrix')) && mode === 'instant';
+    const selectedTypeList = Array.from(selectedTypes);
+    const hasHtmlCapable = selectedTypes.has('email') || selectedTypes.has('matrix');
+    const hasPlainText = selectedTypeList.some((t) => t !== 'email' && t !== 'matrix');
+    const htmlAllowed = selectedTypes.size > 0 && !hasPlainText && hasHtmlCapable && mode === 'instant';
     const htmlPresetBtn = form.querySelector('.template-preset-btn[data-preset="newsletter-html"]');
     if (htmlPresetBtn) {
         htmlPresetBtn.disabled = !htmlAllowed;
@@ -993,6 +1124,12 @@ function toggleDestFields() {
             htmlPresetBtn.classList.remove('is-active');
         }
     }
+    const htmlGuardEl = document.getElementById('echo-html-preset-guard');
+    if (htmlGuardEl) {
+        const showMixedGuard = hasHtmlCapable && hasPlainText;
+        htmlGuardEl.hidden = !showMixedGuard;
+    }
+    updateEchoHtmlMarkupWarning(form, selectedTypes);
     invalidateTemplatePreview(form);
 }
 
@@ -1164,17 +1301,56 @@ if (echoEditorForm) {
     } else {
         toggleDestFields();
     }
-    echoEditorForm.addEventListener('submit', (e) => {
-        const errMsg = _validateEchoCreateForm(echoEditorForm, { requireSelection: true });
-        if (errMsg) {
+    echoEditorForm.addEventListener('submit', async (e) => {
+        const clientResult = _validateEchoCreateFormResult(echoEditorForm, { requireSelection: true });
+        if (clientResult.message) {
             e.preventDefault();
-            const errorEl = document.getElementById('echo-dest-validation-error');
-            if (errorEl) {
-                errorEl.textContent = errMsg;
-                errorEl.hidden = false;
+            _showEchoFormError(clientResult.message, {
+                scroll: true,
+                field: clientResult.field,
+                form: echoEditorForm,
+            });
+            return;
+        }
+        e.preventDefault();
+        const submitBtn = document.getElementById('echo-submit-btn');
+        const origText = submitBtn ? submitBtn.textContent : '';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = _isEchoEditMode(echoEditorForm) ? 'Saving...' : 'Creating...';
+        }
+        try {
+            const resp = await fetch(echoEditorForm.action || '/api/echoes', {
+                method: 'POST',
+                body: new FormData(echoEditorForm),
+                headers: { Accept: 'application/json' },
+            });
+            const data = await parseActionResponse(resp);
+            if (resp.ok && data && data.success) {
+                window.location.assign(data.redirect || '/echoes');
+                return;
             }
-            const firstCb = echoEditorForm.querySelector('input[name="destinations"]:not(:disabled)');
-            if (firstCb) firstCb.focus();
+            if (resp.ok && resp.redirected && resp.url) {
+                window.location.assign(resp.url);
+                return;
+            }
+            const msg = getActionErrorMessage(resp, data, 'Could not save echo. Please check your inputs.');
+            _showEchoFormError(msg, {
+                scroll: true,
+                field: data && typeof data.field === 'string' ? data.field : null,
+                form: echoEditorForm,
+            });
+        } catch (err) {
+            _showEchoFormError('Request failed: ' + err.message, {
+                scroll: true,
+                form: echoEditorForm,
+            });
+        } finally {
+            if (submitBtn) {
+                submitBtn.textContent = origText;
+                const liveErr = _validateEchoCreateForm(echoEditorForm, { requireSelection: false });
+                submitBtn.disabled = Boolean(liveErr);
+            }
         }
     });
 }
@@ -1251,6 +1427,10 @@ document.addEventListener('input', (e) => {
     if (!target || !target.name) return;
     if (target.matches && target.matches('textarea[name="template"]')) {
         clearActiveTemplatePresets(target);
+        const ownerForm = typeof target.closest === 'function' ? target.closest('form') : null;
+        if (ownerForm && ownerForm.id === 'echo-editor-form') {
+            updateEchoHtmlMarkupWarning(ownerForm);
+        }
     }
     if (PREVIEW_INVALIDATING_FIELDS.has(target.name)) {
         invalidateTemplatePreview(target);
@@ -1353,6 +1533,50 @@ let previewTemplateReqSeq = 0;
 const _previewBoxSeq = new WeakMap();
 const _previewBtnSeq = new WeakMap();
 
+function _renderPreviewCardsHtml(items, destKey, destLabel, warnIcon) {
+    return items.map((it) => {
+        const isFiltered = Boolean(it.filtered);
+        const isOver = Boolean(it.over_limit);
+        const unit = it.unit || 'chars';
+        const length = typeof it.length === 'number' ? it.length : (it.rendered || '').length;
+        const hasLimit = it.limit !== null && it.limit !== undefined;
+        const classes = ['preview-item'];
+        if (isFiltered) {
+            classes.push('preview-item--filtered');
+        } else if (isOver) {
+            classes.push('preview-item--over');
+        }
+
+        const filterBadge = isFiltered
+            ? `<span class="badge badge-muted preview-filter-badge">Skipped: ${escapeHTML(it.filter_reason || 'filtered')}</span>`
+            : '<span class="badge badge-success preview-filter-badge">Would post</span>';
+
+        const counterText = hasLimit
+            ? `${length} / ${escapeHTML(String(it.limit))} ${escapeHTML(unit)}${isOver ? ' &middot; Truncated' : ''}`
+            : `${length} ${escapeHTML(unit)}`;
+        const counterHtml = `<span class="preview-counter${isOver && !isFiltered ? ' preview-counter--over' : ''}">${counterText}</span>`;
+
+        let noticeHtml = '';
+        let bodyText = it.rendered || '';
+        if (isOver && it.truncated_preview !== null && it.truncated_preview !== undefined) {
+            const detailMsg = destKey === 'bluesky'
+                ? `Exceeds ${it.limit} ${unit}. Bluesky will truncate this post and preserve any trailing link.`
+                : `Exceeds ${it.limit} ${unit}. ${destLabel} will truncate this post before sending.`;
+            noticeHtml = `<div class="preview-truncation-notice">${warnIcon}<span>${escapeHTML(detailMsg)}</span></div>`;
+            bodyText = it.truncated_preview;
+        }
+
+        return `<article class="${classes.join(' ')}">`
+            + `<div class="preview-item-head">`
+            + `<div class="preview-item-meta"><span class="preview-title">${escapeHTML(it.title || '(untitled)')}</span>${filterBadge}</div>`
+            + counterHtml
+            + `</div>`
+            + noticeHtml
+            + `<pre class="preview-body">${escapeHTML(bodyText)}</pre>`
+            + `</article>`;
+    }).join('');
+}
+
 async function previewTemplate(btn) {
     if (!btn || btn.disabled) return;
     const form = btn.closest('form');
@@ -1362,11 +1586,28 @@ async function previewTemplate(btn) {
     const feedSelect = form.querySelector('select[name="feed_id"]');
     const destTypeEl = form.querySelector('[name="destination_type"]:not(:disabled)');
     const destSelect = form.querySelector('#echo-destination:not(:disabled)');
-    const checkedDest = form.querySelector('input[name="destinations"]:not(:disabled):checked');
-    const resolvedDestType = (destTypeEl && destTypeEl.value)
-        || (destSelect && destSelect.value && destSelect.value.split(':')[0])
-        || (checkedDest && (checkedDest.dataset.destType || (checkedDest.value || '').split(':')[0]))
-        || '';
+    const checkedDestBoxes = Array.from(form.querySelectorAll('input[name="destinations"]'))
+        .filter((cb) => !cb.disabled && cb.checked);
+    const selectedDestTypes = [];
+    if (_isEchoEditMode(form)) {
+        const single = (destTypeEl && destTypeEl.value)
+            || (destSelect && destSelect.value && destSelect.value.split(':')[0])
+            || '';
+        if (single) selectedDestTypes.push(single);
+    } else if (checkedDestBoxes.length > 0) {
+        checkedDestBoxes.forEach((cb) => {
+            const t = cb.dataset.destType || (cb.value || '').split(':')[0];
+            if (t && !selectedDestTypes.includes(t)) {
+                selectedDestTypes.push(t);
+            }
+        });
+    } else {
+        const fallbackDest = (destTypeEl && destTypeEl.value)
+            || (destSelect && destSelect.value && destSelect.value.split(':')[0])
+            || '';
+        if (fallbackDest) selectedDestTypes.push(fallbackDest);
+    }
+    const resolvedDestType = selectedDestTypes[0] || '';
     const filterKeywordsInput = form.querySelector('input[name="filter_keywords"]');
     const filterModeSelect = form.querySelector('select[name="filter_mode"]');
     if (!templateField) return;
@@ -1405,6 +1646,9 @@ async function previewTemplate(btn) {
     if (resolvedDestType) {
         body.append('destination_type', resolvedDestType);
     }
+    selectedDestTypes.forEach((dt) => {
+        body.append('destination_types', dt);
+    });
     if (filterKeywordsInput && filterKeywordsInput.value.trim()) {
         body.append('filter_keywords', filterKeywordsInput.value);
     }
@@ -1426,58 +1670,81 @@ async function previewTemplate(btn) {
             return;
         }
 
-        const destKey = data.destination_type || (resolvedDestType) || '';
-        const destLabel = PREVIEW_DEST_LABELS[destKey] || (destKey ? destKey.charAt(0).toUpperCase() + destKey.slice(1) : 'Destination');
-        const limitLabel = data.limit != null
-            ? `<span class="preview-limit-meta">${escapeHTML(destLabel)} limit: ${escapeHTML(String(data.limit))} ${escapeHTML(data.unit || 'chars')}</span>`
-            : '';
-        const headerHtml = `<div class="preview-header"><span class="preview-header-title">Live Preview (Recent Feed Items)</span>${limitLabel}</div>`;
-
         const warnIcon = '<svg aria-hidden="true" class="preview-warn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+        const destEntries = Array.isArray(data.destinations) && data.destinations.length > 0
+            ? data.destinations
+            : [{
+                destination_type: data.destination_type || resolvedDestType || '',
+                limit: data.limit,
+                unit: data.unit || 'chars',
+                truncated_count: data.items.filter((it) => Boolean(it.over_limit) && !Boolean(it.filtered)).length,
+                items: data.items,
+            }];
 
-        const cardsHtml = data.items.map((it) => {
-            const isFiltered = Boolean(it.filtered);
-            const isOver = Boolean(it.over_limit);
-            const unit = it.unit || 'chars';
-            const length = typeof it.length === 'number' ? it.length : (it.rendered || '').length;
-            const hasLimit = it.limit !== null && it.limit !== undefined;
-            const classes = ['preview-item'];
-            if (isFiltered) {
-                classes.push('preview-item--filtered');
-            } else if (isOver) {
-                classes.push('preview-item--over');
+        const firstTruncatedIdx = destEntries.findIndex((entry) => (entry.truncated_count || 0) > 0);
+        let activeIdx = firstTruncatedIdx >= 0 ? firstTruncatedIdx : 0;
+
+        const renderActivePreview = (idx) => {
+            const active = destEntries[idx] || destEntries[0];
+            const destKey = active.destination_type || '';
+            const destLabel = PREVIEW_DEST_LABELS[destKey]
+                || (destKey ? destKey.charAt(0).toUpperCase() + destKey.slice(1) : 'Destination');
+            const limitLabel = active.limit != null
+                ? `<span class="preview-limit-meta">${escapeHTML(destLabel)} limit: ${escapeHTML(String(active.limit))} ${escapeHTML(active.unit || 'chars')}</span>`
+                : '';
+            const headerHtml = `<div class="preview-header"><span class="preview-header-title">Live Preview (Recent Feed Items)</span>${limitLabel}</div>`;
+
+            let tabsHtml = '';
+            if (destEntries.length > 1) {
+                const tabBtns = destEntries.map((entry, tabIdx) => {
+                    const key = entry.destination_type || '';
+                    const label = PREVIEW_DEST_LABELS[key]
+                        || (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Destination');
+                    const truncCount = Number(entry.truncated_count || 0);
+                    const isSelected = tabIdx === idx;
+                    const statusHtml = truncCount > 0
+                        ? `<span class="preview-tab-status preview-tab-status--warn">&middot; ${truncCount} truncated</span>`
+                        : '<span class="preview-tab-status preview-tab-status--ok">&middot; OK</span>';
+                    return `<button type="button" role="tab" class="preview-tab${isSelected ? ' is-active' : ''}"`
+                        + ` aria-selected="${isSelected ? 'true' : 'false'}"`
+                        + ` tabindex="${isSelected ? '0' : '-1'}"`
+                        + ` data-preview-tab-idx="${tabIdx}"`
+                        + ` data-preview-dest="${escapeHTML(key)}">`
+                        + `<span>${escapeHTML(label)}</span> ${statusHtml}`
+                        + `</button>`;
+                }).join('');
+                tabsHtml = `<div class="preview-tabs" role="tablist" aria-label="Preview by destination">${tabBtns}</div>`;
             }
 
-            const filterBadge = isFiltered
-                ? `<span class="badge badge-muted preview-filter-badge">Skipped: ${escapeHTML(it.filter_reason || 'filtered')}</span>`
-                : '<span class="badge badge-success preview-filter-badge">Would post</span>';
+            const cardsHtml = _renderPreviewCardsHtml(active.items || [], destKey, destLabel, warnIcon);
+            box.innerHTML = headerHtml + tabsHtml + `<div class="preview-cards" role="tabpanel">${cardsHtml}</div>`;
 
-            const counterText = hasLimit
-                ? `${length} / ${escapeHTML(String(it.limit))} ${escapeHTML(unit)}${isOver ? ' &middot; Truncated' : ''}`
-                : `${length} ${escapeHTML(unit)}`;
-            const counterHtml = `<span class="preview-counter${isOver && !isFiltered ? ' preview-counter--over' : ''}">${counterText}</span>`;
-
-            let noticeHtml = '';
-            let bodyText = it.rendered || '';
-            if (isOver && it.truncated_preview !== null && it.truncated_preview !== undefined) {
-                const detailMsg = destKey === 'bluesky'
-                    ? `Exceeds ${it.limit} ${unit}. Bluesky will truncate this post and preserve any trailing link.`
-                    : `Exceeds ${it.limit} ${unit}. ${destLabel} will truncate this post before sending.`;
-                noticeHtml = `<div class="preview-truncation-notice">${warnIcon}<span>${escapeHTML(detailMsg)}</span></div>`;
-                bodyText = it.truncated_preview;
+            if (destEntries.length > 1) {
+                const tabButtons = Array.from(box.querySelectorAll('.preview-tab'));
+                tabButtons.forEach((tabBtn) => {
+                    tabBtn.addEventListener('click', () => {
+                        const nextIdx = Number(tabBtn.dataset.previewTabIdx);
+                        if (!Number.isNaN(nextIdx) && nextIdx !== activeIdx) {
+                            activeIdx = nextIdx;
+                            renderActivePreview(activeIdx);
+                            const refreshed = box.querySelector(`.preview-tab[data-preview-tab-idx="${activeIdx}"]`);
+                            if (refreshed && typeof refreshed.focus === 'function') refreshed.focus();
+                        }
+                    });
+                    tabBtn.addEventListener('keydown', (ev) => {
+                        if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+                        ev.preventDefault();
+                        const delta = ev.key === 'ArrowRight' ? 1 : -1;
+                        activeIdx = (activeIdx + delta + destEntries.length) % destEntries.length;
+                        renderActivePreview(activeIdx);
+                        const refreshed = box.querySelector(`.preview-tab[data-preview-tab-idx="${activeIdx}"]`);
+                        if (refreshed && typeof refreshed.focus === 'function') refreshed.focus();
+                    });
+                });
             }
+        };
 
-            return `<article class="${classes.join(' ')}">`
-                + `<div class="preview-item-head">`
-                + `<div class="preview-item-meta"><span class="preview-title">${escapeHTML(it.title || '(untitled)')}</span>${filterBadge}</div>`
-                + counterHtml
-                + `</div>`
-                + noticeHtml
-                + `<pre class="preview-body">${escapeHTML(bodyText)}</pre>`
-                + `</article>`;
-        }).join('');
-
-        box.innerHTML = headerHtml + `<div class="preview-cards">${cardsHtml}</div>`;
+        renderActivePreview(activeIdx);
     } catch (e) {
         if (_previewBoxSeq.get(box) !== reqSeq) return;
         box.innerHTML = `<p class="preview-error">${escapeHTML('Request failed: ' + e.message)}</p>`;

@@ -10125,15 +10125,22 @@ def oauth_callback(
     return _oauth_success_redirect("/accounts?status=connected")
 
 
+def _can_see_server_config_hints(request: Request) -> bool:
+    """Return True for single-user deployments or multi-user admins."""
+    return not settings.MULTI or auth.is_admin(current_user_id(request))
+
+
 @app.get("/oauth/tumblr/connect")
 def tumblr_oauth_connect(request: Request):
     """Start a session-bound Tumblr OAuth 2.0 authorization flow."""
     if not settings.tumblr_oauth_configured():
-        return _render_accounts_error(
-            request,
+        msg = (
             "Tumblr OAuth is not configured on this server. "
-            "Set FEEDECHO_TUMBLR_CLIENT_ID and FEEDECHO_TUMBLR_CLIENT_SECRET.",
+            "Set FEEDECHO_TUMBLR_CLIENT_ID and FEEDECHO_TUMBLR_CLIENT_SECRET."
+            if _can_see_server_config_hints(request)
+            else "Tumblr OAuth is not currently configured on this server."
         )
+        return _render_accounts_error(request, msg)
 
     return _start_oauth_connect(
         request,
@@ -10258,11 +10265,14 @@ def bluesky_oauth_client_metadata():
 def bluesky_oauth_connect(request: Request, handle: str = ""):
     """Start a session-bound Bluesky AT Protocol OAuth flow (PKCE + PAR + DPoP)."""
     if not settings.bluesky_oauth_configured():
-        return _render_accounts_error(
-            request,
+        msg = (
             "Bluesky OAuth requires a public HTTPS FEEDECHO_BASE_URL. "
-            "Use an App Password below for local or private deployments.",
+            "Use an App Password below for local or private deployments."
+            if _can_see_server_config_hints(request)
+            else "Bluesky OAuth is not currently configured on this server. "
+            "Connect manually with an App Password below."
         )
+        return _render_accounts_error(request, msg)
 
     try:
         normalized = bluesky_normalize_handle(handle)
@@ -10442,11 +10452,14 @@ def bluesky_oauth_callback(
 def github_oauth_connect(request: Request):
     """Start a session-bound GitHub OAuth authorization flow."""
     if not settings.github_oauth_configured():
-        return _render_accounts_error(
-            request,
+        msg = (
             "GitHub OAuth is not configured on this server. "
-            "Set FEEDECHO_GITHUB_CLIENT_ID and FEEDECHO_GITHUB_CLIENT_SECRET.",
+            "Set FEEDECHO_GITHUB_CLIENT_ID and FEEDECHO_GITHUB_CLIENT_SECRET."
+            if _can_see_server_config_hints(request)
+            else "GitHub OAuth is not currently configured on this server. "
+            "Connect manually with a personal access token below."
         )
+        return _render_accounts_error(request, msg)
 
     return _start_oauth_connect(
         request,

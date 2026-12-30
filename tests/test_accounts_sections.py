@@ -82,11 +82,11 @@ class TestAccountsPageSections:
         assert r.status_code == 200
         assert "destinations-table" in r.text
         assert ">2 connected<" in r.text
-        assert "No accounts yet." not in r.text
+        assert "No destinations yet." not in r.text
 
     def test_empty_state_shown_when_nothing_connected(self, multi_client):
         r = multi_client.get("/accounts")
-        assert "No accounts yet." in r.text
+        assert "No destinations yet." in r.text
         assert "Connect a Mastodon instance" in r.text
         assert "data-open-connect-picker" in r.text
 

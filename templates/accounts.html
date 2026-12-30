@@ -186,7 +186,11 @@
                 </div>
             </form>
             {% else %}
+            {% if not MULTI or is_admin %}
             <p class="hint">Bluesky AT Protocol OAuth requires a public HTTPS <code>FEEDECHO_BASE_URL</code> for client metadata discovery. Configure an HTTPS <code>FEEDECHO_BASE_URL</code> to enable one-click OAuth, or connect manually with an App Password below.</p>
+            {% else %}
+            <p class="hint">Bluesky OAuth is not currently configured on this server. Connect manually with an App Password below.</p>
+            {% endif %}
             {% endif %}
         </div>
         <div class="manual-section">
@@ -256,11 +260,7 @@
             <textarea name="headers_text" id="webhook-headers" rows="3" placeholder="Authorization: Bearer &lt;token&gt;&#10;X-Custom-Header: value"></textarea>
             <label for="webhook-body-template">Custom JSON body (optional)</label>
             {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
-            {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects. Leave blank to keep any stored template when updating this webhook, or check the box below to clear it.</p>{% endraw %}
-            <label class="checkbox-label" for="webhook-clear-body">
-                <input type="checkbox" name="clear_body_template" id="webhook-clear-body" value="1">
-                <span>Clear stored custom JSON body template</span>
-            </label>
+            {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects.</p>{% endraw %}
             <button type="submit">Connect Webhook</button>
         </form>
     </section>
@@ -283,6 +283,7 @@
                         <button type="submit" class="btn-sm">Cancel</button>
                     </form>
                 </div>
+                <div id="github-oauth-picker-error" hidden></div>
                 <form method="post" action="/api/github-accounts/oauth" class="github-picker-form" id="github-oauth-picker-form">
                     <div class="github-picker-row">
                         <div class="github-picker-field github-picker-repo">
@@ -322,13 +323,17 @@
             </div>
             {% endif %}
             {% else %}
+            {% if not MULTI or is_admin %}
             <p class="hint">GitHub OAuth requires <code>FEEDECHO_GITHUB_CLIENT_ID</code> and <code>FEEDECHO_GITHUB_CLIENT_SECRET</code>. Configure both to enable one-click GitHub connection, or connect manually with a personal access token below.</p>
+            {% else %}
+            <p class="hint">GitHub OAuth is not currently configured on this server. Connect manually with a personal access token below.</p>
+            {% endif %}
             {% endif %}
         </div>
         <div class="manual-section">
             <details{% if not github_oauth_configured %} open{% endif %}>
                 <summary>Or connect manually with a personal access token</summary>
-                <p class="hint mt-sm">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect; reconnecting the same repository and branch updates the saved connection, a blank token field keeps the saved token, or check the box below to remove it. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
+                <p class="hint mt-sm">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
                 <form method="post" action="/api/github-accounts" class="inline-form stacked">
             <label for="github-repo">Repository</label>
             <input type="text" name="repo" id="github-repo" placeholder="owner/repo" required autocomplete="off">
@@ -336,10 +341,6 @@
             <input type="text" name="branch" id="github-branch" placeholder="main" autocomplete="off">
             <label for="github-token">Personal access token</label>
             <input type="password" name="token" id="github-token" placeholder="github_pat_…" autocomplete="off">
-            <label class="checkbox-label" for="github-clear-token">
-                <input type="checkbox" name="clear_token" id="github-clear-token" value="1">
-                <span>Remove stored personal access token</span>
-            </label>
             <label for="github-name">Display name (optional)</label>
             <input type="text" name="name" id="github-name" placeholder="Blog content repo">
             <label for="github-committer-name">Committer name (optional)</label>
@@ -412,6 +413,15 @@
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', {{ account.id }}, btn))">Test</button>
+                    <a href="/oauth/connect?instance={{ account.instance | urlencode }}" class="btn-sm">Reconnect</a>
+                    <details class="account-rotate">
+                        <summary class="btn-sm">Update token</summary>
+                        <form method="post" action="/api/accounts/mastodon/{{ account.id }}/credentials" class="account-rotate-form">
+                            <label for="rotate-mastodon-{{ account.id }}">New access token</label>
+                            <input type="password" name="access_token" id="rotate-mastodon-{{ account.id }}" value="" placeholder="Mastodon access token" required autocomplete="off">
+                            <button type="submit" class="btn-sm btn-primary">Save</button>
+                        </form>
+                    </details>
                     {% if booster_configured %}
                     <form method="post" action="/api/accounts/{{ account.id }}/booster" class="inline">
                         <button type="submit" class="btn-sm{% if account.booster_enabled %} btn-success{% endif %}"
@@ -643,7 +653,7 @@
 </section>
 {% else %}
 <section class="card destinations-empty-state" aria-labelledby="destinations-empty-heading">
-    <h2 id="destinations-empty-heading">No accounts yet.</h2>
+    <h2 id="destinations-empty-heading">No destinations yet.</h2>
     <p class="empty-state">Connect a Mastodon instance, Bluesky account, Micro.blog blog, Tumblr blog, Matrix room, Discord webhook, Telegram chat, generic webhook, GitHub repository, or email address to start cross-posting your feeds.</p>
     <button type="button" class="btn-primary" data-open-connect-picker>+ Connect destination</button>
 </section>
@@ -693,9 +703,15 @@
         if (toggleBtn) {
             toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
         }
-        if (open && focusFirst && providerBtns.length) {
-            const activeBtn = providerBtns.find(function (b) { return b.classList.contains('is-active'); }) || providerBtns[0];
-            activeBtn.focus();
+        if (open && providerBtns.length) {
+            let activeBtn = providerBtns.find(function (b) { return b.classList.contains('is-active'); });
+            if (!activeBtn) {
+                activeBtn = providerBtns[0];
+                selectProvider(activeBtn.dataset.provider);
+            }
+            if (focusFirst) {
+                activeBtn.focus();
+            }
         }
     }
 
@@ -740,8 +756,8 @@
     });
 
     if (initialProvider && providerBtns.some(function (b) { return b.dataset.provider === initialProvider; })) {
-        setPickerOpen(true, false);
         selectProvider(initialProvider);
+        setPickerOpen(true, false);
     }
 })();
 
@@ -752,6 +768,7 @@
     const branchSelect = document.getElementById('github-oauth-branch');
     const saveBtn = document.getElementById('github-oauth-save');
     const statusEl = document.getElementById('github-oauth-picker-status');
+    const errorEl = document.getElementById('github-oauth-picker-error');
     let repoDefaults = {};
 
     function setOptions(selectEl, items, selectedValue) {
@@ -767,7 +784,68 @@
         });
     }
 
+    function clearPickerError() {
+        if (!errorEl) return;
+        errorEl.hidden = true;
+        errorEl.innerHTML = '';
+    }
+
+    function showPickerError(message, options) {
+        if (!errorEl) {
+            if (statusEl) statusEl.textContent = message;
+            return;
+        }
+        const opts = options || {};
+        errorEl.innerHTML = '';
+        const banner = document.createElement('div');
+        banner.className = 'alert alert-error alert-next-step';
+        banner.setAttribute('role', 'alert');
+
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = message;
+        banner.appendChild(msgSpan);
+
+        if (opts.expired) {
+            const reconnectLink = document.createElement('a');
+            reconnectLink.href = '/oauth/github/connect';
+            reconnectLink.className = 'btn-sm';
+            reconnectLink.id = 'github-oauth-reconnect';
+            reconnectLink.textContent = 'Connect with GitHub again';
+            banner.appendChild(reconnectLink);
+        } else if (typeof opts.retryFn === 'function') {
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'btn-sm';
+            retryBtn.id = 'github-oauth-retry';
+            retryBtn.textContent = 'Retry';
+            retryBtn.addEventListener('click', function () {
+                opts.retryFn();
+            });
+            banner.appendChild(retryBtn);
+        }
+
+        errorEl.appendChild(banner);
+        errorEl.hidden = false;
+    }
+
+    async function fetchPickerJson(url, fallbackError) {
+        const resp = await fetch(url, { headers: { 'Accept': 'application/json' } });
+        let data = {};
+        try {
+            data = await resp.json();
+        } catch (_parseErr) {
+            data = {};
+        }
+        if (!resp.ok) {
+            const err = new Error((data && data.detail) || fallbackError);
+            err.status = resp.status;
+            throw err;
+        }
+        return data;
+    }
+
     async function loadBranches(repoName) {
+        clearPickerError();
         if (!repoName) {
             setOptions(branchSelect, [{ value: '', label: 'Select a repository…' }]);
             branchSelect.disabled = true;
@@ -778,13 +856,10 @@
         branchSelect.disabled = true;
         saveBtn.disabled = true;
         try {
-            const resp = await fetch('/api/github/oauth/branches?repo=' + encodeURIComponent(repoName), {
-                headers: { 'Accept': 'application/json' }
-            });
-            const data = await resp.json();
-            if (!resp.ok) {
-                throw new Error(data.detail || 'Could not load branches');
-            }
+            const data = await fetchPickerJson(
+                '/api/github/oauth/branches?repo=' + encodeURIComponent(repoName),
+                'Could not load branches from GitHub.'
+            );
             const branches = Array.isArray(data.branches) ? data.branches : [];
             if (!branches.length) {
                 setOptions(branchSelect, [{ value: '', label: 'No branches found' }]);
@@ -800,26 +875,34 @@
             saveBtn.disabled = false;
         } catch (err) {
             setOptions(branchSelect, [{ value: '', label: 'Failed to load branches' }]);
-            if (statusEl) {
-                statusEl.textContent = err.message || 'Could not load branches from GitHub.';
+            branchSelect.disabled = true;
+            saveBtn.disabled = true;
+            if (err && err.status === 401) {
+                repoSelect.disabled = true;
+                showPickerError(
+                    err.message || 'GitHub authorization session expired. Click Connect with GitHub again.',
+                    { expired: true }
+                );
+            } else {
+                showPickerError(
+                    (err && err.message) || 'Could not load branches from GitHub.',
+                    { retryFn: function () { loadBranches(repoName); } }
+                );
             }
         }
     }
 
-    repoSelect.addEventListener('change', function () {
-        loadBranches(repoSelect.value);
-    });
-
-    fetch('/api/github/oauth/repos', { headers: { 'Accept': 'application/json' } })
-        .then(function (resp) {
-            return resp.json().then(function (data) {
-                if (!resp.ok) {
-                    throw new Error(data.detail || 'Could not load repositories');
-                }
-                return data;
-            });
-        })
-        .then(function (data) {
+    async function loadRepos() {
+        clearPickerError();
+        setOptions(repoSelect, [{ value: '', label: 'Loading repositories…' }]);
+        repoSelect.disabled = true;
+        branchSelect.disabled = true;
+        saveBtn.disabled = true;
+        try {
+            const data = await fetchPickerJson(
+                '/api/github/oauth/repos',
+                'Could not load repositories from GitHub.'
+            );
             const repos = Array.isArray(data.repos) ? data.repos : [];
             if (!repos.length) {
                 setOptions(repoSelect, [{ value: '', label: 'No writable repositories found' }]);
@@ -840,13 +923,30 @@
                 statusEl.textContent = loginPrefix + 'Select a repository and branch to save.';
             }
             return loadBranches(repoSelect.value);
-        })
-        .catch(function (err) {
+        } catch (err) {
             setOptions(repoSelect, [{ value: '', label: 'Failed to load repositories' }]);
-            if (statusEl) {
-                statusEl.textContent = err.message || 'Could not load repositories from GitHub.';
+            repoSelect.disabled = true;
+            branchSelect.disabled = true;
+            saveBtn.disabled = true;
+            if (err && err.status === 401) {
+                showPickerError(
+                    err.message || 'GitHub authorization session expired. Click Connect with GitHub again.',
+                    { expired: true }
+                );
+            } else {
+                showPickerError(
+                    (err && err.message) || 'Could not load repositories from GitHub.',
+                    { retryFn: loadRepos }
+                );
             }
-        });
+        }
+    }
+
+    repoSelect.addEventListener('change', function () {
+        loadBranches(repoSelect.value);
+    });
+
+    loadRepos();
 })();
 </script>
 {% endblock %}

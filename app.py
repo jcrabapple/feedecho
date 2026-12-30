@@ -3826,6 +3826,83 @@ def _parse_destination_filter(value: str) -> tuple[str | None, int | None]:
 
 
 _HISTORY_ALLOWED_STATUSES = ("success", "failed_all", "failed", "gave_up", "filtered", "queued")
+HISTORY_PAGE_SIZE = 50
+HISTORY_BULK_MAX_IDS = 200
+
+
+def _parse_iso_date(value: str) -> str:
+    """Validate a YYYY-MM-DD date string strictly; return '' if empty or invalid."""
+    raw = (value or "").strip()
+    if len(raw) != 10:
+        return ""
+    try:
+        dt = datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return dt.strftime("%Y-%m-%d")
+
+
+def _parse_history_cursor(cursor: str | None) -> tuple[str | None, int] | None:
+    """Validate a history cursor '<posted_at or ''>|<id>' against _CURSOR_RE.
+
+    Returns (posted_at_str_or_None, item_id) or None if malformed.
+    """
+    if not cursor or not _CURSOR_RE.match(cursor):
+        return None
+    raw_ts, _, raw_id = cursor.partition("|")
+    try:
+        item_id = int(raw_id)
+        if not (0 < item_id <= 9223372036854775807):
+            return None
+    except ValueError:
+        return None
+    ts = raw_ts.strip()
+    if ts:
+        try:
+            datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+        return ts, item_id
+    return None, item_id
+
+
+def _format_history_cursor(row) -> str:
+    """Encode a posted_items row into a keyset cursor token."""
+    return f"{timestamp_str(row['posted_at'])}|{row['id']}"
+
+
+def _history_keyset_after(ts: str | None, item_id: int) -> tuple[str, list]:
+    """SQL predicate for rows strictly AFTER (ts, item_id) in history DESC order."""
+    if ts is not None:
+        return (
+            "(pi.posted_at IS NULL OR pi.posted_at < ? OR (pi.posted_at = ? AND pi.id < ?))",
+            [ts, ts, item_id],
+        )
+    return "(pi.posted_at IS NULL AND pi.id < ?)", [item_id]
+
+
+def _history_keyset_before(ts: str | None, item_id: int) -> tuple[str, list]:
+    """SQL predicate for rows strictly BEFORE (ts, item_id) in history DESC order."""
+    if ts is not None:
+        return (
+            "(pi.posted_at IS NOT NULL AND (pi.posted_at > ? OR (pi.posted_at = ? AND pi.id > ?)))",
+            [ts, ts, item_id],
+        )
+    return "(pi.posted_at IS NOT NULL OR (pi.posted_at IS NULL AND pi.id > ?))", [item_id]
+
+
+def _history_page_url(filters: dict, *, after: str = "", before: str = "") -> str:
+    """Build a /history URL preserving all active filters and an optional cursor."""
+    query: list[tuple[str, str]] = []
+    for key in ("q", "feed", "account", "status", "date_from", "date_to", "item_id"):
+        val = filters.get(key) or ""
+        if val:
+            query.append((key, val))
+    if after:
+        query.append(("after", after))
+    elif before:
+        query.append(("before", before))
+    return f"/history?{urlencode(query)}" if query else "/history"
 
 
 @app.get("/history", response_class=HTMLResponse)
@@ -3835,10 +3912,15 @@ def history_page(
     account: str = "",
     status: str = "",
     item_id: str = "",
+    q: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    after: str = "",
+    before: str = "",
 ):
-    """Post history, newest first, optionally filtered by feed, destination, status, and item_id.
+    """Post history, newest first, with keyset pagination and SQL filters.
 
-    Filters are applied in SQL, before the LIMIT (issue #16).
+    Filters are applied in SQL, before keyset pagination (issue #16).
     """
     uid = current_user_id(request)
     feed_id = _filter_int(feed)
@@ -3846,6 +3928,12 @@ def history_page(
     status_cand = status.strip() if status else ""
     status_filter = status_cand if status_cand in _HISTORY_ALLOWED_STATUSES else ""
     item_id_filter = item_id.strip() if item_id else ""
+    q_filter = q.strip()[:200] if q else ""
+    date_from_filter = _parse_iso_date(date_from)
+    date_to_filter = _parse_iso_date(date_to)
+
+    after_cursor = _parse_history_cursor(after)
+    before_cursor = None if after_cursor is not None else _parse_history_cursor(before)
 
     where = ["e.user_id = ?"]
     params: list = [uid]
@@ -3864,20 +3952,122 @@ def history_page(
     if item_id_filter:
         where.append("pi.item_id = ?")
         params.append(item_id_filter)
+    if q_filter:
+        like = f"%{_escape_like(q_filter.lower())}%"
+        where.append(
+            "(LOWER(COALESCE(pi.item_title, '')) LIKE ? ESCAPE '!'"
+            " OR LOWER(COALESCE(pi.error_message, '')) LIKE ? ESCAPE '!')"
+        )
+        params.extend([like, like])
+    if date_from_filter:
+        where.append("pi.posted_at >= ?")
+        params.append(f"{date_from_filter} 00:00:00")
+    if date_to_filter:
+        next_day = (datetime.strptime(date_to_filter, "%Y-%m-%d") + timedelta(days=1)).strftime(
+            "%Y-%m-%d 00:00:00"
+        )
+        where.append("pi.posted_at < ?")
+        params.append(next_day)
+
+    base_where_sql = " AND ".join(where)
+    base_select = f"""
+        SELECT pi.*, f.name as feed_name, e.destination_type as destination_type,
+               {_HISTORY_ACCOUNT_LABEL_SQL} as account_name,
+               {_HISTORY_ACCOUNT_INSTANCE_SQL} as instance
+        FROM posted_items pi
+        JOIN echoes e ON pi.echo_id = e.id
+        JOIN feeds f ON e.feed_id = f.id
+        {_HISTORY_DESTINATION_JOINS_SQL}
+    """
 
     with get_db() as db:
-        posts = db.execute(f"""
-            SELECT pi.*, f.name as feed_name, e.destination_type as destination_type,
-                   {_HISTORY_ACCOUNT_LABEL_SQL} as account_name,
-                   {_HISTORY_ACCOUNT_INSTANCE_SQL} as instance
+        total_count = db.execute(
+            f"""
+            SELECT COUNT(*) as c
             FROM posted_items pi
             JOIN echoes e ON pi.echo_id = e.id
-            JOIN feeds f ON e.feed_id = f.id
-            {_HISTORY_DESTINATION_JOINS_SQL}
-            WHERE {" AND ".join(where)}
-            ORDER BY pi.posted_at DESC
-            LIMIT 100
-        """, tuple(params)).fetchall()
+            WHERE {base_where_sql}
+            """,
+            tuple(params),
+        ).fetchone()["c"]
+
+        if after_cursor is not None:
+            ks_sql, ks_params = _history_keyset_after(*after_cursor)
+            raw_posts = db.execute(
+                f"""
+                {base_select}
+                WHERE {base_where_sql} AND {ks_sql}
+                ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
+                LIMIT ?
+                """,
+                tuple(params + ks_params + [HISTORY_PAGE_SIZE + 1]),
+            ).fetchall()
+            posts = list(raw_posts[:HISTORY_PAGE_SIZE])
+        elif before_cursor is not None:
+            ks_sql, ks_params = _history_keyset_before(*before_cursor)
+            raw_posts = db.execute(
+                f"""
+                {base_select}
+                WHERE {base_where_sql} AND {ks_sql}
+                ORDER BY pi.posted_at IS NOT NULL, pi.posted_at ASC, pi.id ASC
+                LIMIT ?
+                """,
+                tuple(params + ks_params + [HISTORY_PAGE_SIZE + 1]),
+            ).fetchall()
+            has_earlier = len(raw_posts) > HISTORY_PAGE_SIZE
+            posts = list(reversed(raw_posts[:HISTORY_PAGE_SIZE]))
+            # If stepping backward landed short of a full page at the top, fall back to page 1.
+            if not has_earlier and len(posts) < HISTORY_PAGE_SIZE and total_count > len(posts):
+                raw_posts = db.execute(
+                    f"""
+                    {base_select}
+                    WHERE {base_where_sql}
+                    ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
+                    LIMIT ?
+                    """,
+                    tuple(params + [HISTORY_PAGE_SIZE + 1]),
+                ).fetchall()
+                posts = list(raw_posts[:HISTORY_PAGE_SIZE])
+        else:
+            raw_posts = db.execute(
+                f"""
+                {base_select}
+                WHERE {base_where_sql}
+                ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
+                LIMIT ?
+                """,
+                tuple(params + [HISTORY_PAGE_SIZE + 1]),
+            ).fetchall()
+            posts = list(raw_posts[:HISTORY_PAGE_SIZE])
+
+        if posts:
+            if after_cursor is None and before_cursor is None:
+                offset_before = 0
+            else:
+                first_ts = timestamp_str(posts[0]["posted_at"]) or None
+                first_id = posts[0]["id"]
+                before_sql, before_params = _history_keyset_before(first_ts, first_id)
+                offset_before = db.execute(
+                    f"""
+                    SELECT COUNT(*) as c
+                    FROM posted_items pi
+                    JOIN echoes e ON pi.echo_id = e.id
+                    WHERE {base_where_sql} AND {before_sql}
+                    """,
+                    tuple(params + before_params),
+                ).fetchone()["c"]
+            range_start = offset_before + 1
+            range_end = offset_before + len(posts)
+            has_prev = offset_before > 0
+            has_next = range_end < total_count
+            prev_cursor = _format_history_cursor(posts[0]) if has_prev else ""
+            next_cursor = _format_history_cursor(posts[-1]) if has_next else ""
+        else:
+            range_start = 0
+            range_end = 0
+            prev_cursor = ""
+            next_cursor = ""
+
         # Webhook URLs can carry a secret query token: mask before render.
         posts = _mask_webhook_urls(posts)
         feed_options = db.execute("""
@@ -3909,24 +4099,38 @@ def history_page(
         }
         for row in destination_rows
     ]
+    filters_ctx = {
+        "feed": str(feed_id) if feed_id is not None else "",
+        "account": f"{dest_type}:{dest_id}" if dest_type is not None else "",
+        "status": status_filter,
+        "item_id": item_id_filter,
+        "q": q_filter,
+        "date_from": date_from_filter,
+        "date_to": date_to_filter,
+    }
     return render(
         "history.html",
         request,
         posts=posts,
         feed_options=feed_options,
         destination_options=destination_options,
-        filters={
-            "feed": str(feed_id) if feed_id is not None else "",
-            "account": f"{dest_type}:{dest_id}" if dest_type is not None else "",
-            "status": status_filter,
-            "item_id": item_id_filter,
-        },
+        filters=filters_ctx,
         filtered=(
             feed_id is not None
             or dest_type is not None
             or bool(status_filter)
             or bool(item_id_filter)
+            or bool(q_filter)
+            or bool(date_from_filter)
+            or bool(date_to_filter)
         ),
+        total_count=total_count,
+        range_start=range_start,
+        range_end=range_end,
+        prev_cursor=prev_cursor,
+        next_cursor=next_cursor,
+        prev_url=_history_page_url(filters_ctx, before=prev_cursor) if prev_cursor else "",
+        next_url=_history_page_url(filters_ctx, after=next_cursor) if next_cursor else "",
     )
 
 
@@ -8215,6 +8419,125 @@ def give_up_post(request: Request, posted_id: int):
         if result.rowcount != 1:
             raise HTTPException(status_code=404, detail="No failed post with that id")
     return {"success": True, "message": "Post marked as given up"}
+
+
+@app.post("/api/history/bulk")
+def history_bulk(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    payload: dict = Body(...),
+):
+    """Run retry or give_up across multiple posted_items owned by the current user."""
+    uid = current_user_id(request)
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid request body")
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ("retry", "give_up"):
+        raise HTTPException(status_code=400, detail="Invalid bulk action")
+    raw_ids = payload.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(status_code=400, detail="No post IDs provided")
+    if len(raw_ids) > HISTORY_BULK_MAX_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many post IDs (maximum {HISTORY_BULK_MAX_IDS})",
+        )
+
+    post_ids: list[int] = []
+    seen: set[int] = set()
+    for item in raw_ids:
+        if isinstance(item, bool):
+            raise HTTPException(status_code=400, detail="Invalid post ID")
+        try:
+            pid = int(item)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid post ID")
+        if not (0 < pid <= 9223372036854775807):
+            raise HTTPException(status_code=400, detail="Invalid post ID")
+        if pid not in seen:
+            seen.add(pid)
+            post_ids.append(pid)
+
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    updated = 0
+    skipped = 0
+    items: list[dict] = []
+    feeds_to_check: list[int] = []
+    seen_feeds: set[int] = set()
+
+    with get_db() as db:
+        for pid in post_ids:
+            row = db.execute(
+                """SELECT pi.id, pi.status, e.feed_id
+                     FROM posted_items pi
+                     JOIN echoes e ON pi.echo_id = e.id
+                    WHERE pi.id = ? AND e.user_id = ?""",
+                (pid, uid),
+            ).fetchone()
+            if not row:
+                skipped += 1
+                continue
+
+            if action == "retry":
+                if row["status"] not in ("failed", "gave_up"):
+                    skipped += 1
+                    continue
+                res = db.execute(
+                    """UPDATE posted_items
+                          SET status = 'failed',
+                              attempt_count = 0,
+                              next_retry_at = ?,
+                              error_message = NULL
+                        WHERE id = ?
+                          AND status IN ('failed', 'gave_up')
+                          AND echo_id IN (SELECT id FROM echoes WHERE user_id = ?)""",
+                    (now_utc, pid, uid),
+                )
+                if res.rowcount == 1:
+                    updated += 1
+                    items.append(
+                        {
+                            "id": pid,
+                            "status": "failed",
+                            "attempt_count": 0,
+                            "next_retry_at": now_utc,
+                        }
+                    )
+                    fid = row["feed_id"]
+                    if fid not in seen_feeds:
+                        seen_feeds.add(fid)
+                        feeds_to_check.append(fid)
+                else:
+                    skipped += 1
+            elif action == "give_up":
+                if row["status"] != "failed":
+                    skipped += 1
+                    continue
+                res = db.execute(
+                    """UPDATE posted_items
+                          SET status = 'gave_up',
+                              next_retry_at = NULL
+                        WHERE id = ?
+                          AND status = 'failed'
+                          AND echo_id IN (SELECT id FROM echoes WHERE user_id = ?)""",
+                    (pid, uid),
+                )
+                if res.rowcount == 1:
+                    updated += 1
+                    items.append({"id": pid, "status": "gave_up"})
+                else:
+                    skipped += 1
+
+    for fid in feeds_to_check:
+        background_tasks.add_task(check_feed, fid)
+
+    return {
+        "success": True,
+        "action": action,
+        "updated": updated,
+        "skipped": skipped,
+        "items": items,
+    }
 
 
 # ── Reader ─────────────────────────────────────────────────────────────────

@@ -455,17 +455,172 @@ async function retryPost(postedId, btn) {
     }
 }
 
-function initHistoryPage() {
+function showHistoryBanner(message, isError = false) {
     const banner = document.getElementById('history-retry-banner');
     if (!banner) return;
-    let msg = '';
+    banner.textContent = message;
+    banner.classList.toggle('flash-err', Boolean(isError));
+    banner.classList.toggle('flash-ok', !isError);
+    banner.hidden = false;
+}
+
+function historySyncSelectionUI() {
+    const tbody = document.getElementById('history-tbody');
+    const selectAll = document.getElementById('history-select-all');
+    const bulkBar = document.getElementById('history-bulk-bar');
+    const countBadge = document.getElementById('history-bulk-count');
+    const countLabel = document.getElementById('history-bulk-label');
+    if (!tbody) return;
+
+    const checks = Array.from(tbody.querySelectorAll('.history-row-check'));
+    const checked = [];
+    checks.forEach((cb) => {
+        const row = cb.closest('tr');
+        if (row) row.classList.toggle('is-selected', cb.checked);
+        if (cb.checked) checked.push(cb);
+    });
+
+    if (selectAll) {
+        selectAll.checked = checks.length > 0 && checked.length === checks.length;
+        selectAll.indeterminate = checked.length > 0 && checked.length < checks.length;
+    }
+    if (bulkBar) {
+        bulkBar.hidden = checked.length === 0;
+    }
+    if (countBadge) countBadge.textContent = String(checked.length);
+    if (countLabel) countLabel.textContent = `${checked.length} selected`;
+}
+
+function _historyUpdateRowAfterBulk(row, item) {
+    const statusCell = row.querySelector('td[data-label="Status"]');
+    const errorCell = row.querySelector('td[data-label="Error"]');
+    const actionsCell = row.querySelector('td[data-label="Actions"]');
+    const postId = Number(item.id);
+    row.dataset.status = item.status;
+
+    if (item.status === 'failed') {
+        if (statusCell) {
+            statusCell.innerHTML = '<span class="cell-stack"><span class="badge badge-danger">Failed</span><br><small>Retrying now…</small></span>';
+        }
+        if (errorCell) {
+            errorCell.innerHTML = '<small></small>';
+            errorCell.classList.add('cell-empty');
+        }
+        if (actionsCell) {
+            actionsCell.classList.remove('cell-empty');
+            actionsCell.innerHTML =
+                `<button class="btn-sm" onclick="withBusy(this, (btn) => retryPost(${postId}, btn))">Retry</button>` +
+                ` <button class="btn-sm" onclick="withBusy(this, (btn) => giveUpPost(${postId}, btn))">Give up</button>`;
+        }
+    } else if (item.status === 'gave_up') {
+        if (statusCell) {
+            statusCell.innerHTML = '<span class="badge badge-danger">Gave up</span>';
+        }
+        if (actionsCell) {
+            actionsCell.classList.remove('cell-empty');
+            actionsCell.innerHTML =
+                `<button class="btn-sm" onclick="withBusy(this, (btn) => retryPost(${postId}, btn))">Retry</button>`;
+        }
+    }
+}
+
+async function historyRunBulkAction(action) {
+    const tbody = document.getElementById('history-tbody');
+    if (!tbody) return;
+    const ids = [];
+    tbody.querySelectorAll('.history-row-check:checked').forEach((cb) => {
+        const idNum = parseInt(cb.value, 10);
+        if (!isNaN(idNum)) ids.push(idNum);
+    });
+    if (ids.length === 0) return;
+
+    if (action === 'give_up') {
+        const msg = ids.length === 1
+            ? 'Give up on 1 selected item? Eligible failed items will not be retried, while queued items remain untouched.'
+            : `Give up on ${ids.length} selected items? Eligible failed items will not be retried, while queued items remain untouched.`;
+        const confirmed = await feConfirm({
+            title: 'Give up on selected items?',
+            message: msg,
+            confirmLabel: 'Give up',
+            danger: true,
+        });
+        if (!confirmed) return;
+    }
+
+    const actionBtns = document.querySelectorAll('#history-bulk-bar button[data-history-bulk-action]');
+    actionBtns.forEach((b) => { b.disabled = true; });
     try {
-        msg = sessionStorage.getItem('feedecho_history_retry_msg') || '';
-        if (msg) sessionStorage.removeItem('feedecho_history_retry_msg');
-    } catch (_) {}
-    if (msg) {
-        banner.textContent = msg;
-        banner.hidden = false;
+        const resp = await fetch('/api/history/bulk', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+            },
+            body: JSON.stringify({ action, ids }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !data.success) {
+            showHistoryBanner(getActionErrorMessage(resp, data, 'Bulk action failed'), true);
+            return;
+        }
+        (data.items || []).forEach((item) => {
+            const row = document.getElementById(`history-row-${item.id}`);
+            if (row) _historyUpdateRowAfterBulk(row, item);
+        });
+        tbody.querySelectorAll('.history-row-check:checked').forEach((cb) => {
+            cb.checked = false;
+        });
+        historySyncSelectionUI();
+
+        const updated = Number(data.updated || 0);
+        const skipped = Number(data.skipped || 0);
+        const skippedPart = skipped > 0 ? ` (${skipped} skipped)` : '';
+        if (action === 'retry') {
+            showHistoryBanner(`Queued ${updated} item${updated === 1 ? '' : 's'} for immediate retry${skippedPart}.`);
+        } else {
+            showHistoryBanner(`Marked ${updated} item${updated === 1 ? '' : 's'} as given up${skippedPart}.`);
+        }
+    } catch (e) {
+        showHistoryBanner('Bulk request failed: ' + e.message, true);
+    } finally {
+        actionBtns.forEach((b) => { b.disabled = false; });
+    }
+}
+
+function initHistoryPage() {
+    const banner = document.getElementById('history-retry-banner');
+    if (banner) {
+        let msg = '';
+        try {
+            msg = sessionStorage.getItem('feedecho_history_retry_msg') || '';
+            if (msg) sessionStorage.removeItem('feedecho_history_retry_msg');
+        } catch (_) {}
+        if (msg) {
+            showHistoryBanner(msg, false);
+        }
+    }
+
+    const selectAll = document.getElementById('history-select-all');
+    const tbody = document.getElementById('history-tbody');
+    if (selectAll && tbody) {
+        selectAll.addEventListener('change', () => {
+            tbody.querySelectorAll('.history-row-check').forEach((cb) => {
+                cb.checked = selectAll.checked;
+            });
+            historySyncSelectionUI();
+        });
+        tbody.addEventListener('change', (ev) => {
+            if (ev.target && ev.target.classList && ev.target.classList.contains('history-row-check')) {
+                historySyncSelectionUI();
+            }
+        });
+        document.querySelectorAll('#history-bulk-bar button[data-history-bulk-action]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const action = btn.dataset.historyBulkAction;
+                if (action) historyRunBulkAction(action);
+            });
+        });
+        historySyncSelectionUI();
     }
 }
 initHistoryPage();

@@ -27,6 +27,7 @@ A hosted version with accounts, plans, and a 14-day free trial is live at [feede
 - **Per-feed poll intervals** — each feed checked on its own schedule
 - **Built-in feed reader** — read items in place instead of a third-party app: folders with inline OPML preview and selective feed import/export, unread and starred tracking with CSV/JSON export of starred items, saved searches, keyboard shortcuts (`v`, `c`, `/`, `Shift+A`), persistent full-text mode, inline sidebar feed/folder management, and a compose desk that turns any item into a post without leaving FeedEcho
 - **Post history** with success/failure tracking, error messages, and per-feed / per-destination filtering
+- **Crosspost feeds (JSON Feed 1.1 & RSS 2.0)** — opt-in per-feed secret URLs exposing a flat list of successful crosspost links (mapping original item URLs to their Mastodon, Bluesky, micro.blog, Tumblr, Telegram, Matrix, or GitHub URLs) for static-site generators, blog plugins, or client-side widgets
 - **Visibility settings** — public, unlisted, private, direct (Mastodon)
 - **Drip mode** — cap an echo at N posts per hour; bursts queue up and release as the sliding window allows instead of flooding your timeline
 - **Auto-queue & review-first modes** — send new items into the curation queue as scheduled posts or review drafts, with in-place triage filters, bulk actions, live grapheme/character counters, and DST-safe IANA timezone + weekday cadence scheduling
@@ -295,6 +296,15 @@ On NixOS, see [`nix/README.md`](nix/README.md).
 - Boost can also be enabled per echo: each Mastodon echo row on /echoes gains its own **Boost: On/Off** toggle. This is for picking specific echoes while the account setting is off — if the destination account has Boost on, every echo to it is boosted and the per-echo control is locked (shown as "Boost: Account"). The two settings are mutually exclusive: turn off the account-level Boost to control individual echoes. The per-echo toggle applies from the moment it is switched on; posts already published are not boosted retroactively.
 - The boost request is fire-and-forget: a booster outage never delays or fails the post itself. The booster deduplicates per post and keeps its own retry queue.
 - Self-hosters can run their own copy of [FeedBooster](https://github.com/jcrabapple/feedbooster) and point the two variables at it. Without a booster configured, the toggle is hidden and nothing changes.
+
+### Crosspost feed (JSON & RSS)
+
+- Open `/feeds`, click **Edit** on a feed, and click **Generate** under **Crosspost feed URLs (JSON & RSS)** to mint a per-feed secret token (off by default).
+- FeedEcho serves two unauthenticated, read-only endpoints for that feed:
+  - `/echo-feed/<token>.json` — **JSON Feed 1.1** (`application/feed+json`) where each item links to the social crosspost (`url`), references the original post (`external_url`), and carries a `_feedecho` object (`destination`, `post_url`, `source_url`, `source_item_id`, `posted_at`).
+  - `/echo-feed/<token>.xml` (alias `.rss`) — **RSS 2.0** (`application/rss+xml`) with `<link>` pointing to the crosspost and `feedecho:destination`, `feedecho:sourceUrl`, and `feedecho:sourceItemId` extension elements.
+- Both endpoints return a flat list of successful crossposts that have a public `http(s)` post URL (newest first) and accept optional `?url=<source-post-url>`, `?destination=<type>`, and `?limit=<1..200>` query parameters. Non-public Mastodon echoes (`private`, `direct`) and unpublished Tumblr echoes (`private`, `draft`, `queue`) are excluded, and `Access-Control-Allow-Origin: *` is set so client-side blog widgets can fetch the feed directly.
+- Click **Regenerate** to rotate the token or **Disable** to revoke it completely (soft-deleting a feed also revokes its token).
 
 ## Template Variables
 

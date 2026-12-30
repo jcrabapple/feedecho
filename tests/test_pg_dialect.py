@@ -410,7 +410,7 @@ class TestPostgresMigration:
                     " WHERE table_name = 'feeds'"
                 ).fetchall()
             }
-        for expected in ("lease_token", "lease_expires_at", "paused", "deleted_at", "etag", "last_modified", "poke_token", "last_poked_at"):
+        for expected in ("lease_token", "lease_expires_at", "paused", "deleted_at", "etag", "last_modified", "poke_token", "last_poked_at", "echo_feed_token"):
             assert expected in columns, f"feeds.{expected} not backfilled on PG"
 
     def test_echoes_legacy_columns_backfilled_on_pg(self, pg_env):
@@ -823,6 +823,64 @@ class TestAppOnPostgres:
                 (now.strftime("%Y-%m-%d %H:%M:%S"), "tokpg", cutoff),
             )
             assert second.rowcount == 0
+
+    def test_echo_feed_endpoints_on_pg(self, pg_env, monkeypatch):
+        """Per-feed JSON/RSS crosspost feeds normalize PG datetime timestamps,
+        apply NULL-safe ordering, and exclude private Mastodon / Tumblr rows."""
+        import xml.etree.ElementTree as ET
+        from fastapi.testclient import TestClient
+        import app as app_mod
+
+        monkeypatch.setattr(app_mod.settings, "AUTH_TOKEN", None)
+        monkeypatch.setattr(app_mod.settings, "BASE_URL", "https://pg.example.com")
+        database.init_db()
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO users (id, email, password_hash)"
+                " VALUES (11, 'echofeed@example.com', '')"
+            )
+            feed_id = db.execute(
+                "INSERT INTO feeds (name, url, user_id, echo_feed_token)"
+                " VALUES ('PG Blog', 'https://blog.example/rss', 11, 'tok-pg-echo')"
+                " RETURNING id"
+            ).fetchone()["id"]
+            pub_echo = db.execute(
+                "INSERT INTO echoes (feed_id, destination_type, destination_id, visibility, user_id)"
+                " VALUES (?, 'mastodon', 1, 'public', 11) RETURNING id",
+                (feed_id,),
+            ).fetchone()["id"]
+            priv_echo = db.execute(
+                "INSERT INTO echoes (feed_id, destination_type, destination_id, visibility, user_id)"
+                " VALUES (?, 'mastodon', 2, 'private', 11) RETURNING id",
+                (feed_id,),
+            ).fetchone()["id"]
+            db.execute(
+                "INSERT INTO posted_items"
+                " (echo_id, item_id, item_title, item_url, status, post_url, posted_at)"
+                " VALUES (?, 'i1', 'PG Hello', 'https://blog.example/1', 'success',"
+                " 'https://social.example/@pg/1', '2026-12-30 05:15:00')",
+                (pub_echo,),
+            )
+            db.execute(
+                "INSERT INTO posted_items"
+                " (echo_id, item_id, item_title, item_url, status, post_url, posted_at)"
+                " VALUES (?, 'i2', 'PG Secret', 'https://blog.example/2', 'success',"
+                " 'https://social.example/@pg/2', '2026-12-30 05:20:00')",
+                (priv_echo,),
+            )
+
+        client = TestClient(app_mod.app)
+        jresp = client.get("/echo-feed/tok-pg-echo.json")
+        assert jresp.status_code == 200
+        jdata = jresp.json()
+        assert len(jdata["items"]) == 1
+        assert jdata["items"][0]["url"] == "https://social.example/@pg/1"
+        assert jdata["items"][0]["date_published"] == "2026-12-30T05:15:00Z"
+
+        xresp = client.get("/echo-feed/tok-pg-echo.xml")
+        assert xresp.status_code == 200
+        root = ET.fromstring(xresp.text)
+        assert root.findtext("channel/item/pubDate") == "Wed, 30 Dec 2026 05:15:00 GMT"
 
     def test_history_page_renders_on_pg(self, pg_env, monkeypatch):
         """Timestamps come back as datetime objects on PG; the iso_utc /

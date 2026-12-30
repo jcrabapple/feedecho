@@ -4873,11 +4873,26 @@ button.badge-error-toggle:hover {
 }
 .poke-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.4rem;
     align-items: center;
 }
-.poke-row input {
-    flex: 1;
+.poke-row + .poke-row {
+    margin-top: 0.4rem;
+}
+.poke-row input,
+.form-row .poke-row input {
+    flex: 1 1 10rem;
+    min-width: 0;
+    width: auto;
+}
+.poke-row .action-status {
+    flex-basis: 100%;
+}
+.echo-feed-fmt {
+    min-width: 3rem;
+    text-align: center;
+    flex: none;
 }
 
 /* ---------- Settings Domain Tabs & Muted Status Notes ---------- */

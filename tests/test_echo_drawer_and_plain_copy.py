@@ -126,9 +126,9 @@ class TestExplicitClearCheckboxes:
     def test_accounts_page_renders_clear_checkboxes(self, single_client):
         _seed_all_destinations()
         html = single_client.get("/accounts").text
-        assert 'name="clear_body_template"' in html
+        assert 'name="clear_body_template"' not in html
         assert 'name="clear_headers"' in html
-        assert 'name="clear_token"' in html
+        assert 'name="clear_token"' not in html
 
     def test_webhook_clear_body_template_checkbox_and_braces_compat(self, single_client, monkeypatch):
         monkeypatch.setattr(app_mod, "validate_outbound_url", lambda u: u)

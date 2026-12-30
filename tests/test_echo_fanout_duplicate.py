@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -22,6 +21,13 @@ import scheduler
 import security
 import settings
 from app import app
+from tests._browser_helpers import (
+    find_chromium as _find_chromium,
+    launch_chromium,
+    stop_chromium,
+    stop_process,
+    wait_for_cdp_page,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEST_FERNET_KEY = Fernet.generate_key().decode()
@@ -426,9 +432,9 @@ uvicorn.run(app_mod.app, host="127.0.0.1", port=int(sys.argv[3]), log_level="err
 
 @pytest.fixture
 def fanout_browser(tmp_path):
-    chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    chrome_bin = _find_chromium()
     if not chrome_bin:
-        pytest.skip("Headless Chrome not installed")
+        pytest.skip("Headless Chromium binary not available")
 
     db_path = tmp_path / "browser_fanout.db"
     port = _free_port()
@@ -453,48 +459,14 @@ def fanout_browser(tmp_path):
         else:
             raise RuntimeError("Server failed to start")
 
-        chrome_proc = subprocess.Popen(
-            [
-                chrome_bin,
-                "--headless=new",
-                "--no-sandbox",
-                "--disable-gpu",
-                f"--remote-debugging-port={debug_port}",
-                f"--user-data-dir={tmp_path / 'chrome_profile'}",
-                "about:blank",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        ws_url = None
-        for _ in range(80):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{debug_port}/json/list", timeout=1) as r:
-                    targets = json.loads(r.read().decode("utf-8"))
-                for t in targets:
-                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                        ws_url = t["webSocketDebuggerUrl"]
-                        break
-                if ws_url:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        if not ws_url:
-            raise RuntimeError("Timed out waiting for Chrome CDP")
+        chrome_proc, stderr_log = launch_chromium(chrome_bin, debug_port, tmp_path)
+        ws_url = wait_for_cdp_page(debug_port, chrome_proc, stderr_log)
 
         page = _CdpPage(ws_url)
         yield {"page": page, "base_url": base_url}
     finally:
-        if page is not None:
-            page.close()
-        for proc in (chrome_proc, server_proc):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
+        stop_chromium(chrome_proc, page)
+        stop_process(server_proc)
 
 
 def test_browser_fanout_options_digest_validation_and_duplicate(fanout_browser):

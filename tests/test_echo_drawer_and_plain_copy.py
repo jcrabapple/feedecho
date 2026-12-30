@@ -5,7 +5,6 @@ Queue/Reader 400 errors, 4-column Echoes table, and the unified Echo drawer.
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -22,6 +21,13 @@ import database
 import security
 import settings
 from app import app
+from tests._browser_helpers import (
+    find_chromium as _find_chromium,
+    launch_chromium,
+    stop_chromium,
+    stop_process,
+    wait_for_cdp_page,
+)
 from tests.test_wave2_pr2c_forms import _CdpPage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -312,19 +318,11 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _find_chrome() -> str | None:
-    for cand in ("google-chrome", "chromium", "chromium-browser", "/usr/bin/google-chrome"):
-        path = shutil.which(cand)
-        if path:
-            return path
-    return None
-
-
 class TestUnifiedEchoDrawerBrowser:
     def test_shared_drawer_create_edit_scoping_and_focus(self, tmp_path):
-        chrome_bin = _find_chrome()
+        chrome_bin = _find_chromium()
         if not chrome_bin:
-            pytest.skip("headless Chrome not available")
+            pytest.skip("Headless Chromium binary not available")
 
         port = _free_port()
         db_path = tmp_path / "drawer.db"
@@ -373,37 +371,8 @@ with database.get_db() as db:
                     time.sleep(0.1)
 
             debug_port = _free_port()
-            profile_dir = tmp_path / "chrome_profile"
-            profile_dir.mkdir()
-            chrome_proc = subprocess.Popen(
-                [
-                    chrome_bin,
-                    "--headless=new",
-                    "--no-sandbox",
-                    "--disable-gpu",
-                    "--disable-dev-shm-usage",
-                    f"--remote-debugging-port={debug_port}",
-                    f"--user-data-dir={profile_dir}",
-                    "about:blank",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            ws_url = None
-            c_deadline = time.monotonic() + 15.0
-            while time.monotonic() < c_deadline:
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{debug_port}/json/list", timeout=1) as r:
-                        targets = json.loads(r.read().decode("utf-8"))
-                    for t in targets:
-                        if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                            ws_url = t["webSocketDebuggerUrl"]
-                            break
-                    if ws_url:
-                        break
-                except Exception:
-                    time.sleep(0.1)
-            assert ws_url, "Chrome CDP target did not start"
+            chrome_proc, stderr_log = launch_chromium(chrome_bin, debug_port, tmp_path)
+            ws_url = wait_for_cdp_page(debug_port, chrome_proc, stderr_log)
 
             page = _CdpPage(ws_url)
             page.set_cookie(base_url, "feedecho_auth", "drawer-tok")
@@ -497,13 +466,5 @@ with database.get_db() as db:
                 "focusBackOnRow1": True,
             }
         finally:
-            if page is not None:
-                page.close()
-            for proc in (chrome_proc, server_proc):
-                if proc is not None and proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
+            stop_chromium(chrome_proc, page)
+            stop_process(server_proc)

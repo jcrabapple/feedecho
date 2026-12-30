@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -19,32 +18,19 @@ from pathlib import Path
 import pytest
 from websockets.sync.client import connect as ws_connect
 
+from tests._browser_helpers import (
+    find_chromium as _find_chromium,
+    launch_chromium,
+    stop_chromium,
+    stop_process,
+    wait_for_cdp_page,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _read(rel: str) -> str:
     return (REPO_ROOT / rel).read_text(encoding="utf-8")
-
-
-def _find_chromium() -> str | None:
-    preferred = Path("/var/home/jason/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome")
-    if preferred.is_file() and os.access(preferred, os.X_OK):
-        return str(preferred)
-    cache_roots = [
-        Path.home() / ".cache" / "ms-playwright",
-        Path("/var/home/jason/.cache/ms-playwright"),
-    ]
-    for root in cache_roots:
-        if root.is_dir():
-            candidates = sorted(root.glob("chromium-*/chrome-linux*/chrome"), reverse=True)
-            for c in candidates:
-                if c.is_file() and os.access(c, os.X_OK):
-                    return str(c)
-    for binary in ("google-chrome", "chromium", "chromium-browser"):
-        found = shutil.which(binary)
-        if found:
-            return found
-    return None
 
 
 def _free_port() -> int:
@@ -376,56 +362,14 @@ def wave1_browser(tmp_path_factory):
 
         cookies = json.loads(cookies_path.read_text(encoding="utf-8"))
         debug_port = _free_port()
-        profile_dir = work / "chrome_profile"
-        profile_dir.mkdir()
-        chrome_proc = subprocess.Popen(
-            [
-                chrome_bin,
-                "--headless=new",
-                "--no-sandbox",
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                f"--remote-debugging-port={debug_port}",
-                f"--user-data-dir={profile_dir}",
-                "about:blank",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        ws_url = None
-        c_deadline = time.monotonic() + 15.0
-        while time.monotonic() < c_deadline:
-            if chrome_proc.poll() is not None:
-                err = chrome_proc.stderr.read().decode("utf-8", errors="replace") if chrome_proc.stderr else ""
-                raise RuntimeError(f"Chromium exited early: {err}")
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{debug_port}/json/list", timeout=1) as r:
-                    targets = json.loads(r.read().decode("utf-8"))
-                for t in targets:
-                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                        ws_url = t["webSocketDebuggerUrl"]
-                        break
-                if ws_url:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        if not ws_url:
-            raise RuntimeError("Timed out waiting for Chromium CDP target")
+        chrome_proc, stderr_log = launch_chromium(chrome_bin, debug_port, work)
+        ws_url = wait_for_cdp_page(debug_port, chrome_proc, stderr_log)
 
         page = _CdpPage(ws_url)
         yield {"page": page, "base_url": base_url, "cookies": cookies}
     finally:
-        if page is not None:
-            page.close()
-        for proc in (chrome_proc, server_proc):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
+        stop_chromium(chrome_proc, page)
+        stop_process(server_proc)
 
 
 class TestWave1BrowserRegressions:

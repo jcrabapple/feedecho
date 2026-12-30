@@ -459,7 +459,7 @@ function showHistoryBanner(message, isError = false) {
     const banner = document.getElementById('history-retry-banner');
     if (!banner) return;
     banner.textContent = message;
-    banner.classList.toggle('flash-err', Boolean(isError));
+    banner.classList.toggle('flash-error', Boolean(isError));
     banner.classList.toggle('flash-ok', !isError);
     banner.hidden = false;
 }
@@ -939,7 +939,10 @@ function _setEchoDrawerMode(mode) {
     if (destIdInput) destIdInput.disabled = !isEdit;
 }
 
+let _echoFormSubmitSeq = 0;
+
 function resetEchoDrawerToCreate() {
+    _echoFormSubmitSeq += 1;
     const form = document.getElementById('echo-editor-form');
     if (!form) return;
     form.action = '/api/echoes';
@@ -1468,6 +1471,7 @@ if (echoEditorForm) {
             return;
         }
         e.preventDefault();
+        const mySeq = ++_echoFormSubmitSeq;
         const submitBtn = document.getElementById('echo-submit-btn');
         const origText = submitBtn ? submitBtn.textContent : '';
         if (submitBtn) {
@@ -1480,7 +1484,9 @@ if (echoEditorForm) {
                 body: new FormData(echoEditorForm),
                 headers: { Accept: 'application/json' },
             });
+            if (mySeq !== _echoFormSubmitSeq) return;
             const data = await parseActionResponse(resp);
+            if (mySeq !== _echoFormSubmitSeq) return;
             if (resp.ok && data && data.success) {
                 window.location.assign(data.redirect || '/echoes');
                 return;
@@ -1496,12 +1502,13 @@ if (echoEditorForm) {
                 form: echoEditorForm,
             });
         } catch (err) {
+            if (mySeq !== _echoFormSubmitSeq) return;
             _showEchoFormError('Request failed: ' + err.message, {
                 scroll: true,
                 form: echoEditorForm,
             });
         } finally {
-            if (submitBtn) {
+            if (mySeq === _echoFormSubmitSeq && submitBtn) {
                 submitBtn.textContent = origText;
                 const liveErr = _validateEchoCreateForm(echoEditorForm, { requireSelection: false });
                 submitBtn.disabled = Boolean(liveErr);
@@ -3688,14 +3695,10 @@ function initQueuePage() {
         let usedDetectedTz = false;
         if (!savedTz && detectedBrowserTz && tzSelect) {
             const hasOption = Array.from(tzSelect.options).some((opt) => opt.value === detectedBrowserTz);
-            if (!hasOption) {
-                const opt = document.createElement('option');
-                opt.value = detectedBrowserTz;
-                opt.textContent = detectedBrowserTz;
-                tzSelect.insertBefore(opt, tzSelect.firstChild);
+            if (hasOption) {
+                tzSelect.value = detectedBrowserTz;
+                usedDetectedTz = tzSelect.value === detectedBrowserTz;
             }
-            tzSelect.value = detectedBrowserTz;
-            usedDetectedTz = tzSelect.value === detectedBrowserTz;
         }
         if (tzDetectedEl) {
             tzDetectedEl.hidden = !usedDetectedTz;

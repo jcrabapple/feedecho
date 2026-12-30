@@ -455,6 +455,7 @@ class TestHistoryBulkApi:
             {"action": "retry", "ids": []},
             {"action": "retry", "ids": "1"},
             {"action": "retry", "ids": [True]},
+            {"action": "retry", "ids": [1.9]},
             {"action": "retry", "ids": ["abc"]},
             {"action": "retry", "ids": [0]},
             {"action": "retry", "ids": [-5]},
@@ -497,3 +498,33 @@ class TestHistoryBulkApi:
         r_give_up = client.post("/api/history/10/give-up")
         assert r_give_up.status_code == 200
         assert r_give_up.json()["success"] is True
+
+    def test_max_date_to_and_null_title_and_microsecond_cursor(self, env):
+        client, app_module = env
+        _seed_base()
+        with get_db() as db:
+            db.execute(
+                "INSERT INTO posted_items (id, echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (20, 1, 'null-title', NULL, 'success', '2026-12-30 05:00:00.123456')"
+            )
+            db.execute(
+                "INSERT INTO posted_items (id, echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (21, 1, 'same-sec', 'Second Row', 'success', '2026-12-30 05:00:00.654321')"
+            )
+
+        resp = client.get("/history", params={"date_to": "9999-12-31"})
+        assert resp.status_code == 200
+        assert 'aria-label="Select post 20"' in resp.text
+        assert "Second Row" in resp.text
+
+        cursor = app_module._format_history_cursor(
+            {"posted_at": "2026-12-30 05:00:00.654321", "id": 21}
+        )
+        assert cursor == "2026-12-30 05:00:00.654321|21"
+        parsed = app_module._parse_history_cursor(cursor)
+        assert parsed == ("2026-12-30 05:00:00.654321", 21)
+
+        page_after = client.get("/history", params={"after": cursor})
+        assert page_after.status_code == 200
+        assert 'id="history-row-20"' in page_after.text
+        assert 'id="history-row-21"' not in page_after.text

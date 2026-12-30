@@ -3189,7 +3189,7 @@ def queue_bulk(request: Request, payload: dict = Body(...)):
     post_ids: list[int] = []
     seen: set[int] = set()
     for item in raw_ids:
-        if isinstance(item, bool):
+        if isinstance(item, (bool, float)):
             raise HTTPException(status_code=400, detail="Invalid post ID")
         try:
             pid = int(item)
@@ -3849,6 +3849,30 @@ def _parse_iso_date(value: str) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
+def _history_ts_str(value) -> str:
+    """Serialize a posted_at timestamp for keyset cursors, preserving microseconds.
+
+    On Postgres, ``DEFAULT CURRENT_TIMESTAMP`` stores microseconds, so truncating
+    to whole seconds causes keyset ``<`` / ``>`` predicates to skip or duplicate
+    rows sharing the same second.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        dt = value
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        if dt.microsecond:
+            return dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    text = str(value).strip().replace("T", " ")
+    if text.endswith("Z"):
+        text = text[:-1]
+    elif text.endswith("+00:00"):
+        text = text[:-6]
+    return text.strip()
+
+
 def _parse_history_cursor(cursor: str | None) -> tuple[str | None, int] | None:
     """Validate a history cursor '<posted_at or ''>|<id>' against _CURSOR_RE.
 
@@ -3865,9 +3889,14 @@ def _parse_history_cursor(cursor: str | None) -> tuple[str | None, int] | None:
         return None
     ts = raw_ts.strip()
     if ts:
-        try:
-            datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
-        except ValueError:
+        parsed = None
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                parsed = datetime.strptime(ts, fmt)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
             return None
         return ts, item_id
     return None, item_id
@@ -3875,7 +3904,7 @@ def _parse_history_cursor(cursor: str | None) -> tuple[str | None, int] | None:
 
 def _format_history_cursor(row) -> str:
     """Encode a posted_items row into a keyset cursor token."""
-    return f"{timestamp_str(row['posted_at'])}|{row['id']}"
+    return f"{_history_ts_str(row['posted_at'])}|{row['id']}"
 
 
 def _history_keyset_after(ts: str | None, item_id: int) -> tuple[str, list]:
@@ -3970,11 +3999,15 @@ def history_page(
         where.append("pi.posted_at >= ?")
         params.append(f"{date_from_filter} 00:00:00")
     if date_to_filter:
-        next_day = (datetime.strptime(date_to_filter, "%Y-%m-%d") + timedelta(days=1)).strftime(
-            "%Y-%m-%d 00:00:00"
-        )
-        where.append("pi.posted_at < ?")
-        params.append(next_day)
+        try:
+            next_day = (datetime.strptime(date_to_filter, "%Y-%m-%d") + timedelta(days=1)).strftime(
+                "%Y-%m-%d 00:00:00"
+            )
+            where.append("pi.posted_at < ?")
+            params.append(next_day)
+        except OverflowError:
+            where.append("pi.posted_at <= ?")
+            params.append(f"{date_to_filter} 23:59:59.999999")
 
     base_where_sql = " AND ".join(where)
     base_select = f"""
@@ -4051,7 +4084,7 @@ def history_page(
             if after_cursor is None and before_cursor is None:
                 offset_before = 0
             else:
-                first_ts = timestamp_str(posts[0]["posted_at"]) or None
+                first_ts = _history_ts_str(posts[0]["posted_at"]) or None
                 first_id = posts[0]["id"]
                 before_sql, before_params = _history_keyset_before(first_ts, first_id)
                 offset_before = db.execute(
@@ -8453,7 +8486,7 @@ def history_bulk(
     post_ids: list[int] = []
     seen: set[int] = set()
     for item in raw_ids:
-        if isinstance(item, bool):
+        if isinstance(item, (bool, float)):
             raise HTTPException(status_code=400, detail="Invalid post ID")
         try:
             pid = int(item)
@@ -10191,7 +10224,7 @@ def preview_template(
             continue
         for part in entry.split(","):
             norm = part.strip().lower()
-            if norm and norm not in parsed_dest_types:
+            if norm and norm in VALID_DEST_TYPES and norm not in parsed_dest_types:
                 parsed_dest_types.append(norm)
 
     legacy_dest = (destination_type or "").strip().lower() or None

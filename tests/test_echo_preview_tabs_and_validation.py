@@ -157,6 +157,21 @@ class TestMultiDestinationPreviewApi:
         assert bsky["items"][0]["truncated_preview"] is not None
         assert "https://example.com/postgres-migrations" in bsky["items"][0]["truncated_preview"]
 
+        # Unknown destination_types tokens are ignored rather than causing unbounded fan-out
+        resp_filtered = env.post(
+            "/api/preview",
+            data={
+                "template": "{{ title }}",
+                "feed_id": "1",
+                "destination_types": ["mastodon,bogus1,bogus2,bluesky,notreal"],
+            },
+        )
+        assert resp_filtered.status_code == 200
+        assert [d["destination_type"] for d in resp_filtered.json()["destinations"]] == [
+            "mastodon",
+            "bluesky",
+        ]
+
 
 class TestEchoValidationJsonAndHtmlFallback:
     @pytest.mark.parametrize(

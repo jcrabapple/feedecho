@@ -882,6 +882,55 @@ class TestAppOnPostgres:
         root = ET.fromstring(xresp.text)
         assert root.findtext("channel/item/pubDate") == "Wed, 30 Dec 2026 05:15:00 GMT"
 
+    def test_history_keyset_pagination_preserves_pg_microseconds(self, pg_env, monkeypatch):
+        """Rows sharing the same second with different microseconds on PG must
+        not be skipped or duplicated across keyset pages."""
+        from fastapi.testclient import TestClient
+        import app as app_mod
+
+        monkeypatch.setattr(app_mod.settings, "AUTH_TOKEN", None)
+        monkeypatch.setattr(app_mod, "HISTORY_PAGE_SIZE", 1)
+        database.init_db()
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO users (id, email, password_hash)"
+                " VALUES (1, 'local@example.com', '') ON CONFLICT (id) DO NOTHING"
+            )
+            feed_id = db.execute(
+                "INSERT INTO feeds (name, url, user_id)"
+                " VALUES ('PG Hist', 'https://blog.example/hist.xml', 1) RETURNING id"
+            ).fetchone()["id"]
+            echo_id = db.execute(
+                "INSERT INTO echoes (feed_id, destination_type, destination_id, user_id)"
+                " VALUES (?, 'mastodon', 1, 1) RETURNING id",
+                (feed_id,),
+            ).fetchone()["id"]
+            id_older = db.execute(
+                "INSERT INTO posted_items (echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (?, 'm1', 'Micro Older', 'success', '2026-12-30 05:00:00.100000') RETURNING id",
+                (echo_id,),
+            ).fetchone()["id"]
+            id_newer = db.execute(
+                "INSERT INTO posted_items (echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (?, 'm2', 'Micro Newer', 'success', '2026-12-30 05:00:00.900000') RETURNING id",
+                (echo_id,),
+            ).fetchone()["id"]
+
+        client = TestClient(app_mod.app)
+        p1 = client.get("/history")
+        assert p1.status_code == 200
+        assert f'id="history-row-{id_newer}"' in p1.text
+        assert f'id="history-row-{id_older}"' not in p1.text
+
+        cursor = app_mod._format_history_cursor(
+            {"posted_at": datetime(2026, 12, 30, 5, 0, 0, 900000), "id": id_newer}
+        )
+        p2 = client.get("/history", params={"after": cursor})
+        assert p2.status_code == 200
+        assert f'id="history-row-{id_older}"' in p2.text
+        assert f'id="history-row-{id_newer}"' not in p2.text
+        assert "Showing 2–2 of 2" in p2.text
+
     def test_history_page_renders_on_pg(self, pg_env, monkeypatch):
         """Timestamps come back as datetime objects on PG; the iso_utc /
         utc_text filters must render them without calling string methods."""

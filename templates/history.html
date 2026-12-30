@@ -96,9 +96,10 @@
     </thead>
     <tbody id="history-tbody">
         {% for post in posts %}
+        {% set title_text = post.item_title or '' %}
         <tr id="history-row-{{ post.id }}" data-post-id="{{ post.id }}" data-status="{{ post.status }}">
             <td data-label="Select" class="history-select-col">
-                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ post.item_title[:60] or ('post ' ~ post.id) }}">
+                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ title_text[:60] or ('post ' ~ post.id) }}">
             </td>
             <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
             <td data-label="Feed">{{ post.feed_name }}</td>
@@ -106,9 +107,9 @@
             <td data-label="Item">
                 <span class="cell-stack">
                     {% if post.item_url | safe_url %}
-                    <a href="{{ post.item_url | safe_url }}" target="_blank" rel="noopener">{{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}</a>
+                    <a href="{{ post.item_url | safe_url }}" target="_blank" rel="noopener">{{ title_text[:60] }}{% if title_text|length > 60 %}…{% endif %}</a>
                     {% else %}
-                    {{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}
+                    {{ title_text[:60] }}{% if title_text|length > 60 %}…{% endif %}
                     {% endif %}
                     {% if post.post_url | safe_url %}
                     <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post ↗</a></small>

@@ -24,7 +24,7 @@
     <ol class="howto-steps">
         <li>Open <a href="/accounts">Destinations</a> (<code>/accounts</code>) and click <strong>+ Connect destination</strong>, then choose <strong>Mastodon</strong>.</li>
         <li>Under <strong>Connect Mastodon via OAuth</strong>, enter your instance URL (for example <code>https://mastodon.social</code>).</li>
-        <li>Approve the authorization prompt on your instance. The account is added automatically.</li>
+        <li>Approve the authorization prompt on your instance. The account is added automatically. If a token ever expires or gets revoked, use <strong>Reconnect</strong> or <strong>Update token</strong> directly on the account row to recover in place without deleting echoes.</li>
         <li>Optional: with the <strong>Boost</strong> button on the connected account, turn on FeedBooster — posts FeedEcho publishes to that account are also boosted by <code>@feedbooster@feedecho.net</code>. Follow the booster to see the boosts in your timeline. You can also turn Boost on for individual echoes on the Echoes page; the account-level and per-echo settings are mutually exclusive (the account setting boosts every echo to it, and the per-echo toggle is locked while it is on).</li>
     </ol>
     <h3>Bluesky</h3>
@@ -103,7 +103,7 @@ tags: {{ tags }}
     <ol class="howto-steps">
         <li>Open <a href="/echoes">Echoes</a> and fill in the <strong>New echo</strong> form at the top of the page.</li>
         <li>Pick the <strong>feed</strong> and check up to 5 <strong>destinations</strong> to create independent echoes in one step (or click <strong>Duplicate</strong> on any row to copy its settings to new destinations). Click <strong>Edit</strong> on an existing row to update it in the same drawer.</li>
-        <li>Write a <strong>template</strong> for the post. Variables like {% raw %}<code>{{ title }}</code>{% endraw %} and {% raw %}<code>{{ link }}</code>{% endraw %} pull from each feed item — the Echoes page lists the full set of available variables. Filters are available too: {% raw %}<code>{{ title | slug }}</code>{% endraw %} makes a title filename-safe for GitHub path templates, <code>clean_url</code> strips tracking parameters, <code>utm(...)</code> appends UTM parameters, <code>hashtags(exclude=...)</code> converts a tag list to #hashtags while dropping the listed ones, and <code>strip_hashtags</code> removes inline #hashtags from post text (useful for Mastodon RSS feeds).</li>
+        <li>Write a <strong>template</strong> for the post and click <strong>Preview</strong> to inspect rendered output across every selected destination tab (including per-platform character/grapheme truncation warnings). Variables like {% raw %}<code>{{ title }}</code>{% endraw %} and {% raw %}<code>{{ link }}</code>{% endraw %} pull from each feed item — the Echoes page lists the full set of available variables. Filters are available too: {% raw %}<code>{{ title | slug }}</code>{% endraw %} makes a title filename-safe for GitHub path templates, <code>clean_url</code> strips tracking parameters, <code>utm(...)</code> appends UTM parameters, <code>hashtags(exclude=...)</code> converts a tag list to #hashtags while dropping the listed ones, and <code>strip_hashtags</code> removes inline #hashtags from post text (useful for Mastodon RSS feeds).</li>
         <li>Optional rules:
             <ul>
                 <li><strong>Filter keywords</strong> — post only items containing a keyword, or skip items containing it. Comma-separated, case-insensitive. Plain text matches title and summary; prefixes <code>tag:</code>, <code>author:</code>, <code>url:</code> (or <code>link:</code>), and <code>content:</code> match that field.</li>
@@ -139,7 +139,7 @@ tags: {{ tags }}
 <section>
     <h2>Good to know</h2>
     <ul>
-        <li><strong>History</strong> keeps a record of every post and every failure, with retries for transient errors.</li>
+        <li><strong>History</strong> keeps a paginated, searchable record of every post and failure with UTC date-range filters and bulk <strong>Retry</strong> / <strong>Give up</strong> recovery for outages.</li>
         <li><strong>Crosspost feeds (JSON &amp; RSS)</strong>: edit any feed on <a href="/feeds">Feeds</a> and click <strong>Generate</strong> under <strong>Crosspost feed URLs (JSON &amp; RSS)</strong> to get secret read-only JSON Feed 1.1 and RSS 2.0 URLs of that feed's successful public crosspost links — handy for linking blog posts back to their Mastodon, Bluesky, or other social copies. Optional <code>?url=</code>, <code>?destination=</code>, and <code>?limit=</code> query parameters let you filter to a single post or platform; click <strong>Regenerate</strong> or <strong>Disable</strong> anytime to revoke old URLs.</li>
         <li><strong>Deleting</strong> a feed or echo is soft: history is preserved.</li>
         <li><strong>Failure alerts</strong>: configure a notify email in Settings to hear about repeated failures.</li>

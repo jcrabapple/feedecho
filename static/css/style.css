@@ -609,7 +609,7 @@ details.page-drawer {
     border-radius: var(--radius);
     box-shadow: var(--shadow-sm);
     margin-bottom: 1.25rem;
-    overflow: hidden;
+    overflow: clip;
 }
 details.page-drawer > summary.page-drawer-summary {
     display: flex;
@@ -2684,6 +2684,11 @@ code {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
+@media (max-width: 640px) {
+    .preview-tab {
+        min-height: 44px;
+    }
+}
 .preview-tab-status {
     font-size: 0.76rem;
     font-weight: 500;
@@ -4055,7 +4060,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 }
 .queue-status-tab.is-active {
     background: var(--primary);
-    color: var(--on-primary, #fff);
+    color: var(--primary-contrast);
 }
 .queue-tab-count {
     font-size: 0.76rem;
@@ -4109,7 +4114,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     padding: 0 0.4rem;
     border-radius: 999px;
     background: var(--primary);
-    color: var(--on-primary, #fff);
+    color: var(--primary-contrast);
     font-size: 0.78rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
@@ -5311,6 +5316,11 @@ button.provider-picker-btn.is-active {
 .echo-form-footer-sticky .form-footer {
     margin-top: 0;
 }
+.echo-form-footer-sticky .edit-actions {
+    border-top: none;
+    padding-top: 0;
+    margin-top: 0;
+}
 .echo-inline-error {
     margin: 0;
     padding: 0.6rem 0.8rem;
@@ -6029,7 +6039,7 @@ button.provider-picker-btn.is-active {
     padding: 0 0.4rem;
     border-radius: 999px;
     background: var(--primary);
-    color: var(--on-primary, #fff);
+    color: var(--primary-contrast);
     font-size: 0.78rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;

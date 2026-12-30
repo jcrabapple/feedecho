@@ -189,7 +189,7 @@ class TestSchemaParity:
         pg_indexes = self._index_names(
             [database._render_sql(stmt, "postgres") for stmt in all_indexes]
         )
-        assert len(sqlite_indexes) == 27
+        assert len(sqlite_indexes) == 28
         assert pg_indexes == sqlite_indexes
 
     def test_dialect_tokens_rendered_and_literals_preserved(self):

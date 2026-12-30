@@ -11,44 +11,80 @@
 </div>
 
 {% if feed_options or destination_options or filtered %}
-<form method="get" action="/history" class="inline-form filter-form">
+<form method="get" action="/history" class="filter-form history-filter-form">
     {% if filters.item_id %}<input type="hidden" name="item_id" value="{{ filters.item_id }}">{% endif %}
-    <label for="history-feed">Feed</label>
-    <select name="feed" id="history-feed">
-        <option value="">All feeds</option>
-        {% for option in feed_options %}
-        <option value="{{ option.id }}"{% if filters.feed == option.id | string %} selected{% endif %}>{{ option.name }}</option>
-        {% endfor %}
-    </select>
-    <label for="history-account">Destination</label>
-    <select name="account" id="history-account">
-        <option value="">All destinations</option>
-        {% for option in destination_options %}
-        <option value="{{ option.value }}"{% if filters.account == option.value %} selected{% endif %}>{{ option.label }}</option>
-        {% endfor %}
-    </select>
-    <label for="history-status">Status</label>
-    <select name="status" id="history-status">
-        <option value="">All statuses</option>
-        <option value="failed_all"{% if filters.status == 'failed_all' %} selected{% endif %}>All failed</option>
-        <option value="success"{% if filters.status == 'success' %} selected{% endif %}>Success</option>
-        <option value="failed"{% if filters.status == 'failed' %} selected{% endif %}>Failed</option>
-        <option value="gave_up"{% if filters.status == 'gave_up' %} selected{% endif %}>Gave up</option>
-        <option value="filtered"{% if filters.status == 'filtered' %} selected{% endif %}>Filtered</option>
-        <option value="queued"{% if filters.status == 'queued' %} selected{% endif %}>Drip-waiting</option>
-    </select>
-    <button type="submit" class="btn btn-primary">Filter</button>
-    {% if filtered %}<a class="filter-clear" href="/history">Clear</a>{% endif %}
+    <div class="history-filter-row-top">
+        <div class="history-search-wrap">
+            <label for="history-search" class="sr-only">Search titles or error messages</label>
+            <svg class="history-search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+            <input type="search" id="history-search" name="q" value="{{ filters.q }}" placeholder="Search titles or error messages...">
+        </div>
+        <label for="history-feed" class="sr-only">Feed</label>
+        <select name="feed" id="history-feed">
+            <option value="">All feeds</option>
+            {% for option in feed_options %}
+            <option value="{{ option.id }}"{% if filters.feed == option.id | string %} selected{% endif %}>{{ option.name }}</option>
+            {% endfor %}
+        </select>
+        <label for="history-account" class="sr-only">Destination</label>
+        <select name="account" id="history-account">
+            <option value="">All destinations</option>
+            {% for option in destination_options %}
+            <option value="{{ option.value }}"{% if filters.account == option.value %} selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+        </select>
+        <label for="history-status" class="sr-only">Status</label>
+        <select name="status" id="history-status">
+            <option value="">All statuses</option>
+            <option value="failed_all"{% if filters.status == 'failed_all' %} selected{% endif %}>All failed</option>
+            <option value="success"{% if filters.status == 'success' %} selected{% endif %}>Success</option>
+            <option value="failed"{% if filters.status == 'failed' %} selected{% endif %}>Failed</option>
+            <option value="gave_up"{% if filters.status == 'gave_up' %} selected{% endif %}>Gave up</option>
+            <option value="filtered"{% if filters.status == 'filtered' %} selected{% endif %}>Filtered</option>
+            <option value="queued"{% if filters.status == 'queued' %} selected{% endif %}>Drip-waiting</option>
+        </select>
+    </div>
+    <div class="history-filter-row-bottom">
+        <div class="history-filter-dates-actions">
+            <div class="history-date-field">
+                <label for="history-date-from">From</label>
+                <input type="date" id="history-date-from" name="date_from" value="{{ filters.date_from }}">
+            </div>
+            <div class="history-date-field">
+                <label for="history-date-to">To</label>
+                <input type="date" id="history-date-to" name="date_to" value="{{ filters.date_to }}">
+            </div>
+            <button type="submit" class="btn btn-primary">Filter</button>
+            {% if filtered %}<a class="filter-clear" href="/history">Clear</a>{% endif %}
+        </div>
+        <p class="history-match-count" id="history-match-count">
+            {% if total_count %}Showing {{ range_start }}–{{ range_end }} of {{ total_count }} matching item{{ '' if total_count == 1 else 's' }}{% else %}0 matching items{% endif %}
+        </p>
+    </div>
 </form>
 {% endif %}
 
 <div id="history-retry-banner" class="flash flash-ok" role="status" hidden></div>
 
 {% if posts %}
+<section id="history-bulk-bar" class="history-bulk-bar" aria-label="Bulk actions" hidden>
+    <div class="history-bulk-summary">
+        <span class="history-bulk-count-badge" id="history-bulk-count">0</span>
+        <span id="history-bulk-label">0 selected</span>
+    </div>
+    <div class="history-bulk-actions">
+        <button type="button" class="btn-sm btn-primary" id="history-bulk-retry" data-history-bulk-action="retry">Retry selected</button>
+        <button type="button" class="btn-sm btn-danger" id="history-bulk-give-up" data-history-bulk-action="give_up">Give up selected</button>
+    </div>
+</section>
+
 <div class="data-table-wrapper">
-<table class="data-table">
+<table class="data-table history-table" id="history-table">
     <thead>
         <tr>
+            <th scope="col" class="history-select-col">
+                <input type="checkbox" id="history-select-all" aria-label="Select all rows">
+            </th>
             <th scope="col">Time</th>
             <th scope="col">Feed</th>
             <th scope="col">Destination</th>
@@ -58,9 +94,12 @@
             <th scope="col">Actions</th>
         </tr>
     </thead>
-    <tbody>
+    <tbody id="history-tbody">
         {% for post in posts %}
-        <tr>
+        <tr id="history-row-{{ post.id }}" data-post-id="{{ post.id }}" data-status="{{ post.status }}">
+            <td data-label="Select" class="history-select-col">
+                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ post.item_title[:60] or ('post ' ~ post.id) }}">
+            </td>
             <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
             <td data-label="Feed">{{ post.feed_name }}</td>
             <td data-label="Destination"><span class="cell-stack">{{ post.account_name }}{% if post.instance %}<br><small>{{ post.instance }}</small>{% endif %}</span></td>
@@ -107,6 +146,22 @@
     </tbody>
 </table>
 </div>
+
+<nav class="history-pagination" aria-label="Pagination">
+    <p class="history-pagination-summary">Showing {{ range_start }}–{{ range_end }} of {{ total_count }} item{{ '' if total_count == 1 else 's' }}</p>
+    <div class="history-pagination-controls">
+        {% if prev_url %}
+        <a class="btn-sm history-page-btn" href="{{ prev_url }}" data-prev-cursor="{{ prev_cursor }}">Previous</a>
+        {% else %}
+        <button type="button" class="btn-sm history-page-btn" disabled>Previous</button>
+        {% endif %}
+        {% if next_url %}
+        <a class="btn-sm history-page-btn" href="{{ next_url }}" data-next-cursor="{{ next_cursor }}">Next</a>
+        {% else %}
+        <button type="button" class="btn-sm history-page-btn" disabled>Next</button>
+        {% endif %}
+    </div>
+</nav>
 {% else %}
 <p class="empty-state">{% if filtered %}No posts match this filter. <a href="/history">Show all</a>{% else %}No posts yet.{% endif %}</p>
 {% endif %}

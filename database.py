@@ -1322,6 +1322,10 @@ _APPLICATION_INDEX_DDL: tuple[str, ...] = (
     ON posted_items(echo_id, posted_at DESC)
     """,
     """
+    CREATE INDEX IF NOT EXISTS idx_posted_items_posted_at_id
+    ON posted_items(posted_at DESC, id DESC)
+    """,
+    """
     CREATE UNIQUE INDEX IF NOT EXISTS idx_posted_items_echo_item
     ON posted_items(echo_id, item_id)
     """,

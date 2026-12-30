@@ -887,22 +887,24 @@ class TestAppOnPostgres:
         not be skipped or duplicated across keyset pages."""
         from fastapi.testclient import TestClient
         import app as app_mod
+        import security
 
-        monkeypatch.setattr(app_mod.settings, "AUTH_TOKEN", None)
+        monkeypatch.setattr(settings, "SESSION_SECRET", "s" * 40)
+        monkeypatch.setattr(settings, "STATE_SECRET", "s" * 40)
         monkeypatch.setattr(app_mod, "HISTORY_PAGE_SIZE", 1)
         database.init_db()
         with database.get_db() as db:
             db.execute(
                 "INSERT INTO users (id, email, password_hash)"
-                " VALUES (1, 'local@example.com', '') ON CONFLICT (id) DO NOTHING"
+                " VALUES (12, 'pghist@example.com', '')"
             )
             feed_id = db.execute(
                 "INSERT INTO feeds (name, url, user_id)"
-                " VALUES ('PG Hist', 'https://blog.example/hist.xml', 1) RETURNING id"
+                " VALUES ('PG Hist', 'https://blog.example/hist.xml', 12) RETURNING id"
             ).fetchone()["id"]
             echo_id = db.execute(
                 "INSERT INTO echoes (feed_id, destination_type, destination_id, user_id)"
-                " VALUES (?, 'mastodon', 1, 1) RETURNING id",
+                " VALUES (?, 'mastodon', 1, 12) RETURNING id",
                 (feed_id,),
             ).fetchone()["id"]
             id_older = db.execute(
@@ -917,6 +919,9 @@ class TestAppOnPostgres:
             ).fetchone()["id"]
 
         client = TestClient(app_mod.app)
+        client.cookies.set(
+            "feedecho_session", security.sign_session(12, "pghist@example.com")
+        )
         p1 = client.get("/history")
         assert p1.status_code == 200
         assert f'id="history-row-{id_newer}"' in p1.text

@@ -189,7 +189,6 @@
                                 </label>
                                 {% endfor %}
                             </div>
-                            <div id="echo-dest-validation-error" class="alert alert-error echo-inline-error" role="alert" hidden></div>
                         </div>
                         <div class="form-field" id="echo-destination-wrap" hidden>
                             <label for="echo-destination">Destination</label>
@@ -354,8 +353,10 @@
                             <button type="button" class="btn-sm template-preset-btn" data-preset="article-excerpt" onclick="applyTemplatePreset(this)">Article Excerpt</button>
                             <button type="button" class="btn-sm template-preset-btn" data-preset="newsletter-html" onclick="applyTemplatePreset(this)"{% if first_dest not in ('email', 'matrix') %} disabled title="Available only for instant Email and Matrix echoes."{% endif %}>Newsletter HTML</button>
                         </div>
+                        <p id="echo-html-preset-guard" class="template-preset-guard" hidden>Newsletter HTML is unavailable when plain-text destinations are selected.</p>
                         {{ render_var_chips() }}
                         <textarea id="echo-template" name="template" rows="3" placeholder="{{ '{{ title }} {{ link }}' }}" aria-describedby="echo-template-hint">{{ '{{ title }} {{ link }}' }}</textarea>
+                        <div id="echo-html-markup-warning" class="echo-markup-warning" role="status" hidden></div>
                         <span class="hint" id="echo-template-hint">Post template. Customize how each post looks, and use Preview to test with recent items before saving.</span>
                     </div>
                 </div>
@@ -448,9 +449,12 @@
             </div>
 
             <input type="hidden" name="return_to" value="{{ return_to }}">
-            <div class="form-footer form-footer--start edit-actions">
-                <button type="button" class="btn-sm" id="echo-cancel-btn" onclick="cancelEdit()" hidden>Cancel</button>
-                <button type="submit" class="btn btn-primary" id="echo-submit-btn">Create Echo</button>
+            <div class="echo-form-footer-sticky">
+                <div id="echo-dest-validation-error" class="alert alert-error echo-inline-error" role="alert" hidden></div>
+                <div class="form-footer form-footer--start edit-actions">
+                    <button type="button" class="btn-sm" id="echo-cancel-btn" onclick="cancelEdit()" hidden>Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="echo-submit-btn">Create Echo</button>
+                </div>
             </div>
         </form>
     </div>

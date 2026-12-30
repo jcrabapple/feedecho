@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -23,6 +22,13 @@ import database
 import scheduler
 import security
 import settings
+from tests._browser_helpers import (
+    find_chromium as _find_chromium,
+    launch_chromium,
+    stop_chromium,
+    stop_process,
+    wait_for_cdp_page,
+)
 from tests.test_wave2_pr2c_forms import _CdpPage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -373,9 +379,9 @@ def _wait_for_http(url: str, timeout: float = 15.0) -> None:
 
 @pytest.fixture
 def live_browser(tmp_path):
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = _find_chromium()
     if not chrome:
-        pytest.skip("headless Chrome not available")
+        pytest.skip("Headless Chromium binary not available")
 
     db_path = tmp_path / "browser_ux.db"
     port = _free_port()
@@ -410,47 +416,19 @@ with database.get_db() as db:
         stderr=subprocess.DEVNULL,
     )
     cdp_port = _free_port()
-    chrome_proc = subprocess.Popen(
-        [
-            chrome,
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            f"--remote-debugging-port={cdp_port}",
-            f"--user-data-dir={tmp_path / 'chrome_profile'}",
-            "--window-size=1280,900",
-            "about:blank",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    chrome_proc = None
     page = None
     try:
         _wait_for_http(f"http://127.0.0.1:{port}/echoes")
-        ws_url = None
-        for _ in range(80):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json/list", timeout=1) as r:
-                    targets = json.loads(r.read().decode("utf-8"))
-                for t in targets:
-                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                        ws_url = t["webSocketDebuggerUrl"]
-                        break
-                if ws_url:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        if not ws_url:
-            raise RuntimeError("Timed out waiting for Chrome CDP")
+        chrome_proc, stderr_log = launch_chromium(
+            chrome, cdp_port, tmp_path, extra_args=("--window-size=1280,900",)
+        )
+        ws_url = wait_for_cdp_page(cdp_port, chrome_proc, stderr_log)
         page = _CdpPage(ws_url)
         yield {"page": page, "base_url": f"http://127.0.0.1:{port}"}
     finally:
-        if page is not None:
-            page.close()
-        chrome_proc.terminate()
-        server.terminate()
-        chrome_proc.wait(timeout=5)
-        server.wait(timeout=5)
+        stop_chromium(chrome_proc, page)
+        stop_process(server)
 
 
 def test_browser_preview_tabs_html_guard_markup_warning_and_inline_server_errors(live_browser):

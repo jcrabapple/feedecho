@@ -4072,7 +4072,26 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     align-items: center;
     gap: 0.5rem;
 }
-.queue-bulk-actions .btn-sm { margin: 0; }
+.queue-bulk-actions .btn-sm {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+.queue-bulk-actions .btn-sm:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+.queue-sending-label {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    font-size: 0.84rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+.queue-cadence-tz-detected {
+    font-weight: 500;
+    color: var(--primary);
+}
 .queue-select-col {
     width: 2.75rem;
     text-align: center;
@@ -4082,6 +4101,10 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     height: 1.15rem;
     cursor: pointer;
     accent-color: var(--primary);
+}
+.queue-select-col input[type="checkbox"]:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
 }
 .queue-page .data-table tbody tr.is-selected {
     background: var(--primary-wash);

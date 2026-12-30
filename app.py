@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from urllib.parse import quote, urlsplit, urlparse, urlencode
 from zoneinfo import available_timezones
 
@@ -285,7 +286,7 @@ _AUTH_EXEMPT_PATHS = {
     "/oauth/bluesky/callback",
     "/oauth/github/callback",
 }
-_AUTH_EXEMPT_PREFIXES = ("/static", "/poke/")
+_AUTH_EXEMPT_PREFIXES = ("/static", "/poke/", "/echo-feed/")
 
 # S10f: index the route table once, splitting literal paths (dict lookup of
 # path -> methods) from parameterized ones (need the full matches() scan).
@@ -434,7 +435,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # (the route branches on authed).
         "/",
     }
-    _MULTI_EXEMPT_PREFIXES = ("/static", "/poke/")
+    _MULTI_EXEMPT_PREFIXES = ("/static", "/poke/", "/echo-feed/")
 
     # Paths a card-pending trial user (registered but checkout unfinished) may
     # still reach so they can finish checkout, log out, or delete the abandoned
@@ -7614,7 +7615,8 @@ def delete_feed(request: Request, feed_id: int):
             UPDATE feeds
                SET deleted_at = CURRENT_TIMESTAMP,
                    url = '',
-                   poke_token = NULL
+                   poke_token = NULL,
+                   echo_feed_token = NULL
              WHERE id = ?
                AND deleted_at IS NULL
                AND user_id = ?
@@ -7842,6 +7844,318 @@ def poke(token: str, response: Response, background_tasks: BackgroundTasks):
         feed_id = feed["id"]
     background_tasks.add_task(check_feed, feed_id)
     return {"ok": True}
+
+
+ECHO_FEED_DEFAULT_LIMIT = 50
+ECHO_FEED_MAX_LIMIT = 200
+_ECHO_FEED_ATOM_NS = "http://www.w3.org/2005/Atom"
+_ECHO_FEED_NS = "https://github.com/jcrabapple/feedecho/ns/echo-feed/1"
+_XML_ILLEGAL_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+ElementTree.register_namespace("atom", _ECHO_FEED_ATOM_NS)
+ElementTree.register_namespace("feedecho", _ECHO_FEED_NS)
+
+
+def _xml_safe_text(value: str | None) -> str:
+    """Strip XML 1.0 illegal control characters before ElementTree serialization."""
+    if not value:
+        return ""
+    return _XML_ILLEGAL_CONTROL_RE.sub("", value)
+
+
+def _is_http_url(value: str | None) -> bool:
+    """Return True if value is a well-formed http:// or https:// URL without control chars."""
+    if not value:
+        return False
+    candidate = value.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        return False
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _echo_feed_urls(token: str) -> tuple[str, str]:
+    """Build the JSON Feed and RSS 2.0 URLs for a feed's echo feed token."""
+    base = settings.BASE_URL.rstrip("/") if settings.BASE_URL else ""
+    json_path = f"/echo-feed/{token}.json"
+    rss_path = f"/echo-feed/{token}.xml"
+    if base:
+        return f"{base}{json_path}", f"{base}{rss_path}"
+    return json_path, rss_path
+
+
+def _echo_feed_headers() -> dict[str, str]:
+    """Standard headers for unauthenticated per-feed echo feeds."""
+    return {
+        "X-Robots-Tag": "noindex, nofollow",
+        "Cache-Control": "private, max-age=60",
+        "Access-Control-Allow-Origin": "*",
+    }
+
+
+def _load_echo_feed(
+    token: str,
+    *,
+    url: str = "",
+    destination: str = "",
+    limit: int = ECHO_FEED_DEFAULT_LIMIT,
+) -> tuple[dict, list[dict]]:
+    """Resolve an echo feed token and return (feed_meta, flat_echo_items).
+
+    Only successful echoes with a public http(s) post_url are included.
+    Non-public Mastodon echoes (private/direct) and unpublished Tumblr echoes
+    (private/draft/queue) are excluded so private posts never leak into a
+    syndication feed.
+    """
+    dest_filter = (destination or "").strip().lower()
+    if dest_filter and dest_filter not in VALID_DEST_TYPES:
+        raise HTTPException(status_code=400, detail="Unknown destination type")
+    url_filter = (url or "").strip()
+    clamped_limit = max(1, min(limit, ECHO_FEED_MAX_LIMIT))
+
+    with get_db() as db:
+        feed = db.execute(
+            "SELECT f.id, f.name, f.user_id"
+            " FROM feeds f"
+            " LEFT JOIN users u ON u.id = f.user_id"
+            " WHERE f.echo_feed_token = ?"
+            "   AND f.deleted_at IS NULL"
+            "   AND COALESCE(u.suspended, 0) = 0",
+            (token,),
+        ).fetchone()
+        if not feed:
+            raise HTTPException(status_code=404, detail="Unknown echo feed token")
+
+        where = [
+            "e.feed_id = ?",
+            "e.user_id = ?",
+            "pi.status = 'success'",
+            "(LOWER(COALESCE(pi.post_url, '')) LIKE 'http://%' OR LOWER(COALESCE(pi.post_url, '')) LIKE 'https://%')",
+            "NOT (e.destination_type = 'mastodon' AND COALESCE(e.visibility, 'public') IN ('private', 'direct'))",
+            "NOT (e.destination_type = 'tumblr' AND COALESCE(e.tumblr_state, '') IN ('private', 'draft', 'queue'))",
+        ]
+        params: list = [feed["id"], feed["user_id"]]
+        if url_filter:
+            where.append("pi.item_url = ?")
+            params.append(url_filter)
+        if dest_filter:
+            where.append("e.destination_type = ?")
+            params.append(dest_filter)
+        params.append(clamped_limit)
+
+        rows = db.execute(
+            f"""
+            SELECT pi.id, pi.item_id, pi.item_title, pi.item_url,
+                   pi.post_url, pi.posted_at,
+                   e.destination_type
+              FROM posted_items pi
+              JOIN echoes e ON pi.echo_id = e.id
+             WHERE {" AND ".join(where)}
+             ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
+             LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+
+    items: list[dict] = []
+    for row in rows:
+        post_url = (row["post_url"] or "").strip()
+        if not _is_http_url(post_url):
+            continue
+        source_url = (row["item_url"] or "").strip()
+        if source_url and not _is_http_url(source_url):
+            source_url = ""
+        dt_naive = as_utc_naive(row["posted_at"])
+        dt_utc = dt_naive.replace(tzinfo=timezone.utc) if dt_naive else None
+        items.append(
+            {
+                "id": f"feedecho:echo:{row['id']}",
+                "title": (row["item_title"] or "").strip(),
+                "post_url": post_url,
+                "source_url": source_url,
+                "source_item_id": (row["item_id"] or "").strip(),
+                "destination": row["destination_type"],
+                "dt_utc": dt_utc,
+                "posted_at_iso": dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ") if dt_utc else "",
+            }
+        )
+
+    return {"name": (feed["name"] or "").strip() or "Feed"}, items
+
+
+@app.post("/api/feeds/{feed_id}/echo-feed-token")
+def echo_feed_token(
+    request: Request,
+    feed_id: int,
+    regenerate: str = Form("0"),
+    revoke: str = Form("0"),
+):
+    """Generate, reveal, rotate, or revoke the secret crosspost feed token.
+
+    Revealing is idempotent; `regenerate=1` rotates the token and revokes any
+    previously shared URLs; `revoke=1` disables the public crosspost feed.
+    """
+    uid = current_user_id(request)
+    do_revoke = revoke in ("1", "true", "on")
+    do_regen = regenerate in ("1", "true", "on")
+    with get_db() as db:
+        feed = db.execute(
+            "SELECT echo_feed_token FROM feeds"
+            " WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+            (feed_id, uid),
+        ).fetchone()
+        if not feed:
+            raise HTTPException(status_code=404, detail="Feed not found")
+        if do_revoke:
+            db.execute(
+                "UPDATE feeds SET echo_feed_token = NULL WHERE id = ? AND user_id = ?",
+                (feed_id, uid),
+            )
+            return {
+                "success": True,
+                "echo_feed_token": None,
+                "json_url": "",
+                "rss_url": "",
+            }
+        token = feed["echo_feed_token"]
+        if not token or do_regen:
+            token = secrets.token_urlsafe(24)
+            db.execute(
+                "UPDATE feeds SET echo_feed_token = ? WHERE id = ? AND user_id = ?",
+                (token, feed_id, uid),
+            )
+    json_url, rss_url = _echo_feed_urls(token)
+    return {
+        "success": True,
+        "echo_feed_token": token,
+        "json_url": json_url,
+        "rss_url": rss_url,
+    }
+
+
+@app.get("/echo-feed/{token}.json")
+def echo_feed_json(
+    token: str,
+    url: str = Query(""),
+    destination: str = Query(""),
+    limit: int = Query(ECHO_FEED_DEFAULT_LIMIT),
+):
+    """Unauthenticated JSON Feed 1.1 of successful crossposts for one feed."""
+    feed_meta, items = _load_echo_feed(
+        token, url=url, destination=destination, limit=limit
+    )
+    json_url, _ = _echo_feed_urls(token)
+
+    feed_items: list[dict] = []
+    for it in items:
+        entry: dict = {
+            "id": it["id"],
+            "url": it["post_url"],
+            "tags": [it["destination"]],
+        }
+        if it["source_url"]:
+            entry["external_url"] = it["source_url"]
+        if it["title"]:
+            entry["title"] = it["title"]
+        if it["posted_at_iso"]:
+            entry["date_published"] = it["posted_at_iso"]
+        entry["_feedecho"] = {
+            "destination": it["destination"],
+            "post_url": it["post_url"],
+            "source_url": it["source_url"],
+            "source_item_id": it["source_item_id"],
+            "posted_at": it["posted_at_iso"],
+        }
+        feed_items.append(entry)
+
+    payload: dict = {
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": f"{feed_meta['name']} — FeedEcho Crossposts",
+    }
+    if _is_http_url(json_url):
+        payload["feed_url"] = json_url
+    payload["items"] = feed_items
+
+    return Response(
+        content=json.dumps(payload, indent=2),
+        media_type="application/feed+json; charset=utf-8",
+        headers=_echo_feed_headers(),
+    )
+
+
+@app.get("/echo-feed/{token}.xml")
+@app.get("/echo-feed/{token}.rss")
+def echo_feed_rss(
+    token: str,
+    url: str = Query(""),
+    destination: str = Query(""),
+    limit: int = Query(ECHO_FEED_DEFAULT_LIMIT),
+):
+    """Unauthenticated RSS 2.0 feed of successful crossposts for one feed."""
+    feed_meta, items = _load_echo_feed(
+        token, url=url, destination=destination, limit=limit
+    )
+    _, rss_url = _echo_feed_urls(token)
+
+    rss_el = ElementTree.Element("rss", {"version": "2.0"})
+    channel = ElementTree.SubElement(rss_el, "channel")
+    ElementTree.SubElement(channel, "title").text = _xml_safe_text(
+        f"{feed_meta['name']} — FeedEcho Crossposts"
+    )
+    ElementTree.SubElement(channel, "link").text = _xml_safe_text(
+        rss_url if _is_http_url(rss_url) else "https://github.com/jcrabapple/feedecho"
+    )
+    ElementTree.SubElement(channel, "description").text = _xml_safe_text(
+        f"Crossposts echoed by FeedEcho for {feed_meta['name']}"
+    )
+    if _is_http_url(rss_url):
+        ElementTree.SubElement(
+            channel,
+            f"{{{_ECHO_FEED_ATOM_NS}}}link",
+            {
+                "href": rss_url,
+                "rel": "self",
+                "type": "application/rss+xml",
+            },
+        )
+
+    for it in items:
+        item_el = ElementTree.SubElement(channel, "item")
+        item_title = it["title"] or it["source_url"] or it["post_url"]
+        ElementTree.SubElement(item_el, "title").text = _xml_safe_text(item_title)
+        ElementTree.SubElement(item_el, "link").text = _xml_safe_text(it["post_url"])
+        guid_el = ElementTree.SubElement(item_el, "guid", {"isPermaLink": "false"})
+        guid_el.text = it["id"]
+        if it["dt_utc"] is not None:
+            ElementTree.SubElement(item_el, "pubDate").text = format_datetime(
+                it["dt_utc"], usegmt=True
+            )
+        ElementTree.SubElement(item_el, "category").text = it["destination"]
+        desc = f"Crossposted to {it['destination']}"
+        if it["source_url"]:
+            desc += f" from {it['source_url']}"
+        ElementTree.SubElement(item_el, "description").text = _xml_safe_text(desc)
+        ElementTree.SubElement(
+            item_el, f"{{{_ECHO_FEED_NS}}}destination"
+        ).text = it["destination"]
+        if it["source_url"]:
+            ElementTree.SubElement(
+                item_el, f"{{{_ECHO_FEED_NS}}}sourceUrl"
+            ).text = _xml_safe_text(it["source_url"])
+        if it["source_item_id"]:
+            ElementTree.SubElement(
+                item_el, f"{{{_ECHO_FEED_NS}}}sourceItemId"
+            ).text = _xml_safe_text(it["source_item_id"])
+
+    xml_bytes = ElementTree.tostring(rss_el, encoding="utf-8", xml_declaration=True)
+    return Response(
+        content=xml_bytes,
+        media_type="application/rss+xml; charset=utf-8",
+        headers=_echo_feed_headers(),
+    )
 
 
 @app.post("/api/history/{posted_id}/retry")

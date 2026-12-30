@@ -831,6 +831,7 @@ _APPLICATION_TABLE_DDL: tuple[str, ...] = (
         last_modified TEXT,
         poke_token TEXT,
         last_poked_at TIMESTAMP,
+        echo_feed_token TEXT,
         deleted_at TIMESTAMP,
         user_id {fk_int} NOT NULL DEFAULT 1,
         folder_id INTEGER,
@@ -1189,6 +1190,7 @@ _APPLICATION_COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("feeds", "last_modified", "TEXT"),
     ("feeds", "poke_token", "TEXT"),
     ("feeds", "last_poked_at", "TIMESTAMP"),
+    ("feeds", "echo_feed_token", "TEXT"),
     # Soft-delete marker: feeds are never hard-deleted by the app so that
     # echo configuration and posted-item history survive as an audit trail.
     ("feeds", "deleted_at", "TIMESTAMP"),
@@ -1358,6 +1360,11 @@ _APPLICATION_INDEX_DDL: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_feeds_poke_token
     ON feeds(poke_token)
     WHERE poke_token IS NOT NULL AND deleted_at IS NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_feeds_echo_feed_token
+    ON feeds(echo_feed_token)
+    WHERE echo_feed_token IS NOT NULL AND deleted_at IS NULL
     """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_user_instance_username

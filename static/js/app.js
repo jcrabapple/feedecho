@@ -182,6 +182,80 @@ async function generatePokeUrl(feedId, btn) {
     }
 }
 
+async function manageEchoFeedUrl(feedId, action, btn) {
+    const jsonInput = document.getElementById(`echo-feed-json-${feedId}`);
+    const rssInput = document.getElementById(`echo-feed-rss-${feedId}`);
+    const mainBtn = document.getElementById(`echo-feed-btn-${feedId}`);
+    const revokeBtn = document.getElementById(`echo-feed-revoke-${feedId}`);
+    const row = document.getElementById(`feed-row-${feedId}`);
+    if ((btn && btn.disabled) || (mainBtn && mainBtn.disabled) || (revokeBtn && revokeBtn.disabled)) {
+        return;
+    }
+    const origText = btn ? btn.textContent : '';
+    let succeeded = false;
+    if (mainBtn) mainBtn.disabled = true;
+    if (revokeBtn) revokeBtn.disabled = true;
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Working...';
+    }
+    try {
+        const body = new URLSearchParams();
+        if (action === 'revoke') {
+            body.set('revoke', '1');
+        } else if (jsonInput && jsonInput.value !== '') {
+            body.set('regenerate', '1');
+        }
+        const resp = await fetch(`/api/feeds/${feedId}/echo-feed-token`, { method: 'POST', body });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data) {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to update crosspost feed URL'), 'error');
+            return;
+        }
+        if (data.success) {
+            succeeded = true;
+            if (action === 'revoke') {
+                if (jsonInput) {
+                    jsonInput.value = '';
+                    jsonInput.placeholder = 'Not generated';
+                }
+                if (rssInput) {
+                    rssInput.value = '';
+                    rssInput.placeholder = 'Not generated';
+                }
+                if (mainBtn) mainBtn.textContent = 'Generate';
+                if (revokeBtn) revokeBtn.hidden = true;
+                if (row) row.dataset.hasEchoFeedToken = '0';
+                showStatus(mainBtn || btn, 'Crosspost feed disabled', 'success');
+            } else {
+                if (jsonInput) {
+                    jsonInput.value = data.json_url || '';
+                    if (typeof jsonInput.select === 'function') jsonInput.select();
+                }
+                if (rssInput) rssInput.value = data.rss_url || '';
+                if (revokeBtn) revokeBtn.hidden = false;
+                if (row) row.dataset.hasEchoFeedToken = '1';
+                showStatus(btn, 'Crosspost feed URLs ready', 'success');
+            }
+        } else {
+            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to update crosspost feed URL'), 'error');
+        }
+    } catch (e) {
+        showStatus(btn, 'Request failed: ' + e.message, 'error');
+    } finally {
+        if (mainBtn) mainBtn.disabled = false;
+        if (revokeBtn) revokeBtn.disabled = false;
+        if (btn) {
+            btn.disabled = false;
+            if (action === 'revoke') {
+                btn.textContent = origText;
+            } else {
+                btn.textContent = succeeded ? 'Regenerate' : origText;
+            }
+        }
+    }
+}
+
 // Restore scroll position across the full reloads that table-row actions
 // trigger (pause/retry/give-up/toggle). Dumping the user back to the top of
 // a long history list after every action is exactly the friction this avoids.
@@ -233,6 +307,7 @@ function editFeed(feedId, focusField) {
     const muteKeywords = row.dataset.muteKeywords || '';
     const currentFolderId = row.dataset.folderId || '';
     const hasPokeToken = row.dataset.hasPokeToken === '1';
+    const hasEchoFeedToken = row.dataset.hasEchoFeedToken === '1';
     const aiAltOverride = row.dataset.aiAltOverride === '1';
 
     // Collect folder options from the page's feed-folder select if present
@@ -299,6 +374,20 @@ function editFeed(feedId, focusField) {
                     </div>
                     <span class="hint">Share this secret URL with a publisher or automation to trigger an immediate fetch the moment new content goes live. Regenerating revokes the old URL.</span>
                 </label>
+                <div class="form-full form-field">
+                    <label for="echo-feed-json-${feedId}">Crosspost feed URLs (JSON &amp; RSS)</label>
+                    <div class="poke-row">
+                        <span class="badge badge-muted echo-feed-fmt">JSON</span>
+                        <input type="text" id="echo-feed-json-${feedId}" readonly value="" aria-label="Crosspost JSON feed URL" placeholder="${hasEchoFeedToken ? 'Feed active (click Reveal)' : 'Not generated'}">
+                        <button type="button" class="btn-sm" id="echo-feed-btn-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'toggle', this)">${hasEchoFeedToken ? 'Reveal' : 'Generate'}</button>
+                    </div>
+                    <div class="poke-row">
+                        <span class="badge badge-muted echo-feed-fmt">RSS</span>
+                        <input type="text" id="echo-feed-rss-${feedId}" readonly value="" aria-label="Crosspost RSS feed URL" placeholder="${hasEchoFeedToken ? 'Feed active (click Reveal)' : 'Not generated'}">
+                        <button type="button" class="btn-sm" id="echo-feed-revoke-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'revoke', this)"${hasEchoFeedToken ? '' : ' hidden'}>Disable</button>
+                    </div>
+                    <span class="hint">Public read-only feeds of successful crosspost links for this feed (for linking blog posts to social copies). Supports optional <code>?url=</code>, <code>?destination=</code>, and <code>?limit=</code> query params. Regenerating or disabling revokes old URLs.</span>
+                </div>
             </div>
             <p class="hint">Changing the URL resets the feed's starting point, so the next check starts fresh without back-posting old items.</p>
             <div class="form-row edit-actions">

@@ -976,6 +976,35 @@ async function run() {
         return out;
     }
 
+    if (scenario === 'withbusy_preserves_sr_only') {
+        const textNode = { nodeType: 3, textContent: 'Test' };
+        const srSpan = makeElement('span');
+        srSpan.nodeType = 1;
+        srSpan.className = 'sr-only';
+        srSpan.textContent = ' Personal Mastodon';
+        const btn = makeElement('button');
+        btn.childNodes = [textNode, srSpan];
+        Object.defineProperty(btn, 'textContent', {
+            get() { return this.childNodes.map((n) => n.textContent).join(''); },
+            set(v) { this.childNodes = [{ nodeType: 3, textContent: String(v) }]; },
+        });
+        btn.replaceChildren = function (...nodes) { this.childNodes = nodes; };
+        let inFlightText = null;
+        await context.withBusy(btn, async () => {
+            inFlightText = btn.textContent;
+        });
+        return {
+            inFlightText,
+            afterChildCount: btn.childNodes.length,
+            afterFirstNodeType: btn.childNodes[0]?.nodeType,
+            afterFirstText: btn.childNodes[0]?.textContent,
+            afterSecondNodeType: btn.childNodes[1]?.nodeType,
+            afterSecondClass: btn.childNodes[1]?.className,
+            afterSecondText: btn.childNodes[1]?.textContent,
+            afterText: btn.textContent,
+        };
+    }
+
     throw new Error('Unknown scenario: ' + scenario);
 }
 
@@ -1144,3 +1173,14 @@ class TestActionBehaviorJS:
             "queueAriaDisabled": None,
             "queueAriaBusy": None,
         }
+
+    def test_withbusy_preserves_sr_only_child_elements(self):
+        out = _run_js_scenario("withbusy_preserves_sr_only")
+        assert out["inFlightText"] == "Working..."
+        assert out["afterChildCount"] == 2
+        assert out["afterFirstNodeType"] == 3
+        assert out["afterFirstText"] == "Test"
+        assert out["afterSecondNodeType"] == 1
+        assert out["afterSecondClass"] == "sr-only"
+        assert out["afterSecondText"] == " Personal Mastodon"
+        assert out["afterText"] == "Test Personal Mastodon"

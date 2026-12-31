@@ -4263,7 +4263,17 @@ class _SavedSearchCountsCache:
     """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._store: dict[int, _SavedSearchCacheEntry] = {}
+
+    def _snapshot(self, entry: _SavedSearchCacheEntry) -> _SavedSearchCacheEntry:
+        return _SavedSearchCacheEntry(
+            entry.max_item_id,
+            entry.timestamp,
+            dict(entry.counts),
+            dict(entry.meta),
+            set(entry.dirty_ids),
+        )
 
     def get(self, uid: int, max_item_id: int, now: float, ttl: int = 60) -> dict[int, int] | None:
         entry = self.get_entry(uid, max_item_id, now, ttl=ttl)
@@ -4274,21 +4284,23 @@ class _SavedSearchCountsCache:
     def get_entry(
         self, uid: int, max_item_id: int, now: float, ttl: int = 60
     ) -> _SavedSearchCacheEntry | None:
-        entry = self._store.get(uid)
-        if entry and entry.max_item_id == max_item_id and (now - entry.timestamp) < ttl:
-            return entry
-        return None
+        with self._lock:
+            entry = self._store.get(uid)
+            if entry and entry.max_item_id == max_item_id and (now - entry.timestamp) < ttl:
+                return self._snapshot(entry)
+            return None
 
     def get_warm(
         self, uid: int, now: float | None = None, ttl: int = 60
     ) -> _SavedSearchCacheEntry | None:
-        entry = self._store.get(uid)
-        if entry is None:
-            return None
-        check_now = time.time() if now is None else now
-        if (check_now - entry.timestamp) >= ttl:
-            return None
-        return entry
+        with self._lock:
+            entry = self._store.get(uid)
+            if entry is None:
+                return None
+            check_now = time.time() if now is None else now
+            if (check_now - entry.timestamp) >= ttl:
+                return None
+            return self._snapshot(entry)
 
     def set(
         self,
@@ -4299,29 +4311,53 @@ class _SavedSearchCountsCache:
         meta: dict[int, _SavedSearchMeta] | None = None,
         dirty_ids: Iterable[int] | None = None,
     ) -> None:
-        self._store[uid] = _SavedSearchCacheEntry(
-            max_item_id,
-            now,
-            dict(counts),
-            dict(meta) if meta is not None else {},
-            set(dirty_ids) if dirty_ids is not None else set(),
-        )
+        with self._lock:
+            self._store[uid] = _SavedSearchCacheEntry(
+                max_item_id,
+                now,
+                dict(counts),
+                dict(meta) if meta is not None else {},
+                set(dirty_ids) if dirty_ids is not None else set(),
+            )
+
+    def merge_recomputed(
+        self,
+        uid: int,
+        max_item_id: int,
+        expected_timestamp: float,
+        recomputed: dict[int, int],
+        meta: dict[int, _SavedSearchMeta],
+    ) -> None:
+        with self._lock:
+            entry = self._store.get(uid)
+            if (
+                entry is None
+                or entry.max_item_id != max_item_id
+                or entry.timestamp != expected_timestamp
+            ):
+                return
+            entry.counts.update(recomputed)
+            entry.meta.update(meta)
+            entry.dirty_ids.difference_update(recomputed.keys())
 
     def mark_dirty(self, uid: int, search_ids: Iterable[int]) -> None:
-        entry = self._store.get(uid)
-        if entry is not None:
-            entry.dirty_ids.update(search_ids)
+        with self._lock:
+            entry = self._store.get(uid)
+            if entry is not None:
+                entry.dirty_ids.update(search_ids)
 
     def apply_deltas(self, uid: int, deltas: dict[int, int]) -> None:
-        entry = self._store.get(uid)
-        if entry is None:
-            return
-        for s_id, delta in deltas.items():
-            if s_id in entry.counts and s_id not in entry.dirty_ids:
-                entry.counts[s_id] = max(0, entry.counts[s_id] + delta)
+        with self._lock:
+            entry = self._store.get(uid)
+            if entry is None:
+                return
+            for s_id, delta in deltas.items():
+                if s_id in entry.counts and s_id not in entry.dirty_ids:
+                    entry.counts[s_id] = max(0, entry.counts[s_id] + delta)
 
     def invalidate(self, uid: int) -> None:
-        self._store.pop(uid, None)
+        with self._lock:
+            self._store.pop(uid, None)
 
 
 _saved_search_counts_cache = _SavedSearchCountsCache()
@@ -4912,12 +4948,12 @@ def reader_page(
                             push_shared_filters=True,
                         )
                         saved_search_counts.update(recomputed)
-                        _saved_search_counts_cache.set(
+                        _saved_search_counts_cache.merge_recomputed(
                             uid,
                             max_item_id,
                             entry.timestamp,
-                            saved_search_counts,
-                            meta=all_meta,
+                            recomputed,
+                            all_meta,
                         )
                     else:
                         # Cold cache, expired, or stale max_item_id: full recompute.

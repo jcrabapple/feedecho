@@ -62,13 +62,22 @@ async function withBusy(btn, fn, options) {
     const busyLabel = hasCustomLabel ? opts.label : 'Working...';
     const swapLabel = !preserveLabel && typeof busyLabel === 'string';
     const originalText = btn.textContent;
+    const savedNodes = (
+        swapLabel
+        && btn.childNodes
+        && typeof btn.replaceChildren === 'function'
+        && Array.from(btn.childNodes).some((n) => n && n.nodeType === 1)
+    ) ? Array.from(btn.childNodes) : null;
     setButtonBusy(btn, true);
     if (swapLabel) btn.textContent = busyLabel;
     try {
         await fn(btn);
     } finally {
         setButtonBusy(btn, false);
-        if (swapLabel) btn.textContent = originalText;
+        if (swapLabel) {
+            if (savedNodes) btn.replaceChildren(...savedNodes);
+            else btn.textContent = originalText;
+        }
     }
 }
 
@@ -654,36 +663,32 @@ async function submitAddFeedForm(form, event) {
     if (event) event.preventDefault();
     const btn = form.querySelector('button[type="submit"]');
     const errBox = form.querySelector('#add-feed-error') || form.querySelector('[role="alert"]');
-    if (!btn || btn.disabled) return false;
+    if (isButtonBusy(btn)) return false;
     _showInlineFormError(errBox, '');
 
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = 'Adding…';
-    try {
-        const body = new URLSearchParams(new FormData(form));
-        const resp = await fetch(form.getAttribute('action') || '/api/feeds', {
-            method: 'POST',
-            headers: { 'Accept': 'application/json' },
-            body,
-        });
-        const data = await parseActionResponse(resp);
-        if (!resp.ok) {
-            const msg = readerExtractErrorDetail(
-                data,
-                getActionErrorMessage(resp, data, 'Failed to add feed')
-            );
-            _showInlineFormError(errBox, msg);
-            return false;
+    await withBusy(btn, async () => {
+        try {
+            const body = new URLSearchParams(new FormData(form));
+            const resp = await fetch(form.getAttribute('action') || '/api/feeds', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body,
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok) {
+                const msg = readerExtractErrorDetail(
+                    data,
+                    getActionErrorMessage(resp, data, 'Failed to add feed')
+                );
+                _showInlineFormError(errBox, msg);
+                return;
+            }
+            const feedId = data && data.id ? `&feed_id=${encodeURIComponent(data.id)}` : '';
+            window.location.href = `/feeds?status=added${feedId}`;
+        } catch (e) {
+            _showInlineFormError(errBox, 'Request failed: ' + e.message);
         }
-        const feedId = data && data.id ? `&feed_id=${encodeURIComponent(data.id)}` : '';
-        window.location.href = `/feeds?status=added${feedId}`;
-    } catch (e) {
-        _showInlineFormError(errBox, 'Request failed: ' + e.message);
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-    }
+    }, { label: 'Adding…' });
     return false;
 }
 
@@ -691,35 +696,31 @@ async function submitEditFeedForm(form, event) {
     if (event) event.preventDefault();
     const btn = form.querySelector('button[type="submit"]');
     const errBox = form.querySelector('.feed-inline-error') || form.querySelector('[role="alert"]');
-    if (!btn || btn.disabled) return false;
+    if (isButtonBusy(btn)) return false;
     _showInlineFormError(errBox, '');
 
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = 'Saving…';
-    try {
-        const body = new URLSearchParams(new FormData(form));
-        const resp = await fetch(form.getAttribute('action'), {
-            method: 'POST',
-            headers: { 'Accept': 'application/json' },
-            body,
-        });
-        const data = await parseActionResponse(resp);
-        if (!resp.ok) {
-            const msg = readerExtractErrorDetail(
-                data,
-                getActionErrorMessage(resp, data, 'Failed to save feed')
-            );
-            _showInlineFormError(errBox, msg);
-            return false;
+    await withBusy(btn, async () => {
+        try {
+            const body = new URLSearchParams(new FormData(form));
+            const resp = await fetch(form.getAttribute('action'), {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body,
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok) {
+                const msg = readerExtractErrorDetail(
+                    data,
+                    getActionErrorMessage(resp, data, 'Failed to save feed')
+                );
+                _showInlineFormError(errBox, msg);
+                return;
+            }
+            reloadPreservingScroll();
+        } catch (e) {
+            _showInlineFormError(errBox, 'Request failed: ' + e.message);
         }
-        reloadPreservingScroll();
-    } catch (e) {
-        _showInlineFormError(errBox, 'Request failed: ' + e.message);
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-    }
+    }, { label: 'Saving…' });
     return false;
 }
 

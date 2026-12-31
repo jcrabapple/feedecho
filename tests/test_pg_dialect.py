@@ -1363,3 +1363,136 @@ class TestPostgresConnectionPool:
         with database.get_db() as db:
             assert db.execute("SELECT 1 AS n").fetchone()["n"] == 1
         database.close_db_pool()
+
+
+@requires_pg
+class TestPostgresHistoryLocalDatesAndReaderDeltas:
+    """PG dialect coverage for PR #100 (/history local-tz bounds) and PR #102
+    (UPDATE ... RETURNING id + saved-search delta & dirty recomputation)."""
+
+    def _make_client(self, monkeypatch, uid=201, email="pg201@example.com"):
+        from fastapi.testclient import TestClient
+
+        import app as app_mod
+        import auth as auth_mod
+        import security
+
+        monkeypatch.setattr(settings, "SESSION_SECRET", "s" * 40)
+        monkeypatch.setattr(settings, "STATE_SECRET", "s" * 40)
+        auth_mod._login_attempts.clear()
+        auth_mod._register_attempts.clear()
+        database.init_db()
+        app_mod._saved_search_counts_cache.invalidate(uid)
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO users (id, email, password_hash, email_verified, plan, trial_ends_at)"
+                " VALUES (?, ?, '', 1, 'paid', NULL)",
+                (uid, email),
+            )
+        client = TestClient(app_mod.app)
+        client.cookies.set("feedecho_session", security.sign_session(uid, email))
+        return app_mod, client
+
+    def test_history_local_timezone_date_filters_on_pg(self, pg_env, monkeypatch):
+        _, client = self._make_client(monkeypatch, uid=201, email="pghist@example.com")
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO feeds (id, name, url, user_id) VALUES (1, 'PG Feed', 'https://example.com/rss', 201)"
+            )
+            db.execute(
+                "INSERT INTO accounts (id, name, username, instance, access_token, user_id)"
+                " VALUES (1, 'PG Masto', 'u', 'https://mastodon.social', 'tok', 201)"
+            )
+            db.execute(
+                "INSERT INTO echoes (id, feed_id, destination_type, destination_id, template, user_id)"
+                " VALUES (1, 1, 'mastodon', 1, '{{ title }}', 201)"
+            )
+            # In America/Los_Angeles (UTC-8 in December):
+            # 2026-12-30 PST spans [2026-12-30 08:00:00, 2026-12-31 08:00:00) UTC
+            db.execute(
+                "INSERT INTO posted_items (id, echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (1, 1, 'p1', 'Late Dec 29 PST', 'success', '2026-12-30 07:59:59')"
+            )
+            db.execute(
+                "INSERT INTO posted_items (id, echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (2, 1, 'p2', 'In Dec 30 PST', 'success', '2026-12-30 08:00:00')"
+            )
+            db.execute(
+                "INSERT INTO posted_items (id, echo_id, item_id, item_title, status, posted_at)"
+                " VALUES (3, 1, 'p3', 'Midnight Dec 31 PST', 'success', '2026-12-31 08:00:00')"
+            )
+
+        with client:
+            r_iana = client.get(
+                "/history",
+                params={"date_from": "2026-12-30", "date_to": "2026-12-30", "tz": "America/Los_Angeles"},
+            )
+            r_off = client.get(
+                "/history",
+                params={"date_from": "2026-12-30", "date_to": "2026-12-30", "tz_offset": "480"},
+            )
+        for resp in (r_iana, r_off):
+            assert resp.status_code == 200
+            assert "Late Dec 29 PST" not in resp.text
+            assert "In Dec 30 PST" in resp.text
+            assert "Midnight Dec 31 PST" not in resp.text
+
+    def test_reader_mark_read_unread_returning_and_saved_search_deltas_on_pg(
+        self, pg_env, monkeypatch
+    ):
+        import re
+
+        app_mod, client = self._make_client(monkeypatch, uid=202, email="pgreader@example.com")
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO feeds (id, name, url, user_id, read_enabled)"
+                " VALUES (10, 'AI News', 'https://ai.example.com/rss', 202, 1)"
+            )
+            db.execute(
+                "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+                " VALUES (1, 10, 'a1', 'AI Alpha', 'alpha', '', 0, 0, '2026-12-30 10:00:00')"
+            )
+            db.execute(
+                "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+                " VALUES (2, 10, 'a2', 'AI Beta', 'beta', '', 0, 0, '2026-12-30 11:00:00')"
+            )
+            db.execute(
+                "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+                " VALUES (3, 10, 'a3', 'AI Gamma', 'gamma', '', 1, 0, '2026-12-30 12:00:00')"
+            )
+
+        def _badge(html: str, sid: int) -> int:
+            m = re.search(rf'href="/reader\?saved={sid}".*?class="reader-feed-unread">(\d+)</span>', html, re.S)
+            assert m is not None, f"badge for saved search {sid} missing"
+            return int(m.group(1))
+
+        with client:
+            sid = client.post(
+                "/api/saved-searches",
+                data={"name": "AI Unread", "query": "AI is:unread"},
+                headers={"Accept": "application/json"},
+            ).json()["id"]
+            # Warm cache -> 2 unread AI items
+            assert _badge(client.get("/reader?view=all").text, sid) == 2
+
+            # Delta update via UPDATE ... RETURNING id (item 3 already read -> count=1)
+            r_mr = client.post("/api/reader/mark-read", data={"ids": "1,3"})
+            assert r_mr.status_code == 200
+            assert r_mr.json()["count"] == 1
+            assert _badge(client.get("/reader?view=all").text, sid) == 1
+
+            # mark-unread via UPDATE ... RETURNING id (item 2 already unread -> count=1)
+            r_mu = client.post("/api/reader/mark-unread", data={"ids": "1,2"})
+            assert r_mu.status_code == 200
+            assert r_mu.json()["count"] == 1
+            assert _badge(client.get("/reader?view=all").text, sid) == 2
+
+            # Force dirty recomputation path with outer WHERE pushdown
+            monkeypatch.setattr(app_mod, "_SAVED_SEARCH_DELTA_LIMIT", 1)
+            r_bulk = client.post("/api/reader/mark-read", data={"ids": "1,2"})
+            assert r_bulk.status_code == 200
+            assert r_bulk.json()["count"] == 2
+            entry = app_mod._saved_search_counts_cache._store[202]
+            assert sid in entry.dirty_ids
+            assert _badge(client.get("/reader?view=all").text, sid) == 0
+            assert sid not in app_mod._saved_search_counts_cache._store[202].dirty_ids

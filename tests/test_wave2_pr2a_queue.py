@@ -868,7 +868,9 @@ class TestQueueBrowserPr2a:
         )
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            banner = page.eval("document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || ''")
+            banner = page.eval(
+                "document.readyState === 'complete' ? (document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || '') : ''"
+            )
             if "Queue cadence settings saved." in banner:
                 break
             time.sleep(0.05)
@@ -958,8 +960,10 @@ class TestQueueBrowserPr2a:
         while time.monotonic() < deadline:
             unchecked_after = page.eval(
                 """(() => {
+                    if (document.readyState !== 'complete') return false;
                     const f = document.querySelector('form.queue-cadence-form input[value="bluesky:1"]')?.closest('form');
-                    return f ? (f.dataset.utcWindow === '' && !f.querySelector('input[name="active_hours_enabled"]').checked) : false;
+                    const cb = f?.querySelector('input[name="active_hours_enabled"]');
+                    return Boolean(f && cb && f.dataset.utcWindow === '' && !cb.checked);
                 })()"""
             )
             if unchecked_after:

@@ -85,7 +85,11 @@
     {% if delete_error %}
     <div class="flash flash-error" role="alert">{{ delete_error }}</div>
     {% endif %}
-    <form method="post" action="/settings/delete-account" class="echo-form">
+    <form method="post" action="/settings/delete-account" class="echo-form"
+          data-confirm="This permanently deletes your account, every feed and echo, all connected destinations, and all stored credentials. This cannot be undone."
+          data-confirm-title="Delete your account?"
+          data-confirm-label="Delete my account"
+          data-confirm-danger="1">
         <div class="form-row">
             <label for="delete-password" class="form-field--medium">Enter your password to confirm
                 <input type="password" id="delete-password" name="password" autocomplete="current-password" required>
@@ -117,6 +121,13 @@
             <p class="hint">Failed deliveries retry automatically with increasing wait times. After the max attempts, the item is marked "Gave up" and the feed moves on. Notifications require SMTP to be configured on the Email &amp; SMTP tab.</p>
         </div>
     </div>
+
+    {% if smtp_needed and not smtp_configured %}
+    <div class="flash flash-warn flash-next-step" role="status">
+        <span>SMTP is not configured. Failure notification emails will not be sent until an SMTP server is set up.</span>
+        <button type="button" class="btn-sm" data-switch-settings-tab="smtp">Configure Email &amp; SMTP</button>
+    </div>
+    {% endif %}
 
     <form method="post" action="/api/settings/retry-notify" class="echo-form">
         <div class="form-grid-2">
@@ -164,7 +175,9 @@
         </div>
     </div>
 
-    {% if smtp_configured %}
+    {% if smtp_error %}
+    <div class="flash flash-error" role="alert">{{ smtp_error }}</div>
+    {% elif smtp_configured %}
     <div class="flash flash-ok" role="status">SMTP is configured ({{ smtp_settings.smtp_host }}:{{ smtp_settings.smtp_port }}).</div>
     {% elif smtp_needed %}
     <div class="flash flash-warn" role="status">SMTP not configured. Email echoes will fail until this is set up.</div>
@@ -172,18 +185,19 @@
     <div class="settings-note" role="note">Optional: configure an SMTP server only if you route feed items to email or enable failure alert emails.</div>
     {% endif %}
 
+    {% set smtp_values = smtp_form if smtp_form is defined else smtp_settings %}
     <form method="post" action="/api/settings/smtp" class="echo-form">
         <div class="form-row">
             <label class="form-field--wide">SMTP Host
-                <input type="text" name="smtp_host" value="{{ smtp_settings.smtp_host or '' }}" placeholder="smtp.fastmail.com" required>
+                <input type="text" name="smtp_host" value="{{ smtp_values.smtp_host or '' }}" placeholder="smtp.fastmail.com" required>
             </label>
             <label class="field-compact">Port
-                <input type="number" name="smtp_port" value="{{ smtp_settings.smtp_port or '587' }}" min="1" max="65535" required>
+                <input type="number" name="smtp_port" value="{{ smtp_values.smtp_port if smtp_values.smtp_port not in (None, '') else '587' }}" min="1" max="65535" required>
             </label>
         </div>
         <div class="form-row">
             <label>Username
-                <input type="text" name="smtp_username" value="{{ smtp_settings.smtp_username or '' }}" placeholder="user@example.com" required>
+                <input type="text" name="smtp_username" value="{{ smtp_values.smtp_username or '' }}" placeholder="user@example.com" required>
             </label>
             <div class="form-field">
                 <label for="smtp-password">Password</label>
@@ -195,18 +209,18 @@
         </div>
         <div class="form-row">
             <label>From Email
-                <input type="email" name="smtp_from_email" value="{{ smtp_settings.smtp_from_email or '' }}" placeholder="feedecho@example.com">
+                <input type="email" name="smtp_from_email" value="{{ smtp_values.smtp_from_email or '' }}" placeholder="feedecho@example.com">
             </label>
             <label>From Name
-                <input type="text" name="smtp_from_name" value="{{ smtp_settings.smtp_from_name or 'FeedEcho' }}" placeholder="FeedEcho">
+                <input type="text" name="smtp_from_name" value="{{ smtp_values.smtp_from_name or 'FeedEcho' }}" placeholder="FeedEcho">
             </label>
         </div>
         <div class="form-row">
             <div class="form-field form-field--medium">
                 <label for="smtp-use-tls">Use TLS</label>
                 <select id="smtp-use-tls" name="smtp_use_tls" aria-describedby="smtp-use-tls-hint">
-                    <option value="1" {{ 'selected' if smtp_settings.smtp_use_tls != '0' else '' }}>STARTTLS</option>
-                    <option value="0" {{ 'selected' if smtp_settings.smtp_use_tls == '0' else '' }}>SSL/TLS (implicit)</option>
+                    <option value="1" {{ 'selected' if smtp_values.smtp_use_tls != '0' else '' }}>STARTTLS</option>
+                    <option value="0" {{ 'selected' if smtp_values.smtp_use_tls == '0' else '' }}>SSL/TLS (implicit)</option>
                 </select>
                 <span class="hint" id="smtp-use-tls-hint">STARTTLS usually pairs with port 587; implicit SSL/TLS with port 465. Set the Port field to match your provider.</span>
             </div>
@@ -416,7 +430,11 @@
     {% if delete_error %}
     <div class="flash flash-error" role="alert">{{ delete_error }}</div>
     {% endif %}
-    <form method="post" action="/settings/delete-account" class="echo-form">
+    <form method="post" action="/settings/delete-account" class="echo-form"
+          data-confirm="This permanently deletes your account, every feed and echo, all connected destinations, and all stored credentials. This cannot be undone."
+          data-confirm-title="Delete your account?"
+          data-confirm-label="Delete my account"
+          data-confirm-danger="1">
         <div class="form-row">
             <label for="delete-password" class="form-field--medium">Enter your password to confirm
                 <input type="password" id="delete-password" name="password" autocomplete="current-password" required>
@@ -514,6 +532,14 @@
                     target.focus();
                     activateTab(target.dataset.settingsTab, true);
                 }
+            });
+        });
+        document.querySelectorAll('[data-switch-settings-tab]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const target = btn.dataset.switchSettingsTab;
+                activateTab(target, true);
+                const targetTab = tabs.find(function (t) { return t.dataset.settingsTab === target; });
+                if (targetTab) targetTab.focus();
             });
         });
         syncFromHash();

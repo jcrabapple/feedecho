@@ -158,7 +158,8 @@
 <details class="page-drawer" id="add-feed-drawer"{% if not total_feed_count or add_url %} open{% endif %}>
     <summary class="page-drawer-summary">Add a new feed</summary>
     <div class="page-drawer-body">
-        <form method="post" action="/api/feeds" class="inline-form add-feed-form" data-add-url="{{ add_url | e }}" data-add-name="{{ add_name | e }}">
+        <form method="post" action="/api/feeds" class="inline-form add-feed-form" data-add-url="{{ add_url | e }}" data-add-name="{{ add_name | e }}" onsubmit="return submitAddFeedForm(this, event)">
+            <div id="add-feed-error" class="flash flash-error feed-inline-error" role="alert" hidden></div>
             <div id="feed-discover-status" class="hint" role="status" {% if not add_url %}hidden{% endif %}></div>
             <div class="add-feed-row">
                 <span class="field-group field-group--name">

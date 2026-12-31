@@ -523,7 +523,7 @@ function editFeed(feedId, focusField) {
     }
 
     row.innerHTML = `<td colspan="6">
-        <form method="post" action="/api/feeds/${feedId}/edit" class="echo-edit-form feed-edit-form" aria-label="Edit feed">
+        <form method="post" action="/api/feeds/${feedId}/edit" class="echo-edit-form feed-edit-form" aria-label="Edit feed" onsubmit="return submitEditFeedForm(this, event)">
             <div class="form-row">
                 <label>Name
                     <input type="text" name="name" value="${escapeHTML(name)}" required>
@@ -590,6 +590,7 @@ function editFeed(feedId, focusField) {
                 </div>
             </div>
             <p class="hint">Changing the URL resets the feed's starting point, so the next check starts fresh without back-posting old items.</p>
+            <div class="flash flash-error feed-inline-error" role="alert" hidden></div>
             <div class="form-row edit-actions">
                 <button type="button" class="btn-sm" onclick="cancelFeedEdit(${feedId})">Cancel</button>
                 <button type="submit" class="btn-sm btn-primary">Save</button>
@@ -603,6 +604,90 @@ function editFeed(feedId, focusField) {
         ? row.querySelector(`input[name="${focusField}"], select[name="${focusField}"]`)
         : null;
     (targetInput || row.querySelector('input, select, textarea'))?.focus();
+}
+
+function _showInlineFormError(errBox, message) {
+    if (!errBox) return;
+    if (message) {
+        errBox.textContent = message;
+        errBox.hidden = false;
+    } else {
+        errBox.textContent = '';
+        errBox.hidden = true;
+    }
+}
+
+async function submitAddFeedForm(form, event) {
+    if (event) event.preventDefault();
+    const btn = form.querySelector('button[type="submit"]');
+    const errBox = form.querySelector('#add-feed-error') || form.querySelector('[role="alert"]');
+    if (!btn || btn.disabled) return false;
+    _showInlineFormError(errBox, '');
+
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Adding…';
+    try {
+        const body = new URLSearchParams(new FormData(form));
+        const resp = await fetch(form.getAttribute('action') || '/api/feeds', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body,
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            const msg = readerExtractErrorDetail(
+                data,
+                getActionErrorMessage(resp, data, 'Failed to add feed')
+            );
+            _showInlineFormError(errBox, msg);
+            return false;
+        }
+        const feedId = data && data.id ? `&feed_id=${encodeURIComponent(data.id)}` : '';
+        window.location.href = `/feeds?status=added${feedId}`;
+    } catch (e) {
+        _showInlineFormError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+    }
+    return false;
+}
+
+async function submitEditFeedForm(form, event) {
+    if (event) event.preventDefault();
+    const btn = form.querySelector('button[type="submit"]');
+    const errBox = form.querySelector('.feed-inline-error') || form.querySelector('[role="alert"]');
+    if (!btn || btn.disabled) return false;
+    _showInlineFormError(errBox, '');
+
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Saving…';
+    try {
+        const body = new URLSearchParams(new FormData(form));
+        const resp = await fetch(form.getAttribute('action'), {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body,
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            const msg = readerExtractErrorDetail(
+                data,
+                getActionErrorMessage(resp, data, 'Failed to save feed')
+            );
+            _showInlineFormError(errBox, msg);
+            return false;
+        }
+        reloadPreservingScroll();
+    } catch (e) {
+        _showInlineFormError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+    }
+    return false;
 }
 
 function removeFeedMuteChip(feedId, kwToRemove, btnEl) {

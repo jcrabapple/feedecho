@@ -2287,6 +2287,14 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
 .alert-warning { background: var(--warning-wash); color: var(--warning); border: 1px solid var(--warning); }
 .flash-warn a, .flash-ok a, .flash-error a, .trial-banner a, .verify-banner a { color: inherit; font-weight: 600; }
 
+.flash[hidden],
+.feed-inline-error[hidden] {
+    display: none;
+}
+.feed-inline-error {
+    margin-bottom: 0;
+}
+
 /* How To page */
 .howto-steps { margin: 0.5rem 0 1rem 1.35rem; line-height: 1.7; }
 .howto-steps li { margin-bottom: 0.45rem; }

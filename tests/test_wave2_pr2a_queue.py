@@ -868,8 +868,11 @@ class TestQueueBrowserPr2a:
         )
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            banner = page.eval("document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || ''")
-            if "Queue cadence settings saved." in banner:
+            ready = page.eval(
+                "document.readyState === 'complete' && "
+                "(document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || '').includes('Queue cadence settings saved.')"
+            )
+            if ready:
                 break
             time.sleep(0.05)
         else:

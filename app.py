@@ -4703,14 +4703,25 @@ def pricing_page(request: Request):
     return render("pricing.html", request)
 
 
-def _render_settings(request: Request, active_tab: str | None = None, **extra) -> HTMLResponse:
+def _render_settings(
+    request: Request,
+    active_tab: str | None = None,
+    status_code: int = 200,
+    smtp_form: dict | None = None,
+    **extra,
+) -> HTMLResponse:
     """Build the settings page context and render it (used by the GET page
-    and by the import handler's error/success render)."""
+    and by Settings POST handlers' inline error/success renders)."""
     uid = current_user_id(request)
     smtp_settings = dict(_get_smtp_settings(mask_password=True, user_id=uid))
     smtp_configured = bool(smtp_settings.get("smtp_host"))
     smtp_has_password = bool(smtp_settings.get("smtp_password"))
     smtp_settings["smtp_password"] = ""
+    if smtp_form is not None:
+        resolved_smtp_form = dict(smtp_form)
+        resolved_smtp_form["smtp_password"] = ""
+    else:
+        resolved_smtp_form = smtp_settings
     with get_db() as db:
         rows = db.execute(
             """SELECT key, value FROM settings
@@ -4767,6 +4778,8 @@ def _render_settings(request: Request, active_tab: str | None = None, **extra) -
             or request.query_params.get("status") == "password-changed"
         ):
             resolved_tab = "billing"
+        elif extra.get("smtp_error"):
+            resolved_tab = "smtp"
         elif extra.get("import_success") or extra.get("import_error"):
             resolved_tab = "backup"
         else:
@@ -4775,7 +4788,9 @@ def _render_settings(request: Request, active_tab: str | None = None, **extra) -
         resolved_tab = "delivery"
 
     return render("settings.html", request,
+                  status_code=status_code,
                   smtp_settings=smtp_settings,
+                  smtp_form=resolved_smtp_form,
                   smtp_configured=smtp_configured,
                   smtp_has_password=smtp_has_password,
                   smtp_needed=smtp_needed,
@@ -6544,49 +6559,7 @@ def save_smtp_settings(
     smtp_use_tls: str = Form("1"),
 ):
     uid = current_user_id(request)
-    # Same validation the admin system-mail route enforces: these become
-    # message headers, so control characters must fail here rather than at
-    # send time. Per-tenant SMTP only reaches that tenant's own relay, but a
-    # stored out-of-range port or CRLF in a header field is still a defect.
-    if not 1 <= smtp_port <= 65535:
-        return render("error.html", request, status_code=400, code=400,
-                      message="SMTP port must be a number between 1 and 65535")
-    # Hosted mode only: the tenant is untrusted relative to the VPS's internal
-    # network, so the relay address must be a public host on a standard SMTP
-    # port. Single mode keeps 1-65535 + localhost/LAN relays (unchanged).
-    if settings.MULTI:
-        if smtp_port not in _SMTP_ALLOWED_PORTS:
-            return render(
-                "error.html", request, status_code=400, code=400,
-                message="SMTP port must be 25, 465, 587, or 2525",
-            )
-        try:
-            validate_outbound_url(f"http://{smtp_host.strip()}")
-        except (SSRFError, ValueError):
-            # ValueError: a malformed host (unbracketed IPv6, embedded port,
-            # stray whitespace) that urlparse chokes on — reject the same way.
-            return render(
-                "error.html", request, status_code=400, code=400,
-                message="SMTP host must be a public hostname or IP address",
-            )
-    # No dot required in the domain: a self-hosted relay legitimately uses
-    # feedecho@localhost or a bare internal hostname. This rejects
-    # whitespace, control characters and anything without a single @.
-    if smtp_from_email and not is_valid_email(
-        smtp_from_email.strip(), require_domain_dot=False
-    ):
-        return render("error.html", request, status_code=400, code=400,
-                      message="From address is not a valid email address")
-    for label, field in (
-        ("smtp_host", smtp_host),
-        ("smtp_username", smtp_username),
-        ("smtp_from_name", smtp_from_name),
-        ("smtp_from_email", smtp_from_email),
-    ):
-        if re.search(r"[\r\n]", field):
-            return render("error.html", request, status_code=400, code=400,
-                          message=f"Invalid characters in {label}")
-    values = {
+    submitted_smtp = {
         "smtp_host": smtp_host.strip(),
         "smtp_port": str(smtp_port),
         "smtp_username": smtp_username.strip(),
@@ -6594,6 +6567,58 @@ def save_smtp_settings(
         "smtp_from_name": smtp_from_name.strip(),
         "smtp_use_tls": smtp_use_tls,
     }
+
+    def _smtp_validation_error(message: str) -> HTMLResponse:
+        return _render_settings(
+            request,
+            active_tab="smtp",
+            status_code=400,
+            smtp_error=message,
+            smtp_form=submitted_smtp,
+        )
+
+    # Same validation the admin system-mail route enforces: these become
+    # message headers, so control characters must fail here rather than at
+    # send time. Per-tenant SMTP only reaches that tenant's own relay, but a
+    # stored out-of-range port or CRLF in a header field is still a defect.
+    if not 1 <= smtp_port <= 65535:
+        return _smtp_validation_error(
+            "SMTP port must be a number between 1 and 65535"
+        )
+    # Hosted mode only: the tenant is untrusted relative to the VPS's internal
+    # network, so the relay address must be a public host on a standard SMTP
+    # port. Single mode keeps 1-65535 + localhost/LAN relays (unchanged).
+    if settings.MULTI:
+        if smtp_port not in _SMTP_ALLOWED_PORTS:
+            return _smtp_validation_error(
+                "SMTP port must be 25, 465, 587, or 2525"
+            )
+        try:
+            validate_outbound_url(f"http://{smtp_host.strip()}")
+        except (SSRFError, ValueError):
+            # ValueError: a malformed host (unbracketed IPv6, embedded port,
+            # stray whitespace) that urlparse chokes on — reject the same way.
+            return _smtp_validation_error(
+                "SMTP host must be a public hostname or IP address"
+            )
+    # No dot required in the domain: a self-hosted relay legitimately uses
+    # feedecho@localhost or a bare internal hostname. This rejects
+    # whitespace, control characters and anything without a single @.
+    if smtp_from_email and not is_valid_email(
+        smtp_from_email.strip(), require_domain_dot=False
+    ):
+        return _smtp_validation_error(
+            "From address is not a valid email address"
+        )
+    for label, field in (
+        ("smtp_host", smtp_host),
+        ("smtp_username", smtp_username),
+        ("smtp_from_name", smtp_from_name),
+        ("smtp_from_email", smtp_from_email),
+    ):
+        if re.search(r"[\r\n]", field):
+            return _smtp_validation_error(f"Invalid characters in {label}")
+    values = submitted_smtp
     with get_db() as db:
         _upsert_settings(db, uid, values)
         # Only update password if it's not the mask placeholder
@@ -7834,6 +7859,17 @@ def edit_feed(
     # Saved-search counts apply mute keywords and folder scoping, so editing
     # either changes them.
     _saved_search_counts_cache.invalidate(uid)
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {
+            "success": True,
+            "id": feed_id,
+            "name": name,
+            "url": url,
+            "poll_interval": poll_interval,
+            "folder_id": final_folder_id,
+            "mute_keywords": mute_keywords,
+            "ai_alt_override": bool(ai_alt_override_flag),
+        }
     return RedirectResponse(url="/feeds", status_code=303)
 
 

@@ -378,7 +378,7 @@ def history_browser(tmp_path_factory):
     clean_env = {
         k: v
         for k, v in os.environ.items()
-        if k != "PYTHONPATH" and not k.startswith(("FEEDECHO_", "FEEDCHO_"))
+        if k != "PYTHONPATH" and not k.startswith("FEEDECHO_")
     }
     clean_env["PYTHONPATH"] = str(REPO_ROOT)
 

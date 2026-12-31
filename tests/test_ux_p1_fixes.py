@@ -179,8 +179,29 @@ class TestBusyState:
         m = re.search(r"async function withBusy\(.*?\n}", APP_JS, re.S)
         assert m, "withBusy wrapper missing"
         body = m.group(0)
-        assert "btn.disabled = true" in body and "btn.disabled = false" in body
+        assert "btn.disabled = true" not in body and "btn.disabled = false" not in body
+        assert "isButtonBusy(btn)" in body
+        assert "setButtonBusy(btn, true)" in body and "setButtonBusy(btn, false)" in body
         assert "finally" in body, "button must be restored even when the action throws"
+
+        helper_m = re.search(r"function setButtonBusy\(.*?\n}", APP_JS, re.S)
+        assert helper_m, "setButtonBusy helper missing"
+        helper_body = helper_m.group(0)
+        assert "'aria-disabled', 'true'" in helper_body
+        assert "'aria-busy', 'true'" in helper_body
+        assert "removeAttribute('aria-disabled')" in helper_body
+        assert "removeAttribute('aria-busy')" in helper_body
+
+        guard_m = re.search(r"function isButtonBusy\(.*?\n}", APP_JS, re.S)
+        assert guard_m, "isButtonBusy helper missing"
+        guard_body = guard_m.group(0)
+        assert "getAttribute('aria-disabled') === 'true'" in guard_body
+        assert "getAttribute('aria-busy') === 'true'" in guard_body
+
+    def test_aria_disabled_button_styles_present(self):
+        assert 'button[aria-disabled="true"]' in STYLE_CSS
+        assert '.btn-sm[aria-disabled="true"]' in STYLE_CSS
+        assert "cursor: not-allowed;" in STYLE_CSS
 
     def test_withbusy_passes_button_to_callback(self):
         m = re.search(r"async function withBusy\(.*?\n}", APP_JS, re.S)
@@ -228,34 +249,98 @@ const appJsPath = process.argv[1];
 const scenario = process.argv[2];
 
 function makeElement(tag) {
+    let _disabled = false;
+    const classes = new Set();
     const el = {
         tagName: tag.toUpperCase(),
         className: '',
         textContent: '',
         value: '',
-        disabled: false,
+        hidden: false,
+        checked: false,
+        style: {},
+        dataset: {},
         attrs: {},
         children: [],
         parentElement: null,
         removed: false,
+        closed: false,
         selected: false,
+        get disabled() { return _disabled; },
+        set disabled(v) {
+            _disabled = Boolean(v);
+            // Simulate browser behavior: setting native disabled blurs focused element to document.body
+            if (_disabled && context.document.activeElement === this) {
+                context.document.activeElement = context.document.body;
+            }
+        },
+        classList: {
+            add(c) { classes.add(c); },
+            remove(c) { classes.delete(c); },
+            toggle(c, force) {
+                if (force === undefined) {
+                    if (classes.has(c)) { classes.delete(c); return false; }
+                    classes.add(c); return true;
+                }
+                if (force) classes.add(c); else classes.delete(c);
+                return Boolean(force);
+            },
+            contains(c) { return classes.has(c); },
+        },
         setAttribute(k, v) { this.attrs[k] = String(v); },
-        getAttribute(k) { return this.attrs[k] ?? null; },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        removeAttribute(k) { delete this.attrs[k]; },
         appendChild(child) {
             child.parentElement = this;
             this.children.push(child);
             return child;
         },
+        replaceChildren(...nodes) {
+            this.children = [];
+            for (const n of nodes) this.appendChild(n);
+        },
         querySelector(sel) {
             if (sel === '.action-status') {
                 return this.children.find(c => c.className.split(/\s+/).includes('action-status')) || null;
             }
+            if (sel === 'button[type="submit"]') {
+                return this.children.find(c => c.tagName === 'BUTTON' && c.getAttribute('type') === 'submit') || null;
+            }
+            if (sel === 'input[name="test_email"]') {
+                return this.children.find(c => c.tagName === 'INPUT' && c.getAttribute('name') === 'test_email') || null;
+            }
+            if (sel === 'input[name="scope"]:checked') {
+                return this.children.find(c => c.tagName === 'INPUT' && c.getAttribute('name') === 'scope' && c.checked) || null;
+            }
+            if (sel === '.reader-item') {
+                return this.children.find(c => c.classList.contains('reader-item')) || null;
+            }
+            return null;
+        },
+        querySelectorAll(sel) {
+            if (sel === '.action-status') {
+                return this.children.filter(c => c.className.split(/\s+/).includes('action-status'));
+            }
+            return [];
+        },
+        closest(sel) {
+            const cls = sel.startsWith('.') ? sel.slice(1) : null;
+            let cur = this;
+            while (cur) {
+                if (cls && cur.classList && cur.classList.contains(cls)) return cur;
+                cur = cur.parentElement;
+            }
             return null;
         },
         remove() { this.removed = true; },
+        close() { this.closed = true; },
+        showModal() { this.open = true; },
+        reset() {},
         select() { this.selected = true; },
         addEventListener() {},
-        focus() {},
+        focus() {
+            if (!this.disabled) context.document.activeElement = this;
+        },
     };
     return el;
 }
@@ -286,12 +371,16 @@ function makeResponse({ ok, status, statusText = '', contentType = 'application/
 }
 
 const elementsById = new Map();
+const querySelectorMap = new Map();
+const querySelectorAllMap = new Map();
 let reloadCount = 0;
 let toastMessages = [];
 let fetchImpl = async () => { throw new Error('fetch not mocked'); };
 
+const docBody = makeElement('body');
 const context = {
     console,
+    URL,
     URLSearchParams,
     setTimeout,
     clearTimeout,
@@ -335,11 +424,12 @@ const context = {
     document: {
         createElement: makeElement,
         getElementById: (id) => elementsById.get(id) || null,
-        querySelector: () => null,
-        querySelectorAll: () => [],
+        querySelector: (sel) => querySelectorMap.get(sel) || null,
+        querySelectorAll: (sel) => querySelectorAllMap.get(sel) || [],
         addEventListener() {},
         documentElement: makeElement('html'),
-        body: makeElement('body'),
+        body: docBody,
+        activeElement: docBody,
     },
     fetch: (...args) => fetchImpl(...args),
 };
@@ -355,11 +445,22 @@ context.feConfirm = async () => true;
 async function run() {
     if (scenario === 'withbusy_forwards_btn') {
         const { host, btn } = makeButton('Test');
+        btn.focus();
         let inFlightDisabled = null;
+        let inFlightAriaDisabled = null;
+        let inFlightAriaBusy = null;
+        let inFlightFocused = null;
         let inFlightText = null;
+        let fetchCalls = 0;
         fetchImpl = async () => {
+            fetchCalls += 1;
             inFlightDisabled = btn.disabled;
+            inFlightAriaDisabled = btn.getAttribute('aria-disabled');
+            inFlightAriaBusy = btn.getAttribute('aria-busy');
+            inFlightFocused = context.document.activeElement === btn;
             inFlightText = btn.textContent;
+            // Attempt duplicate activation while in flight
+            await context.withBusy(btn, (b) => context.testDestinationAccount('mastodon', 3, b));
             return makeResponse({
                 ok: true,
                 status: 200,
@@ -370,8 +471,15 @@ async function run() {
         const box = host.querySelector('.action-status');
         return {
             inFlightDisabled,
+            inFlightAriaDisabled,
+            inFlightAriaBusy,
+            inFlightFocused,
             inFlightText,
+            fetchCalls,
             afterDisabled: btn.disabled,
+            afterAriaDisabled: btn.getAttribute('aria-disabled'),
+            afterAriaBusy: btn.getAttribute('aria-busy'),
+            afterFocused: context.document.activeElement === btn,
             afterText: btn.textContent,
             statusClass: box?.className,
             statusText: box?.textContent,
@@ -382,6 +490,7 @@ async function run() {
 
     if (scenario === 'withbusy_zero_arg_queue') {
         const { host, btn } = makeButton('Post now');
+        btn.focus();
         const row = makeElement('tr');
         elementsById.set('queue-row-42', row);
         fetchImpl = async () => makeResponse({
@@ -392,6 +501,9 @@ async function run() {
         await context.withBusy(btn, () => context.queuePostNow(42, btn));
         return {
             afterDisabled: btn.disabled,
+            afterAriaDisabled: btn.getAttribute('aria-disabled'),
+            afterAriaBusy: btn.getAttribute('aria-busy'),
+            afterFocused: context.document.activeElement === btn,
             afterText: btn.textContent,
             rowRemoved: row.removed,
             toastMessages,
@@ -529,6 +641,7 @@ async function run() {
 
     if (scenario === 'network_failure') {
         const { host, btn } = makeButton('Fetch');
+        btn.focus();
         fetchImpl = async () => { throw new TypeError('Failed to fetch'); };
         await context.withBusy(btn, (b) => context.fetchNow(7, b));
         const box = host.querySelector('.action-status');
@@ -536,8 +649,331 @@ async function run() {
             cls: box?.className,
             text: box?.textContent,
             disabled: btn.disabled,
+            ariaDisabled: btn.getAttribute('aria-disabled'),
+            ariaBusy: btn.getAttribute('aria-busy'),
+            focused: context.document.activeElement === btn,
             btnText: btn.textContent,
         };
+    }
+
+    if (scenario === 'aria_busy_focus_and_reentry') {
+        const out = {};
+
+        async function runHandlerCheck(label, btn, invoke, responseFactory) {
+            btn.focus();
+            let calls = 0;
+            let inFlight = null;
+            fetchImpl = async () => {
+                calls += 1;
+                inFlight = {
+                    disabled: btn.disabled,
+                    ariaDisabled: btn.getAttribute('aria-disabled'),
+                    ariaBusy: btn.getAttribute('aria-busy'),
+                    focused: context.document.activeElement === btn,
+                    text: btn.textContent,
+                };
+                // Re-enter while busy: must not trigger a second fetch
+                await invoke();
+                return responseFactory();
+            };
+            await invoke();
+            return {
+                calls,
+                inFlight,
+                after: {
+                    disabled: btn.disabled,
+                    ariaDisabled: btn.getAttribute('aria-disabled'),
+                    ariaBusy: btn.getAttribute('aria-busy'),
+                    focused: context.document.activeElement === btn,
+                    text: btn.textContent,
+                },
+            };
+        }
+
+        // 1. testAltText
+        {
+            const { btn } = makeButton('Test Vision API');
+            out.testAltText = await runHandlerCheck(
+                'testAltText',
+                btn,
+                () => context.testAltText(btn),
+                () => makeResponse({ ok: true, status: 200, body: { success: true, message: 'OK' } }),
+            );
+        }
+
+        // 2. testSmtp
+        {
+            const form = makeElement('form');
+            const emailInput = makeElement('input');
+            emailInput.setAttribute('name', 'test_email');
+            emailInput.value = 'test@example.com';
+            const btn = makeElement('button');
+            btn.setAttribute('type', 'submit');
+            btn.textContent = 'Send Test Email';
+            form.appendChild(emailInput);
+            form.appendChild(btn);
+            out.testSmtp = await runHandlerCheck(
+                'testSmtp',
+                btn,
+                () => context.testSmtp(form, { preventDefault() {} }),
+                () => makeResponse({ ok: true, status: 200, body: { success: true, message: 'Sent' } }),
+            );
+        }
+
+        // 3. discoverFeed
+        {
+            const form = makeElement('form');
+            const urlInput = makeElement('input');
+            urlInput.value = 'https://example.com';
+            const nameInput = makeElement('input');
+            const statusEl = makeElement('div');
+            const { btn } = makeButton('Find feed URL');
+            querySelectorMap.set('form[action="/api/feeds"]', form);
+            elementsById.set('feed-url', urlInput);
+            elementsById.set('feed-name', nameInput);
+            elementsById.set('feed-discover-status', statusEl);
+            out.discoverFeed = await runHandlerCheck(
+                'discoverFeed',
+                btn,
+                () => context.discoverFeed(btn),
+                () => makeResponse({ ok: true, status: 200, body: { found: true, url: 'https://example.com/feed.xml', title: 'Example' } }),
+            );
+        }
+
+        // 4. readerToggleRead (All view: keeps item and updates button text)
+        {
+            const list = makeElement('div');
+            list.classList.add('reader-item-list');
+            list.dataset.view = 'all';
+            const entry = makeElement('article');
+            entry.classList.add('reader-entry');
+            entry.dataset.feedId = '1';
+            const details = makeElement('details');
+            details.classList.add('reader-item');
+            const btn = makeElement('button');
+            btn.textContent = 'Mark read';
+            entry.appendChild(details);
+            entry.appendChild(btn);
+            list.appendChild(entry);
+            out.readerToggleRead = await runHandlerCheck(
+                'readerToggleRead',
+                btn,
+                () => context.readerToggleRead(10, btn),
+                () => makeResponse({ ok: true, status: 200, body: { is_read: true } }),
+            );
+        }
+
+        // 5. readerToggleStar
+        {
+            const list = makeElement('div');
+            list.classList.add('reader-item-list');
+            list.dataset.view = 'all';
+            const entry = makeElement('article');
+            entry.classList.add('reader-entry');
+            const btn = makeElement('button');
+            btn.textContent = '☆';
+            entry.appendChild(btn);
+            list.appendChild(entry);
+            out.readerToggleStar = await runHandlerCheck(
+                'readerToggleStar',
+                btn,
+                () => context.readerToggleStar(10, btn),
+                () => makeResponse({ ok: true, status: 200, body: { starred: true } }),
+            );
+        }
+
+        // 6. readerToggleFeed
+        {
+            const { btn } = makeButton('Read');
+            out.readerToggleFeed = await runHandlerCheck(
+                'readerToggleFeed',
+                btn,
+                () => context.readerToggleFeed(3, btn),
+                () => makeResponse({ ok: false, status: 400, body: { detail: 'Bad feed' } }),
+            );
+        }
+
+        // 7. readerMarkAllRead
+        {
+            const { btn } = makeButton('Mark all read');
+            out.readerMarkAllRead = await runHandlerCheck(
+                'readerMarkAllRead',
+                btn,
+                () => context.readerMarkAllRead(btn),
+                () => makeResponse({ ok: false, status: 500, body: { detail: 'Oops' } }),
+            );
+        }
+
+        // 8. readerMarkFolderRead
+        {
+            const { btn } = makeButton('✓');
+            out.readerMarkFolderRead = await runHandlerCheck(
+                'readerMarkFolderRead',
+                btn,
+                () => context.readerMarkFolderRead(2, btn),
+                () => makeResponse({ ok: false, status: 500, body: { detail: 'Oops' } }),
+            );
+        }
+
+        // 9. readerSubmitSaveSearch (error path keeps dialog open & focus on submit button)
+        {
+            const { btn } = makeButton('Save search');
+            const nameIn = makeElement('input');
+            nameIn.value = 'Python';
+            const queryIn = makeElement('input');
+            queryIn.value = 'python';
+            elementsById.set('save-search-submit-btn', btn);
+            elementsById.set('save-search-name-input', nameIn);
+            elementsById.set('save-search-query-input', queryIn);
+            out.readerSubmitSaveSearch = await runHandlerCheck(
+                'readerSubmitSaveSearch',
+                btn,
+                () => context.readerSubmitSaveSearch(makeElement('form')),
+                () => makeResponse({ ok: false, status: 400, body: { detail: 'Duplicate name' } }),
+            );
+        }
+
+        // 10. readerSubmitRenameSearch
+        {
+            const { btn } = makeButton('Save name');
+            const idIn = makeElement('input');
+            idIn.value = '5';
+            const nameIn = makeElement('input');
+            nameIn.value = 'Renamed';
+            const errBox = makeElement('div');
+            elementsById.set('manage-search-rename-btn', btn);
+            elementsById.set('manage-search-id-input', idIn);
+            elementsById.set('manage-search-name-input', nameIn);
+            elementsById.set('manage-search-error', errBox);
+            out.readerSubmitRenameSearch = await runHandlerCheck(
+                'readerSubmitRenameSearch',
+                btn,
+                () => context.readerSubmitRenameSearch(makeElement('form')),
+                () => makeResponse({ ok: false, status: 400, body: { detail: 'Invalid name' } }),
+            );
+        }
+
+        // 11. readerConfirmDeleteSearch
+        {
+            const { btn } = makeButton('Confirm delete');
+            const idIn = makeElement('input');
+            idIn.value = '5';
+            const errBox = makeElement('div');
+            elementsById.set('manage-search-id-input', idIn);
+            elementsById.set('manage-search-error', errBox);
+            out.readerConfirmDeleteSearch = await runHandlerCheck(
+                'readerConfirmDeleteSearch',
+                btn,
+                () => context.readerConfirmDeleteSearch(btn),
+                () => makeResponse({ ok: false, status: 500, body: { detail: 'Cannot delete' } }),
+            );
+        }
+
+        // 12. readerSubmitMute
+        {
+            const form = makeElement('form');
+            const scope = makeElement('input');
+            scope.setAttribute('name', 'scope');
+            scope.value = 'feed';
+            scope.checked = true;
+            const { btn } = makeButton('Mute phrase');
+            form.appendChild(scope);
+            const itemIn = makeElement('input');
+            itemIn.value = '9';
+            const phraseIn = makeElement('input');
+            phraseIn.value = 'sponsored';
+            elementsById.set('mute-submit-btn', btn);
+            elementsById.set('mute-item-id', itemIn);
+            elementsById.set('mute-phrase-input', phraseIn);
+            out.readerSubmitMute = await runHandlerCheck(
+                'readerSubmitMute',
+                btn,
+                () => context.readerSubmitMute(form),
+                () => makeResponse({ ok: false, status: 400, body: { detail: 'Too short' } }),
+            );
+        }
+
+        // 13. readerOpenCompose loading state & readerSubmitCompose guard
+        {
+            const dlg = makeElement('dialog');
+            const form = makeElement('form');
+            const itemIn = makeElement('input');
+            const subtitle = makeElement('p');
+            const bodyEl = makeElement('textarea');
+            const resultsEl = makeElement('div');
+            const warnEl = makeElement('div');
+            const mediaWrap = makeElement('div');
+            const commentWrap = makeElement('div');
+            const commentary = makeElement('input');
+            const submitBtn = makeElement('button');
+            submitBtn.textContent = 'Post now';
+            const queueBtn = makeElement('button');
+            queueBtn.textContent = 'Add to queue';
+            const actions = makeElement('div');
+            actions.appendChild(queueBtn);
+            actions.appendChild(submitBtn);
+            const destCb = makeElement('input');
+            destCb.value = 'mastodon:1';
+            destCb.checked = true;
+            querySelectorAllMap.set('#compose-destinations input[type="checkbox"]:checked', [destCb]);
+            elementsById.set('reader-compose', dlg);
+            elementsById.set('reader-compose-form', form);
+            elementsById.set('compose-item-id', itemIn);
+            elementsById.set('compose-subtitle', subtitle);
+            elementsById.set('compose-body', bodyEl);
+            elementsById.set('compose-results', resultsEl);
+            elementsById.set('compose-overlimit-warning', warnEl);
+            elementsById.set('compose-media-wrap', mediaWrap);
+            elementsById.set('compose-comment-wrap', commentWrap);
+            elementsById.set('compose-commentary', commentary);
+            elementsById.set('compose-submit-btn', submitBtn);
+            elementsById.set('compose-queue-btn', queueBtn);
+
+            let openInFlight = null;
+            let blockedDuringLoadCalls = 0;
+            fetchImpl = async (url) => {
+                if (String(url).includes('/compose') && openInFlight === null) {
+                    openInFlight = {
+                        submitDisabled: submitBtn.disabled,
+                        submitAriaDisabled: submitBtn.getAttribute('aria-disabled'),
+                        submitAriaBusy: submitBtn.getAttribute('aria-busy'),
+                        queueAriaDisabled: queueBtn.getAttribute('aria-disabled'),
+                        queueAriaBusy: queueBtn.getAttribute('aria-busy'),
+                    };
+                    // Trying to submit while compose preview is loading must be blocked
+                    await context.readerSubmitCompose(form, false);
+                    return makeResponse({
+                        ok: true,
+                        status: 200,
+                        body: { item: { title: 'Hello', link: 'https://example.com' }, rendered: {} },
+                    });
+                }
+                blockedDuringLoadCalls += 1;
+                return makeResponse({ ok: false, status: 500, body: { detail: 'Should not happen' } });
+            };
+            await context.readerOpenCompose(15);
+            out.readerOpenCompose = {
+                inFlight: openInFlight,
+                blockedDuringLoadCalls,
+                after: {
+                    submitDisabled: submitBtn.disabled,
+                    submitAriaDisabled: submitBtn.getAttribute('aria-disabled'),
+                    submitAriaBusy: submitBtn.getAttribute('aria-busy'),
+                    queueAriaDisabled: queueBtn.getAttribute('aria-disabled'),
+                    queueAriaBusy: queueBtn.getAttribute('aria-busy'),
+                },
+            };
+
+            bodyEl.value = 'Hello world';
+            out.readerSubmitCompose = await runHandlerCheck(
+                'readerSubmitCompose',
+                submitBtn,
+                () => context.readerSubmitCompose(form, false),
+                () => makeResponse({ ok: false, status: 500, statusText: 'Err', body: { detail: 'Boom' } }),
+            );
+        }
+
+        return out;
     }
 
     throw new Error('Unknown scenario: ' + scenario);
@@ -570,9 +1006,16 @@ def _run_js_scenario(scenario: str) -> dict:
 class TestActionBehaviorJS:
     def test_withbusy_forwards_btn_to_showstatus_and_restores_state(self):
         out = _run_js_scenario("withbusy_forwards_btn")
-        assert out["inFlightDisabled"] is True
+        assert out["inFlightDisabled"] is False
+        assert out["inFlightAriaDisabled"] == "true"
+        assert out["inFlightAriaBusy"] == "true"
+        assert out["inFlightFocused"] is True
         assert out["inFlightText"] == "Working..."
+        assert out["fetchCalls"] == 1
         assert out["afterDisabled"] is False
+        assert out["afterAriaDisabled"] is None
+        assert out["afterAriaBusy"] is None
+        assert out["afterFocused"] is True
         assert out["afterText"] == "Test"
         assert out["statusClass"] == "action-status action-status-success"
         assert out["statusText"] == "Connected as @alice"
@@ -582,6 +1025,9 @@ class TestActionBehaviorJS:
     def test_withbusy_zero_arg_callback_still_works(self):
         out = _run_js_scenario("withbusy_zero_arg_queue")
         assert out["afterDisabled"] is False
+        assert out["afterAriaDisabled"] is None
+        assert out["afterAriaBusy"] is None
+        assert out["afterFocused"] is True
         assert out["afterText"] == "Post now"
         assert out["rowRemoved"] is True
         assert any("Post dispatched successfully" in m for m in out["toastMessages"])
@@ -644,4 +1090,57 @@ class TestActionBehaviorJS:
         assert out["cls"] == "action-status action-status-error"
         assert out["text"] == "Request failed: Failed to fetch"
         assert out["disabled"] is False
+        assert out["ariaDisabled"] is None
+        assert out["ariaBusy"] is None
+        assert out["focused"] is True
         assert out["btnText"] == "Fetch"
+
+    def test_migrated_handlers_preserve_focus_set_aria_busy_and_block_reentry(self):
+        out = _run_js_scenario("aria_busy_focus_and_reentry")
+
+        expected_labels = {
+            "testAltText": ("Testing...", "Test Vision API"),
+            "testSmtp": ("Testing...", "Send Test Email"),
+            "discoverFeed": ("Find feed URL", "Find feed URL"),
+            "readerToggleRead": ("Mark read", "Mark unread"),
+            "readerToggleStar": ("☆", "☆"),
+            "readerToggleFeed": ("Read", "Read"),
+            "readerMarkAllRead": ("Mark all read", "Mark all read"),
+            "readerMarkFolderRead": ("✓", "✓"),
+            "readerSubmitSaveSearch": ("Saving...", "Save search"),
+            "readerSubmitRenameSearch": ("Saving...", "Save name"),
+            "readerConfirmDeleteSearch": ("Deleting...", "Confirm delete"),
+            "readerSubmitMute": ("Muting...", "Mute phrase"),
+            "readerSubmitCompose": ("Posting...", "Post now"),
+        }
+        for name, (in_flight_text, after_text) in expected_labels.items():
+            res = out[name]
+            assert res["calls"] == 1, f"{name}: duplicate activation was not blocked"
+            assert res["inFlight"]["disabled"] is False, f"{name}: native disabled must not be set"
+            assert res["inFlight"]["ariaDisabled"] == "true", f"{name}: missing aria-disabled while busy"
+            assert res["inFlight"]["ariaBusy"] == "true", f"{name}: missing aria-busy while busy"
+            assert res["inFlight"]["focused"] is True, f"{name}: lost focus while busy"
+            assert res["inFlight"]["text"] == in_flight_text, f"{name}: unexpected in-flight label"
+            assert res["after"]["disabled"] is False, f"{name}: native disabled left set"
+            assert res["after"]["ariaDisabled"] is None, f"{name}: aria-disabled not cleared in finally"
+            assert res["after"]["ariaBusy"] is None, f"{name}: aria-busy not cleared in finally"
+            assert res["after"]["focused"] is True, f"{name}: lost focus after completion"
+            if name != "readerToggleStar":
+                assert res["after"]["text"] == after_text, f"{name}: unexpected restored label"
+
+        compose_open = out["readerOpenCompose"]
+        assert compose_open["inFlight"] == {
+            "submitDisabled": False,
+            "submitAriaDisabled": "true",
+            "submitAriaBusy": "true",
+            "queueAriaDisabled": "true",
+            "queueAriaBusy": "true",
+        }
+        assert compose_open["blockedDuringLoadCalls"] == 0
+        assert compose_open["after"] == {
+            "submitDisabled": False,
+            "submitAriaDisabled": None,
+            "submitAriaBusy": None,
+            "queueAriaDisabled": None,
+            "queueAriaBusy": None,
+        }

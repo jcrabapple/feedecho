@@ -1028,8 +1028,10 @@ class TestReaderBrowserPr2b:
                     dlgOpen: document.getElementById('reader-compose').open,
                     subtitle: document.getElementById('compose-subtitle').textContent,
                     bodyVal: document.getElementById('compose-body').value,
-                    submitDisabled: document.getElementById('compose-submit-btn').disabled,
-                    queueDisabled: document.getElementById('compose-queue-btn').disabled,
+                    submitDisabled: document.getElementById('compose-submit-btn').getAttribute('aria-disabled') === 'true',
+                    queueDisabled: document.getElementById('compose-queue-btn').getAttribute('aria-disabled') === 'true',
+                    submitBusy: document.getElementById('compose-submit-btn').getAttribute('aria-busy') === 'true',
+                    queueBusy: document.getElementById('compose-queue-btn').getAttribute('aria-busy') === 'true',
                 };
                 releaseCompose();
                 await openPromise;
@@ -1038,8 +1040,8 @@ class TestReaderBrowserPr2b:
                 const hydrated = {
                     subtitle: document.getElementById('compose-subtitle').textContent,
                     bodyVal: document.getElementById('compose-body').value,
-                    submitDisabled: document.getElementById('compose-submit-btn').disabled,
-                    queueDisabled: document.getElementById('compose-queue-btn').disabled,
+                    submitDisabled: document.getElementById('compose-submit-btn').getAttribute('aria-disabled') === 'true',
+                    queueDisabled: document.getElementById('compose-queue-btn').getAttribute('aria-disabled') === 'true',
                 };
 
                 // Over-limit warning when checked destination exceeds cap
@@ -1071,11 +1073,11 @@ class TestReaderBrowserPr2b:
 
                 document.getElementById('reader-compose').close();
 
-                // Error state when compose fetch 404s -> buttons remain disabled & error shown
+                // Error state when compose fetch 404s -> buttons remain aria-disabled & error shown
                 await readerOpenCompose(99999);
                 const failedState = {
-                    submitDisabled: document.getElementById('compose-submit-btn').disabled,
-                    queueDisabled: document.getElementById('compose-queue-btn').disabled,
+                    submitDisabled: document.getElementById('compose-submit-btn').getAttribute('aria-disabled') === 'true',
+                    queueDisabled: document.getElementById('compose-queue-btn').getAttribute('aria-disabled') === 'true',
                     resultsText: document.getElementById('compose-results').textContent,
                 };
                 document.getElementById('reader-compose').close();
@@ -1097,6 +1099,8 @@ class TestReaderBrowserPr2b:
             "bodyVal": "",
             "submitDisabled": True,
             "queueDisabled": True,
+            "submitBusy": True,
+            "queueBusy": True,
         }
         assert compose_states["hydrated"]["subtitle"] == "XSS & Paragraph Safety Check"
         assert "https://example.com/sec-1" in compose_states["hydrated"]["bodyVal"]

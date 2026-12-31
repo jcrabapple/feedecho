@@ -23,19 +23,52 @@ function showStatus(btn, text, kind) {
     box.textContent = text; // textContent, never innerHTML: server strings are untrusted
 }
 
-// Busy-state wrapper: disables the clicked button and swaps its label for the
-// duration of the async action so double-clicks cannot fire duplicate POSTs.
+// Shared busy-state helpers for async action buttons. Using aria-disabled and
+// aria-busy instead of native `disabled` keeps keyboard focus anchored on the
+// button during and after async requests (WCAG 2.2 SC 2.4.3 / SC 4.1.2).
+function isButtonBusy(btn) {
+    if (!btn) return true;
+    if (btn.disabled) return true;
+    if (typeof btn.getAttribute === 'function') {
+        return btn.getAttribute('aria-disabled') === 'true'
+            || btn.getAttribute('aria-busy') === 'true';
+    }
+    return false;
+}
+
+function setButtonBusy(btn, busy) {
+    if (!btn) return;
+    if (busy) {
+        if (typeof btn.setAttribute === 'function') {
+            btn.setAttribute('aria-disabled', 'true');
+            btn.setAttribute('aria-busy', 'true');
+        }
+    } else if (typeof btn.removeAttribute === 'function') {
+        btn.removeAttribute('aria-disabled');
+        btn.removeAttribute('aria-busy');
+    }
+}
+
+// Busy-state wrapper: marks the clicked button aria-disabled/aria-busy and
+// optionally swaps its label for the duration of the async action so
+// double-clicks cannot fire duplicate requests while preserving keyboard focus.
 // Passes `btn` to `fn` (e.g. `onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', 3, btn))"`).
-async function withBusy(btn, fn) {
-    if (btn.disabled) return;
+// `options` may be a string busy label or `{ label, preserveLabel }`.
+async function withBusy(btn, fn, options) {
+    if (isButtonBusy(btn)) return;
+    const opts = typeof options === 'string' ? { label: options } : (options || {});
+    const hasCustomLabel = Object.prototype.hasOwnProperty.call(opts, 'label');
+    const preserveLabel = Boolean(opts.preserveLabel) || (hasCustomLabel && opts.label === null);
+    const busyLabel = hasCustomLabel ? opts.label : 'Working...';
+    const swapLabel = !preserveLabel && typeof busyLabel === 'string';
     const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Working...';
+    setButtonBusy(btn, true);
+    if (swapLabel) btn.textContent = busyLabel;
     try {
         await fn(btn);
     } finally {
-        btn.disabled = false;
-        btn.textContent = originalText;
+        setButtonBusy(btn, false);
+        if (swapLabel) btn.textContent = originalText;
     }
 }
 
@@ -1017,53 +1050,45 @@ function initHistoryPage() {
 initHistoryPage();
 
 async function testAltText(btn) {
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Testing...';
-    try {
-        const resp = await fetch('/api/settings/alt-text/test', { method: 'POST' });
-        const data = await parseActionResponse(resp);
-        if (!resp.ok || !data) {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
-            return;
+    return withBusy(btn, async () => {
+        try {
+            const resp = await fetch('/api/settings/alt-text/test', { method: 'POST' });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok || !data) {
+                showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+                return;
+            }
+            showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
+        } catch (e) {
+            showStatus(btn, 'Request failed: ' + e.message, 'error');
         }
-        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
-    } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
-    } finally {
-        btn.disabled = false;
-        btn.textContent = originalText;
-    }
+    }, { label: 'Testing...' });
 }
 
 async function testSmtp(form, event) {
     if (event) event.preventDefault();
     const btn = form ? form.querySelector('button[type="submit"]') : null;
-    if (!btn || btn.disabled) return;
+    if (isButtonBusy(btn)) return;
     const emailInput = form.querySelector('input[name="test_email"]');
     const body = new URLSearchParams();
     body.set('test_email', emailInput ? emailInput.value.trim() : '');
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Testing...';
-    try {
-        const resp = await fetch('/api/settings/smtp/test', {
-            method: 'POST',
-            headers: { Accept: 'application/json' },
-            body,
-        });
-        const data = await parseActionResponse(resp);
-        if (!resp.ok || !data) {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
-            return;
+    return withBusy(btn, async () => {
+        try {
+            const resp = await fetch('/api/settings/smtp/test', {
+                method: 'POST',
+                headers: { Accept: 'application/json' },
+                body,
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok || !data) {
+                showStatus(btn, getActionErrorMessage(resp, data, 'Failed'), 'error');
+                return;
+            }
+            showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
+        } catch (e) {
+            showStatus(btn, 'Request failed: ' + e.message, 'error');
         }
-        showStatus(btn, data.message || (data.success ? 'OK' : getActionErrorMessage(resp, data, 'Failed')), data.success ? 'success' : 'error');
-    } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
-    } finally {
-        btn.disabled = false;
-        btn.textContent = originalText;
-    }
+    }, { label: 'Testing...' });
 }
 
 async function giveUpPost(postedId, btn) {
@@ -2523,91 +2548,86 @@ function readerRemoveAndAdvance(entry) {
 }
 
 async function readerToggleRead(itemId, btn) {
-    if (btn.disabled) return;
-    const entry = btn.closest('.reader-entry');
-    btn.disabled = true;
-    try {
-        const resp = await fetch(`/api/reader/${itemId}/read`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
-        readerAdjustUnread(entry.dataset.feedId, data.is_read ? -1 : 1);
-        const list = readerList(entry);
-        if (list && list.dataset.view === 'unread' && data.is_read) {
-            readerRemoveAndAdvance(entry);
-        } else {
-            const details = entry.querySelector('.reader-item');
-            details.classList.toggle('unread', !data.is_read);
-            btn.textContent = data.is_read ? 'Mark unread' : 'Mark read';
-        }
-    } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
-    finally { btn.disabled = false; }
+    return withBusy(btn, async () => {
+        const entry = btn.closest('.reader-entry');
+        try {
+            const resp = await fetch(`/api/reader/${itemId}/read`, { method: 'POST' });
+            const data = await resp.json();
+            if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
+            readerAdjustUnread(entry.dataset.feedId, data.is_read ? -1 : 1);
+            const list = readerList(entry);
+            if (list && list.dataset.view === 'unread' && data.is_read) {
+                readerRemoveAndAdvance(entry);
+            } else {
+                const details = entry.querySelector('.reader-item');
+                details.classList.toggle('unread', !data.is_read);
+                btn.textContent = data.is_read ? 'Mark unread' : 'Mark read';
+            }
+        } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
+    }, { preserveLabel: true });
 }
 
 async function readerToggleStar(itemId, btn) {
-    if (btn.disabled) return;
-    const entry = btn.closest('.reader-entry');
-    btn.disabled = true;
-    try {
-        const resp = await fetch(`/api/reader/${itemId}/star`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
-        const list = readerList(entry);
-        if (list && list.dataset.view === 'starred' && !data.starred) {
-            readerRemoveAndAdvance(entry);
-        } else {
-            readerApplyStar(btn, data.starred);
-        }
-    } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
-    finally { btn.disabled = false; }
+    return withBusy(btn, async () => {
+        const entry = btn.closest('.reader-entry');
+        try {
+            const resp = await fetch(`/api/reader/${itemId}/star`, { method: 'POST' });
+            const data = await resp.json();
+            if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
+            const list = readerList(entry);
+            if (list && list.dataset.view === 'starred' && !data.starred) {
+                readerRemoveAndAdvance(entry);
+            } else {
+                readerApplyStar(btn, data.starred);
+            }
+        } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
+    }, { preserveLabel: true });
 }
 
 async function readerToggleFeed(feedId, btn) {
-    if (btn.disabled) return;
-    btn.disabled = true;
-    try {
-        const resp = await fetch(`/api/feeds/${feedId}/reader-toggle`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
-        reloadPreservingScroll();
-    } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
-    finally { btn.disabled = false; }
+    return withBusy(btn, async () => {
+        try {
+            const resp = await fetch(`/api/feeds/${feedId}/reader-toggle`, { method: 'POST' });
+            const data = await resp.json();
+            if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
+            reloadPreservingScroll();
+        } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
+    }, { preserveLabel: true });
 }
 
 async function readerMarkAllRead(btn) {
-    if (btn.disabled) return;
-    btn.disabled = true;
-    const params = new URLSearchParams(window.location.search);
-    const feedId = params.get('feed');
-    const folderId = params.get('folder');
-    const body = new URLSearchParams();
-    if (feedId) body.set('feed_id', feedId);
-    else if (folderId) body.set('folder_id', folderId);
-    try {
-        const resp = await fetch('/api/reader/mark-all-read', { method: 'POST', body });
-        const data = await resp.json();
-        if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
-        if (data.count > 0 && Array.isArray(data.ids) && data.ids.length) {
-            sessionStorage.setItem('feedecho-reader-undo', JSON.stringify({ ids: data.ids, at: Date.now() }));
-        }
-        reloadPreservingScroll();
-    } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
-    finally { btn.disabled = false; }
+    return withBusy(btn, async () => {
+        const params = new URLSearchParams(window.location.search);
+        const feedId = params.get('feed');
+        const folderId = params.get('folder');
+        const body = new URLSearchParams();
+        if (feedId) body.set('feed_id', feedId);
+        else if (folderId) body.set('folder_id', folderId);
+        try {
+            const resp = await fetch('/api/reader/mark-all-read', { method: 'POST', body });
+            const data = await resp.json();
+            if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
+            if (data.count > 0 && Array.isArray(data.ids) && data.ids.length) {
+                sessionStorage.setItem('feedecho-reader-undo', JSON.stringify({ ids: data.ids, at: Date.now() }));
+            }
+            reloadPreservingScroll();
+        } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
+    }, { preserveLabel: true });
 }
 
 async function readerMarkFolderRead(folderId, btn) {
-    if (btn.disabled) return;
-    btn.disabled = true;
-    const body = new URLSearchParams({ folder_id: folderId });
-    try {
-        const resp = await fetch('/api/reader/mark-all-read', { method: 'POST', body });
-        const data = await resp.json();
-        if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
-        if (data.count > 0 && Array.isArray(data.ids) && data.ids.length) {
-            sessionStorage.setItem('feedecho-reader-undo', JSON.stringify({ ids: data.ids, at: Date.now() }));
-        }
-        reloadPreservingScroll();
-    } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
-    finally { btn.disabled = false; }
+    return withBusy(btn, async () => {
+        const body = new URLSearchParams({ folder_id: folderId });
+        try {
+            const resp = await fetch('/api/reader/mark-all-read', { method: 'POST', body });
+            const data = await resp.json();
+            if (!resp.ok) { showStatus(btn, data.detail || 'Failed', 'error'); return; }
+            if (data.count > 0 && Array.isArray(data.ids) && data.ids.length) {
+                sessionStorage.setItem('feedecho-reader-undo', JSON.stringify({ ids: data.ids, at: Date.now() }));
+            }
+            reloadPreservingScroll();
+        } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
+    }, { preserveLabel: true });
 }
 
 function readerToggleFolderCollapse(folderId, btn) {
@@ -2723,36 +2743,31 @@ function readerOpenSaveSearch(query) {
 
 async function readerSubmitSaveSearch(form) {
     const btn = document.getElementById('save-search-submit-btn');
-    if (!btn || btn.disabled) return false;
+    if (isButtonBusy(btn)) return false;
     const name = document.getElementById('save-search-name-input').value.trim();
     const query = document.getElementById('save-search-query-input').value.trim();
 
     if (!name || !query) return false;
 
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = 'Saving...';
+    await withBusy(btn, async () => {
+        try {
+            const resp = await fetch('/api/saved-searches', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body: new URLSearchParams({ name, query }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                showStatus(btn, data.detail || 'Failed to save search', 'error');
+                return;
+            }
 
-    try {
-        const resp = await fetch('/api/saved-searches', {
-            method: 'POST',
-            headers: { 'Accept': 'application/json' },
-            body: new URLSearchParams({ name, query }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, data.detail || 'Failed to save search', 'error');
-            return false;
+            document.getElementById('reader-save-search-dialog')?.close();
+            location.href = `/reader?saved=${data.id}`;
+        } catch (e) {
+            showStatus(btn, 'Request failed: ' + e.message, 'error');
         }
-
-        document.getElementById('reader-save-search-dialog')?.close();
-        location.href = `/reader?saved=${data.id}`;
-    } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-    }
+    }, { label: 'Saving...' });
     return false;
 }
 
@@ -2819,7 +2834,7 @@ function readerExtractErrorDetail(data, fallback) {
 async function readerSubmitRenameSearch(form) {
     const btn = document.getElementById('manage-search-rename-btn');
     const errBox = document.getElementById('manage-search-error');
-    if (!btn || btn.disabled) return false;
+    if (isButtonBusy(btn)) return false;
     const searchId = document.getElementById('manage-search-id-input')?.value || '';
     const name = (document.getElementById('manage-search-name-input')?.value || '').trim();
 
@@ -2836,78 +2851,68 @@ async function readerSubmitRenameSearch(form) {
         return false;
     }
 
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = 'Saving...';
-
-    try {
-        const resp = await fetch(`/api/saved-searches/${encodeURIComponent(searchId)}/rename`, {
-            method: 'POST',
-            headers: { 'Accept': 'application/json' },
-            body: new URLSearchParams({ name }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
+    await withBusy(btn, async () => {
+        try {
+            const resp = await fetch(`/api/saved-searches/${encodeURIComponent(searchId)}/rename`, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body: new URLSearchParams({ name }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                if (errBox) {
+                    errBox.textContent = readerExtractErrorDetail(data, 'Failed to rename saved search');
+                    errBox.hidden = false;
+                }
+                return;
+            }
+            document.getElementById('reader-manage-search-dialog')?.close();
+            reloadPreservingScroll();
+        } catch (e) {
             if (errBox) {
-                errBox.textContent = readerExtractErrorDetail(data, 'Failed to rename saved search');
+                errBox.textContent = 'Request failed: ' + e.message;
                 errBox.hidden = false;
             }
-            return false;
         }
-        document.getElementById('reader-manage-search-dialog')?.close();
-        reloadPreservingScroll();
-    } catch (e) {
-        if (errBox) {
-            errBox.textContent = 'Request failed: ' + e.message;
-            errBox.hidden = false;
-        }
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-    }
+    }, { label: 'Saving...' });
     return false;
 }
 
 async function readerConfirmDeleteSearch(btn) {
-    if (!btn || btn.disabled) return;
+    if (isButtonBusy(btn)) return;
     const searchId = document.getElementById('manage-search-id-input')?.value || '';
     const errBox = document.getElementById('manage-search-error');
     if (!searchId) return;
 
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = 'Deleting...';
-
-    try {
-        const resp = await fetch(`/api/saved-searches/${encodeURIComponent(searchId)}/delete`, {
-            method: 'POST',
-            headers: { 'Accept': 'application/json' },
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
+    return withBusy(btn, async () => {
+        try {
+            const resp = await fetch(`/api/saved-searches/${encodeURIComponent(searchId)}/delete`, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                if (errBox) {
+                    errBox.textContent = data.detail || 'Failed to delete saved search';
+                    errBox.hidden = false;
+                }
+                return;
+            }
+            document.getElementById('reader-manage-search-dialog')?.close();
+            const url = new URL(window.location.href);
+            if (url.searchParams.get('saved') === String(searchId)) {
+                url.searchParams.delete('saved');
+                window.location = url.pathname + url.search;
+            } else {
+                reloadPreservingScroll();
+            }
+        } catch (e) {
             if (errBox) {
-                errBox.textContent = data.detail || 'Failed to delete saved search';
+                errBox.textContent = 'Request failed: ' + e.message;
                 errBox.hidden = false;
             }
-            return;
         }
-        document.getElementById('reader-manage-search-dialog')?.close();
-        const url = new URL(window.location.href);
-        if (url.searchParams.get('saved') === String(searchId)) {
-            url.searchParams.delete('saved');
-            window.location = url.pathname + url.search;
-        } else {
-            reloadPreservingScroll();
-        }
-    } catch (e) {
-        if (errBox) {
-            errBox.textContent = 'Request failed: ' + e.message;
-            errBox.hidden = false;
-        }
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-    }
+    }, { label: 'Deleting...' });
 }
 
 // ── Reader Mute Training (Phase 4) ──────────────────────────────────────────
@@ -2936,7 +2941,7 @@ function readerOpenMute(itemId, defaultTitle = '') {
 
 async function readerSubmitMute(form) {
     const btn = document.getElementById('mute-submit-btn');
-    if (!btn || btn.disabled) return false;
+    if (isButtonBusy(btn)) return false;
     const itemId = document.getElementById('mute-item-id').value;
     const phrase = document.getElementById('mute-phrase-input').value.trim();
     const scopeEl = form.querySelector('input[name="scope"]:checked');
@@ -2944,29 +2949,24 @@ async function readerSubmitMute(form) {
 
     if (!phrase) return false;
 
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = 'Muting...';
+    await withBusy(btn, async () => {
+        try {
+            const resp = await fetch(`/api/reader/${itemId}/mute`, {
+                method: 'POST',
+                body: new URLSearchParams({ phrase, scope }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                showStatus(btn, data.detail || 'Failed to mute phrase', 'error');
+                return;
+            }
 
-    try {
-        const resp = await fetch(`/api/reader/${itemId}/mute`, {
-            method: 'POST',
-            body: new URLSearchParams({ phrase, scope }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, data.detail || 'Failed to mute phrase', 'error');
-            return false;
+            document.getElementById('reader-mute-dialog')?.close();
+            readerMuteUndoToast(phrase, data.affected_feed_ids);
+        } catch (e) {
+            showStatus(btn, 'Request failed: ' + e.message, 'error');
         }
-
-        document.getElementById('reader-mute-dialog')?.close();
-        readerMuteUndoToast(phrase, data.affected_feed_ids);
-    } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-    }
+    }, { label: 'Muting...' });
     return false;
 }
 
@@ -3008,8 +3008,8 @@ async function readerOpenCompose(itemId) {
 
     const submitBtn = document.getElementById('compose-submit-btn');
     const queueBtn = document.getElementById('compose-queue-btn');
-    if (submitBtn) submitBtn.disabled = true;
-    if (queueBtn) queueBtn.disabled = true;
+    if (submitBtn) setButtonBusy(submitBtn, true);
+    if (queueBtn) setButtonBusy(queueBtn, true);
 
     // Restore last selected destinations from localStorage
     try {
@@ -3057,11 +3057,13 @@ async function readerOpenCompose(itemId) {
             mediaWrap.style.display = 'none';
         }
 
-        if (submitBtn) submitBtn.disabled = false;
-        if (queueBtn) queueBtn.disabled = false;
+        if (submitBtn) setButtonBusy(submitBtn, false);
+        if (queueBtn) setButtonBusy(queueBtn, false);
         readerUpdateComposeCounters();
     } catch (e) {
         if (reqSeq !== readerComposeReqSeq) return;
+        if (submitBtn) submitBtn.removeAttribute('aria-busy');
+        if (queueBtn) queueBtn.removeAttribute('aria-busy');
         if (subtitleEl) subtitleEl.textContent = 'Unable to load item';
         if (resultsEl) {
             resultsEl.replaceChildren();
@@ -3103,7 +3105,7 @@ async function readerSubmitCompose(form, isEnqueue = false) {
     const queueBtn = document.getElementById('compose-queue-btn');
     const btn = isEnqueue ? queueBtn : submitBtn;
     const siblingBtn = isEnqueue ? submitBtn : queueBtn;
-    if (!btn || btn.disabled || (siblingBtn && siblingBtn.disabled)) return false;
+    if (isButtonBusy(btn) || (siblingBtn && isButtonBusy(siblingBtn))) return false;
 
     const checkedBoxes = Array.from(document.querySelectorAll('#compose-destinations input[type="checkbox"]:checked'));
     if (!checkedBoxes.length) {
@@ -3139,58 +3141,54 @@ async function readerSubmitCompose(form, isEnqueue = false) {
         enqueue: isEnqueue ? '1' : '0',
     });
 
-    const origText = btn.textContent;
-    const siblingWasDisabled = siblingBtn ? siblingBtn.disabled : false;
-    btn.disabled = true;
-    btn.textContent = isEnqueue ? 'Queueing...' : 'Posting...';
-    if (siblingBtn) siblingBtn.disabled = true;
-    const resultsContainer = document.getElementById('compose-results');
-    resultsContainer.style.display = 'none';
-    resultsContainer.innerHTML = '';
+    await withBusy(btn, async () => {
+        if (siblingBtn) setButtonBusy(siblingBtn, true);
+        const resultsContainer = document.getElementById('compose-results');
+        resultsContainer.style.display = 'none';
+        resultsContainer.innerHTML = '';
 
-    try {
-        const resp = await fetch(`/api/reader/${itemId}/compose`, { method: 'POST', body });
-        const data = await resp.json();
-        if (!resp.ok) {
-            showStatus(btn, (isEnqueue ? 'Queue failed: ' : 'Compose failed: ') + (data.detail || resp.statusText), 'error');
-            return false;
-        }
-
-        if (data.queued) {
-            document.getElementById('reader-compose')?.close();
-            readerToast('Added to queue (' + data.results.length + ' post' + (data.results.length === 1 ? '' : 's') + ')');
-            return false;
-        }
-
-        resultsContainer.style.display = 'flex';
-        let anyFailed = false;
-
-        data.results.forEach((res) => {
-            const itemDiv = document.createElement('div');
-            itemDiv.className = 'compose-res-item ' + (res.success ? 'is-success' : 'is-error');
-            const destLabel = res.destination;
-            if (res.success) {
-                itemDiv.textContent = `✓ ${destLabel}: posted successfully` + (res.post_url ? ' (view in History)' : '');
-            } else {
-                anyFailed = true;
-                itemDiv.textContent = `✗ ${destLabel}: ${res.error_message || 'failed'}`;
+        try {
+            const resp = await fetch(`/api/reader/${itemId}/compose`, { method: 'POST', body });
+            const data = await resp.json();
+            if (!resp.ok) {
+                showStatus(btn, (isEnqueue ? 'Queue failed: ' : 'Compose failed: ') + (data.detail || resp.statusText), 'error');
+                return;
             }
-            resultsContainer.appendChild(itemDiv);
-        });
 
-        if (!anyFailed) {
-            setTimeout(() => {
+            if (data.queued) {
                 document.getElementById('reader-compose')?.close();
-                readerToast('Posted successfully to ' + data.results.length + ' destination(s)');
-            }, 1200);
+                readerToast('Added to queue (' + data.results.length + ' post' + (data.results.length === 1 ? '' : 's') + ')');
+                return;
+            }
+
+            resultsContainer.style.display = 'flex';
+            let anyFailed = false;
+
+            data.results.forEach((res) => {
+                const itemDiv = document.createElement('div');
+                itemDiv.className = 'compose-res-item ' + (res.success ? 'is-success' : 'is-error');
+                const destLabel = res.destination;
+                if (res.success) {
+                    itemDiv.textContent = `✓ ${destLabel}: posted successfully` + (res.post_url ? ' (view in History)' : '');
+                } else {
+                    anyFailed = true;
+                    itemDiv.textContent = `✗ ${destLabel}: ${res.error_message || 'failed'}`;
+                }
+                resultsContainer.appendChild(itemDiv);
+            });
+
+            if (!anyFailed) {
+                setTimeout(() => {
+                    document.getElementById('reader-compose')?.close();
+                    readerToast('Posted successfully to ' + data.results.length + ' destination(s)');
+                }, 1200);
+            }
+        } catch (e) {
+            showStatus(btn, 'Request failed: ' + e.message, 'error');
+        } finally {
+            if (siblingBtn) setButtonBusy(siblingBtn, false);
         }
-    } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
-    } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
-        if (siblingBtn) siblingBtn.disabled = siblingWasDisabled;
-    }
+    }, { label: isEnqueue ? 'Queueing...' : 'Posting...' });
     return false;
 }
 
@@ -5605,6 +5603,7 @@ async function readerModalChangeFolder(feedId, selectEl) {
 // ── Feed discovery (F4): resolve a pasted site URL to its feed URL ─────────
 
 function discoverFeed(btn) {
+    if (btn && isButtonBusy(btn)) return Promise.resolve();
     var form = document.querySelector('form[action="/api/feeds"]');
     if (!form) return Promise.resolve();
     var urlInput = document.getElementById('feed-url');
@@ -5615,25 +5614,26 @@ function discoverFeed(btn) {
         if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'Paste a page or feed URL first.'; }
         return Promise.resolve();
     }
-    if (btn) btn.disabled = true;
-    return fetch('/api/feeds/discover?url=' + encodeURIComponent(raw))
-        .then(function (r) { return r.ok ? r.json() : r.json().then(function (b) { throw new Error(b.detail || 'Discovery failed'); }); })
-        .then(function (data) {
-            if (!data.found || !data.url) {
-                if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'No feed link found — using the URL as-is.'; }
-                return;
-            }
-            urlInput.value = data.url;
-            // Fill the name only when the user left it empty (or it came from
-            // the ?name= deep link, which seeded it from the page title).
-            if (nameInput && !nameInput.value.trim() && data.title) nameInput.value = data.title;
-            if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'Found feed: ' + data.url; }
-        })
-        .catch(function (e) {
-            // Degrade to a no-op: the pasted URL stays prefilled as-is.
-            if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'Could not discover a feed — using the URL as-is.'; }
-        })
-        .finally(function () { if (btn) btn.disabled = false; });
+    var runDiscover = function () {
+        return fetch('/api/feeds/discover?url=' + encodeURIComponent(raw))
+            .then(function (r) { return r.ok ? r.json() : r.json().then(function (b) { throw new Error(b.detail || 'Discovery failed'); }); })
+            .then(function (data) {
+                if (!data.found || !data.url) {
+                    if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'No feed link found — using the URL as-is.'; }
+                    return;
+                }
+                urlInput.value = data.url;
+                // Fill the name only when the user left it empty (or it came from
+                // the ?name= deep link, which seeded it from the page title).
+                if (nameInput && !nameInput.value.trim() && data.title) nameInput.value = data.title;
+                if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'Found feed: ' + data.url; }
+            })
+            .catch(function (e) {
+                // Degrade to a no-op: the pasted URL stays prefilled as-is.
+                if (statusEl) { statusEl.hidden = false; statusEl.textContent = 'Could not discover a feed — using the URL as-is.'; }
+            });
+    };
+    return btn ? withBusy(btn, runDiscover, { preserveLabel: true }) : runDiscover();
 }
 
 // ?add=&name= deep-link bootstrap (bookmarklet): the template seeds the form

@@ -1354,6 +1354,10 @@ async function runAll() {
     const composeInFlight = {
         submitDisabled: submitBtn.disabled,
         queueDisabled: queueBtn.disabled,
+        submitAriaDisabled: submitBtn.getAttribute('aria-disabled'),
+        queueAriaDisabled: queueBtn.getAttribute('aria-disabled'),
+        submitAriaBusy: submitBtn.getAttribute('aria-busy'),
+        queueAriaBusy: queueBtn.getAttribute('aria-busy'),
         submitText: submitBtn.textContent,
         fetchCount: composeFetchCount,
     };
@@ -1362,6 +1366,10 @@ async function runAll() {
     const composeAfter = {
         submitDisabled: submitBtn.disabled,
         queueDisabled: queueBtn.disabled,
+        submitAriaDisabled: submitBtn.getAttribute('aria-disabled'),
+        queueAriaDisabled: queueBtn.getAttribute('aria-disabled'),
+        submitAriaBusy: submitBtn.getAttribute('aria-busy'),
+        queueAriaBusy: queueBtn.getAttribute('aria-busy'),
         submitText: submitBtn.textContent,
     };
 
@@ -1548,14 +1556,22 @@ runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
         }
         assert out["compose"] == {
             "composeInFlight": {
-                "submitDisabled": True,
-                "queueDisabled": True,
+                "submitDisabled": False,
+                "queueDisabled": False,
+                "submitAriaDisabled": "true",
+                "queueAriaDisabled": "true",
+                "submitAriaBusy": "true",
+                "queueAriaBusy": "true",
                 "submitText": "Posting...",
                 "fetchCount": 1,
             },
             "composeAfter": {
                 "submitDisabled": False,
                 "queueDisabled": False,
+                "submitAriaDisabled": None,
+                "queueAriaDisabled": None,
+                "submitAriaBusy": None,
+                "queueAriaBusy": None,
                 "submitText": "Post now",
             },
         }

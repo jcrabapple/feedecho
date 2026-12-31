@@ -20,9 +20,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import TypedDict
+from typing import Hashable, TypedDict, TypeVar
+
+_K = TypeVar("_K", bound=Hashable)
 
 # Default HTTP request timeout (seconds) shared by the destination
 # modules. Replaces the four independent REQUEST_TIMEOUT = 30 constants.
@@ -196,6 +200,72 @@ def rows_to_dict(rows) -> dict:
     email_sender.get_system_smtp_settings, and alt_text._get_settings.
     """
     return {row["key"]: row["value"] for row in rows}
+
+
+def _prune_window(buckets: dict[_K, list[float]], key: _K, window: float, now: float) -> list[float]:
+    recent = [t for t in buckets.get(key, []) if now - t < window]
+    if recent:
+        buckets[key] = recent
+    else:
+        buckets.pop(key, None)
+    return recent
+
+
+def sliding_window_throttled(
+    buckets: dict[_K, list[float]], key: _K, limit: int, window: float, *, clock: Callable[[], float] | None = None
+) -> bool:
+    """Prune expired entries for ``key`` and return True if at/over ``limit``."""
+    return len(_prune_window(buckets, key, window, (clock or time.monotonic)())) >= limit
+
+
+def sliding_window_record(
+    buckets: dict[_K, list[float]], key: _K, *, window: float | None = None, clock: Callable[[], float] | None = None
+) -> float:
+    """Record one attempt timestamp for ``key`` (pruning first if ``window`` is set)."""
+    now = (clock or time.monotonic)()
+    if window is not None:
+        bucket = _prune_window(buckets, key, window, now)
+        bucket.append(now)
+        buckets[key] = bucket
+    else:
+        buckets.setdefault(key, []).append(now)
+    return now
+
+
+def sliding_window_clear(buckets: dict[_K, list[float]], key: _K) -> None:
+    """Remove ``key``'s attempt bucket if present."""
+    buckets.pop(key, None)
+
+
+def sliding_window_reserve(
+    buckets: dict[_K, list[float]], key: _K, limit: int, window: float, *, clock: Callable[[], float] | None = None
+) -> float | None:
+    """Atomically reserve one slot for ``key``; return timestamp or None if throttled."""
+    now = (clock or time.monotonic)()
+    bucket = _prune_window(buckets, key, window, now)
+    if len(bucket) >= limit:
+        return None
+    bucket.append(now)
+    buckets[key] = bucket
+    return now
+
+
+def sliding_window_check_and_record(
+    buckets: dict[_K, list[float]], key: _K, limit: int, window: float, *,
+    max_keys: int | None = None, last_sweep: float | None = None, clock: Callable[[], float] | None = None,
+) -> tuple[bool, float | None]:
+    """Atomically check and record one attempt; return ``(throttled, last_sweep)``."""
+    now = (clock or time.monotonic)()
+    if last_sweep is not None and now - last_sweep >= window:
+        for k in list(buckets):
+            _prune_window(buckets, k, window, now)
+        last_sweep = now
+    if len(_prune_window(buckets, key, window, now)) >= limit:
+        return True, last_sweep
+    if max_keys is not None and len(buckets) >= max_keys and key not in buckets:
+        return True, last_sweep
+    buckets.setdefault(key, []).append(now)
+    return False, last_sweep
 
 
 # Shared exception ancestors for the five destination adapters (bluesky,

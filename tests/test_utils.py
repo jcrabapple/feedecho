@@ -156,3 +156,128 @@ def test_is_valid_email_rejects_spaces_and_control_chars():
     assert not utils.is_valid_email("user name@example.com")
     assert not utils.is_valid_email("user@exam ple.com")
     assert not utils.is_valid_email("user@example.com\nX-Evil: 1")
+
+
+def test_sliding_window_throttled_expires_and_evicts_empty_keys():
+    now = [100.0]
+    clock = lambda: now[0]
+    buckets: dict[str, list[float]] = {}
+
+    assert utils.sliding_window_throttled(buckets, "1.1.1.1", 2, 60.0, clock=clock) is False
+    assert "1.1.1.1" not in buckets
+
+    utils.sliding_window_record(buckets, "1.1.1.1", clock=clock)
+    now[0] = 110.0
+    utils.sliding_window_record(buckets, "1.1.1.1", clock=clock)
+    assert utils.sliding_window_throttled(buckets, "1.1.1.1", 2, 60.0, clock=clock) is True
+
+    # First attempt expires at t=160; one active attempt remains.
+    now[0] = 160.0
+    assert utils.sliding_window_throttled(buckets, "1.1.1.1", 2, 60.0, clock=clock) is False
+    assert buckets["1.1.1.1"] == [110.0]
+
+    # All attempts expired at t=170; key is evicted from dict.
+    now[0] = 170.0
+    assert utils.sliding_window_throttled(buckets, "1.1.1.1", 2, 60.0, clock=clock) is False
+    assert "1.1.1.1" not in buckets
+
+
+def test_sliding_window_record_optional_prune_and_clear():
+    now = [1000.0]
+    clock = lambda: now[0]
+    buckets: dict[int, list[float]] = {7: [100.0, 200.0]}
+
+    # With window set, stale entries are pruned before appending.
+    ts = utils.sliding_window_record(buckets, 7, window=60.0, clock=clock)
+    assert ts == 1000.0
+    assert buckets[7] == [1000.0]
+
+    # Clearing removes the key and is a no-op for absent keys.
+    utils.sliding_window_clear(buckets, 7)
+    assert 7 not in buckets
+    utils.sliding_window_clear(buckets, 7)
+
+
+def test_sliding_window_reserve_atomic_slot_and_expiration():
+    now = [50.0]
+    clock = lambda: now[0]
+    buckets: dict[int, list[float]] = {}
+
+    assert utils.sliding_window_reserve(buckets, 1, 2, 100.0, clock=clock) == 50.0
+    now[0] = 60.0
+    assert utils.sliding_window_reserve(buckets, 1, 2, 100.0, clock=clock) == 60.0
+    # At limit -> refused with None, bucket unchanged.
+    now[0] = 70.0
+    assert utils.sliding_window_reserve(buckets, 1, 2, 100.0, clock=clock) is None
+    assert buckets[1] == [50.0, 60.0]
+
+    # Once first slot expires at t=150, a new slot can be reserved.
+    now[0] = 150.0
+    assert utils.sliding_window_reserve(buckets, 1, 2, 100.0, clock=clock) == 150.0
+    assert buckets[1] == [60.0, 150.0]
+
+
+def test_sliding_window_check_and_record_sweep_and_max_keys():
+    now = [1000.0]
+    clock = lambda: now[0]
+    buckets: dict[str, list[float]] = {"stale": [100.0]}
+    last_sweep: float | None = 0.0
+
+    # Global sweep runs (1000 - 0 >= 600), evicts "stale", and advances last_sweep.
+    throttled, last_sweep = utils.sliding_window_check_and_record(
+        buckets, "a", 2, 600.0, max_keys=2, last_sweep=last_sweep, clock=clock
+    )
+    assert throttled is False
+    assert last_sweep == 1000.0
+    assert "stale" not in buckets
+
+    now[0] = 1010.0
+    throttled, last_sweep = utils.sliding_window_check_and_record(
+        buckets, "b", 2, 600.0, max_keys=2, last_sweep=last_sweep, clock=clock
+    )
+    assert throttled is False
+    assert last_sweep == 1000.0  # no sweep within window
+
+    # Map is at max_keys=2: brand-new key "c" is refused (fail-closed).
+    throttled, last_sweep = utils.sliding_window_check_and_record(
+        buckets, "c", 2, 600.0, max_keys=2, last_sweep=last_sweep, clock=clock
+    )
+    assert throttled is True
+    assert "c" not in buckets
+
+    # Existing key "a" is still allowed up to its per-key limit, then refused.
+    throttled, _ = utils.sliding_window_check_and_record(
+        buckets, "a", 2, 600.0, max_keys=2, last_sweep=last_sweep, clock=clock
+    )
+    assert throttled is False
+    throttled, _ = utils.sliding_window_check_and_record(
+        buckets, "a", 2, 600.0, max_keys=2, last_sweep=last_sweep, clock=clock
+    )
+    assert throttled is True
+
+    # After window elapses, next global sweep evicts expired keys so "c" succeeds.
+    now[0] = 1700.0
+    throttled, last_sweep = utils.sliding_window_check_and_record(
+        buckets, "c", 2, 600.0, max_keys=2, last_sweep=last_sweep, clock=clock
+    )
+    assert throttled is False
+    assert last_sweep == 1700.0
+    assert set(buckets) == {"c"}
+
+
+def test_sliding_window_check_and_record_without_sweep_or_cap():
+    now = [10.0]
+    clock = lambda: now[0]
+    buckets: dict[str, list[float]] = {}
+
+    throttled, sweep = utils.sliding_window_check_and_record(
+        buckets, "k", 1, 60.0, clock=clock
+    )
+    assert throttled is False
+    assert sweep is None
+
+    throttled, sweep = utils.sliding_window_check_and_record(
+        buckets, "k", 1, 60.0, clock=clock
+    )
+    assert throttled is True
+    assert sweep is None

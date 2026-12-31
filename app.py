@@ -150,8 +150,8 @@ from oauth import (
 )
 from email_sender import get_smtp_settings, test_smtp_connection
 from notify import alerted_feed_ids
-from utils import is_valid_email, truncate_chars, utc_now_str
-from utils import categories_from_value
+import utils
+from utils import categories_from_value, is_valid_email, truncate_chars, utc_now_str
 
 import logging_setup
 
@@ -4917,27 +4917,18 @@ _DELETE_WINDOW_SECONDS = 10 * 60
 
 def _delete_throttled(uid: int) -> bool:
     """True when `uid` has exhausted its deletion-confirmation attempts."""
-    now = time.time()
     with _delete_lock:
-        bucket = [t for t in _delete_attempts.get(uid, []) if now - t < _DELETE_WINDOW_SECONDS]
-        if bucket:
-            _delete_attempts[uid] = bucket
-        else:
-            _delete_attempts.pop(uid, None)
-        return len(bucket) >= _MAX_DELETE_ATTEMPTS
+        return utils.sliding_window_throttled(_delete_attempts, uid, _MAX_DELETE_ATTEMPTS, _DELETE_WINDOW_SECONDS, clock=time.time)
 
 
 def _record_delete_failure(uid: int) -> None:
-    now = time.time()
     with _delete_lock:
-        bucket = [t for t in _delete_attempts.get(uid, []) if now - t < _DELETE_WINDOW_SECONDS]
-        bucket.append(now)
-        _delete_attempts[uid] = bucket
+        utils.sliding_window_record(_delete_attempts, uid, window=_DELETE_WINDOW_SECONDS, clock=time.time)
 
 
 def _clear_delete_failures(uid: int) -> None:
     with _delete_lock:
-        _delete_attempts.pop(uid, None)
+        utils.sliding_window_clear(_delete_attempts, uid)
 
 
 def _hard_delete_user(db, uid: int) -> None:
@@ -4998,29 +4989,14 @@ _PASSWORD_CHANGE_WINDOW_SECONDS = 10 * 60
 
 
 def _reserve_password_change_attempt(uid: int) -> float | None:
-    """Atomically reserve a password-change attempt slot for `uid`.
-
-    Returns the monotonic timestamp reserved (for rollback on success), or
-    ``None`` when `uid` has already exhausted attempts in the active window.
-    """
-    now = time.monotonic()
+    """Atomically reserve a password-change attempt slot for `uid` (or None if throttled)."""
     with _password_change_lock:
-        bucket = [
-            t
-            for t in _password_change_attempts.get(uid, [])
-            if now - t < _PASSWORD_CHANGE_WINDOW_SECONDS
-        ]
-        if len(bucket) >= _MAX_PASSWORD_CHANGE_ATTEMPTS:
-            _password_change_attempts[uid] = bucket
-            return None
-        bucket.append(now)
-        _password_change_attempts[uid] = bucket
-        return now
+        return utils.sliding_window_reserve(_password_change_attempts, uid, _MAX_PASSWORD_CHANGE_ATTEMPTS, _PASSWORD_CHANGE_WINDOW_SECONDS)
 
 
 def _clear_password_change_failures(uid: int) -> None:
     with _password_change_lock:
-        _password_change_attempts.pop(uid, None)
+        utils.sliding_window_clear(_password_change_attempts, uid)
 
 
 @app.post("/settings/change-password")
@@ -6497,39 +6473,14 @@ _smtp_last_sweep = 0.0  # monotonic time of the last global sweep
 
 
 def _check_and_record_smtp_test(ip: str) -> bool:
-    """Atomically rate-limit one SMTP test attempt.
-
-    Returns True when the attempt must be refused (limit reached); otherwise
-    records the attempt and returns False. Check-and-append happen under one
-    lock so concurrent requests cannot all slip past the limit. A global
-    sweep (at most once per window) prunes stale buckets, and a brand-new IP
-    is refused once the bucket map is at _SMTP_TEST_MAX_IPS — so a source-IP
-    spray cannot grow the dict unboundedly even within a single window.
-    """
+    """Atomically rate-limit one SMTP test attempt."""
+    global _smtp_last_sweep
     with _smtp_test_lock:
-        global _smtp_last_sweep
-        now = time.monotonic()
-        if now - _smtp_last_sweep >= _SMTP_TEST_WINDOW:
-            for key in list(_smtp_test_attempts):
-                recent = [t for t in _smtp_test_attempts[key] if now - t < _SMTP_TEST_WINDOW]
-                if recent:
-                    _smtp_test_attempts[key] = recent
-                else:
-                    _smtp_test_attempts.pop(key, None)
-            _smtp_last_sweep = now
-        recent = [t for t in _smtp_test_attempts.get(ip, []) if now - t < _SMTP_TEST_WINDOW]
-        if recent:
-            _smtp_test_attempts[ip] = recent
-        else:
-            _smtp_test_attempts.pop(ip, None)
-        if len(recent) >= _SMTP_TEST_LIMIT:
-            return True
-        if len(_smtp_test_attempts) >= _SMTP_TEST_MAX_IPS and ip not in _smtp_test_attempts:
-            # At the tracked-IP ceiling with a brand-new source: refuse rather
-            # than let the map grow past the cap during an active spray.
-            return True
-        _smtp_test_attempts.setdefault(ip, []).append(now)
-        return False
+        throttled, _smtp_last_sweep = utils.sliding_window_check_and_record(
+            _smtp_test_attempts, ip, _SMTP_TEST_LIMIT, _SMTP_TEST_WINDOW,
+            max_keys=_SMTP_TEST_MAX_IPS, last_sweep=_smtp_last_sweep,
+        )
+        return throttled
 
 
 @app.post("/api/settings/smtp")
@@ -10088,39 +10039,12 @@ _preview_last_sweep = 0.0
 def _preview_throttled(ip: str) -> bool:
     """Atomically rate-limit one preview attempt (check-and-record)."""
     global _preview_last_sweep
-    now = time.monotonic()
     with _preview_throttle_lock:
-        # Global sweep (at most once per window) prunes stale buckets, so a
-        # rotating-IP spray cannot permanently exhaust the tracked-IP ceiling
-        # with expired entries and 429 every new legitimate user.
-        if now - _preview_last_sweep >= _PREVIEW_THROTTLE_WINDOW:
-            for key in list(_preview_throttle_attempts):
-                recent = [
-                    t for t in _preview_throttle_attempts[key]
-                    if now - t < _PREVIEW_THROTTLE_WINDOW
-                ]
-                if recent:
-                    _preview_throttle_attempts[key] = recent
-                else:
-                    _preview_throttle_attempts.pop(key, None)
-            _preview_last_sweep = now
-        recent = [
-            t for t in _preview_throttle_attempts.get(ip, [])
-            if now - t < _PREVIEW_THROTTLE_WINDOW
-        ]
-        if recent:
-            _preview_throttle_attempts[ip] = recent
-        else:
-            _preview_throttle_attempts.pop(ip, None)
-        if len(recent) >= _PREVIEW_THROTTLE_LIMIT:
-            return True
-        if (
-            len(_preview_throttle_attempts) >= _PREVIEW_THROTTLE_MAX_IPS
-            and ip not in _preview_throttle_attempts
-        ):
-            return True
-        _preview_throttle_attempts.setdefault(ip, []).append(now)
-        return False
+        throttled, _preview_last_sweep = utils.sliding_window_check_and_record(
+            _preview_throttle_attempts, ip, _PREVIEW_THROTTLE_LIMIT, _PREVIEW_THROTTLE_WINDOW,
+            max_keys=_PREVIEW_THROTTLE_MAX_IPS, last_sweep=_preview_last_sweep,
+        )
+        return throttled
 
 
 def _preview_limit_info(rendered: str, destination_type: str | None) -> dict:

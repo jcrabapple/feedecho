@@ -25,6 +25,7 @@ import invites
 import plans
 from database import get_db
 from security import SESSION_TTL_SECONDS, hash_password, read_session, sign_session, verify_password
+import utils
 from utils import EMAIL_RE as _EMAIL_RE
 
 # Minimal in-memory login throttle: 5 failed attempts per IP per 5 minutes.
@@ -212,43 +213,30 @@ def _client_ip(request: Request) -> str:
     return candidate
 
 
-def _prune(bucket: dict[str, list[float]], key: str, window: float) -> list[float]:
-    now = time.monotonic()
-    attempts = [t for t in bucket.get(key, []) if now - t < window]
-    if attempts:
-        bucket[key] = attempts
-    else:
-        bucket.pop(key, None)  # evict empty keys so the dict can't grow
-    return attempts
-
-
 def _throttled(ip: str) -> bool:
     with _login_lock:
-        return len(_prune(_login_attempts, ip, _LOGIN_WINDOW_SECONDS)) >= _MAX_LOGIN_ATTEMPTS
+        return utils.sliding_window_throttled(_login_attempts, ip, _MAX_LOGIN_ATTEMPTS, _LOGIN_WINDOW_SECONDS)
 
 
 def _register_throttled(ip: str) -> bool:
     with _login_lock:
-        return (
-            len(_prune(_register_attempts, ip, _REGISTER_WINDOW_SECONDS))
-            >= _MAX_REGISTER_ATTEMPTS
-        )
+        return utils.sliding_window_throttled(_register_attempts, ip, _MAX_REGISTER_ATTEMPTS, _REGISTER_WINDOW_SECONDS)
 
 
 def _record_failure(ip: str) -> None:
     with _login_lock:
-        _login_attempts.setdefault(ip, []).append(time.monotonic())
+        utils.sliding_window_record(_login_attempts, ip)
 
 
 def _record_register(ip: str) -> None:
     with _login_lock:
-        _register_attempts.setdefault(ip, []).append(time.monotonic())
+        utils.sliding_window_record(_register_attempts, ip)
 
 
 def _clear_failures(ip: str) -> None:
     """A successful login resets the failure bucket for that IP."""
     with _login_lock:
-        _login_attempts.pop(ip, None)
+        utils.sliding_window_clear(_login_attempts, ip)
 
 
 def _set_session_cookie(
@@ -774,16 +762,13 @@ def logout(request: Request):
 # ── Password reset ────────────────────────────────────────────────────────────
 
 def _forgot_throttled(ip: str) -> bool:
-    # Shares _prune's eviction and the lock: reassigning an empty bucket left
-    # a permanent entry per IP that ever hit the endpoint, and the dict was
-    # mutated from request threads without synchronisation.
     with _login_lock:
-        return len(_prune(_forgot_attempts, ip, _FORGOT_WINDOW)) >= _FORGOT_LIMIT
+        return utils.sliding_window_throttled(_forgot_attempts, ip, _FORGOT_LIMIT, _FORGOT_WINDOW)
 
 
 def _record_forgot(ip: str) -> None:
     with _login_lock:
-        _forgot_attempts.setdefault(ip, []).append(time.monotonic())
+        utils.sliding_window_record(_forgot_attempts, ip)
 
 
 def forgot_page(request: Request):

@@ -46,6 +46,8 @@
     </div>
     <div class="history-filter-row-bottom">
         <div class="history-filter-dates-actions">
+            <input type="hidden" id="history-tz" name="tz" value="{{ filters.tz }}">
+            <input type="hidden" id="history-tz-offset" name="tz_offset" value="{{ filters.tz_offset }}">
             <div class="history-date-field">
                 <label for="history-date-from">From</label>
                 <input type="date" id="history-date-from" name="date_from" value="{{ filters.date_from }}">
@@ -54,6 +56,7 @@
                 <label for="history-date-to">To</label>
                 <input type="date" id="history-date-to" name="date_to" value="{{ filters.date_to }}">
             </div>
+            <span class="history-tz-caption" id="history-tz-caption">{% if filters.tz %}Local time ({{ filters.tz }}){% elif filters.tz_offset %}Local time{% else %}UTC{% endif %}</span>
             <button type="submit" class="btn btn-primary">Filter</button>
             {% if filtered %}<a class="filter-clear" href="/history">Clear</a>{% endif %}
         </div>
@@ -97,9 +100,10 @@
     <tbody id="history-tbody">
         {% for post in posts %}
         {% set title_text = post.item_title or '' %}
+        {% set row_actionable = post.status in ('failed', 'gave_up') %}
         <tr id="history-row-{{ post.id }}" data-post-id="{{ post.id }}" data-status="{{ post.status }}">
             <td data-label="Select" class="history-select-col">
-                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ title_text[:60] or ('post ' ~ post.id) }}">
+                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ title_text[:60] or ('post ' ~ post.id) }}"{% if not row_actionable %} disabled{% endif %}>
             </td>
             <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
             <td data-label="Feed">{{ post.feed_name }}</td>

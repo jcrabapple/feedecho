@@ -455,13 +455,21 @@ async function retryPost(postedId, btn) {
     }
 }
 
-function showHistoryBanner(message, isError = false) {
+function showHistoryBanner(message, variant = 'ok') {
     const banner = document.getElementById('history-retry-banner');
     if (!banner) return;
+    const mode = variant === true ? 'error' : (variant === false ? 'ok' : (variant || 'ok'));
     banner.textContent = message;
-    banner.classList.toggle('flash-error', Boolean(isError));
-    banner.classList.toggle('flash-ok', !isError);
+    banner.classList.toggle('flash-error', mode === 'error');
+    banner.classList.toggle('flash-warn', mode === 'warn');
+    banner.classList.toggle('flash-ok', mode === 'ok');
     banner.hidden = false;
+}
+
+function _historyIsEligibleForBulkAction(status, action) {
+    if (action === 'retry') return status === 'failed' || status === 'gave_up';
+    if (action === 'give_up') return status === 'failed';
+    return false;
 }
 
 function historySyncSelectionUI() {
@@ -472,31 +480,63 @@ function historySyncSelectionUI() {
     const countLabel = document.getElementById('history-bulk-label');
     if (!tbody) return;
 
-    const checks = Array.from(tbody.querySelectorAll('.history-row-check'));
+    const actionableChecks = [];
     const checked = [];
-    checks.forEach((cb) => {
-        const row = cb.closest('tr');
-        if (row) row.classList.toggle('is-selected', cb.checked);
-        if (cb.checked) checked.push(cb);
+    const eligibleCounts = { retry: 0, give_up: 0 };
+    tbody.querySelectorAll('tr').forEach((row) => {
+        const cb = row.querySelector('.history-row-check');
+        if (!cb) return;
+        if (cb.disabled) {
+            cb.checked = false;
+            row.classList.remove('is-selected');
+            return;
+        }
+        actionableChecks.push(cb);
+        row.classList.toggle('is-selected', cb.checked);
+        if (cb.checked) {
+            checked.push(cb);
+            const status = row.dataset.status || '';
+            if (_historyIsEligibleForBulkAction(status, 'retry')) eligibleCounts.retry += 1;
+            if (_historyIsEligibleForBulkAction(status, 'give_up')) eligibleCounts.give_up += 1;
+        }
     });
 
     if (selectAll) {
-        selectAll.checked = checks.length > 0 && checked.length === checks.length;
-        selectAll.indeterminate = checked.length > 0 && checked.length < checks.length;
+        selectAll.disabled = actionableChecks.length === 0;
+        selectAll.checked = actionableChecks.length > 0 && checked.length === actionableChecks.length;
+        selectAll.indeterminate = checked.length > 0 && checked.length < actionableChecks.length;
     }
     if (bulkBar) {
         bulkBar.hidden = checked.length === 0;
     }
     if (countBadge) countBadge.textContent = String(checked.length);
     if (countLabel) countLabel.textContent = `${checked.length} selected`;
+
+    const bulkBtnConfig = [
+        ['history-bulk-retry', 'Retry selected', eligibleCounts.retry],
+        ['history-bulk-give-up', 'Give up selected', eligibleCounts.give_up],
+    ];
+    bulkBtnConfig.forEach(([id, label, count]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.textContent = `${label} (${count})`;
+        btn.disabled = count === 0;
+    });
 }
 
 function _historyUpdateRowAfterBulk(row, item) {
     const statusCell = row.querySelector('td[data-label="Status"]');
     const errorCell = row.querySelector('td[data-label="Error"]');
     const actionsCell = row.querySelector('td[data-label="Actions"]');
+    const rowCheck = row.querySelector('.history-row-check');
     const postId = Number(item.id);
     row.dataset.status = item.status;
+
+    if (rowCheck) {
+        const actionable = item.status === 'failed' || item.status === 'gave_up';
+        rowCheck.disabled = !actionable;
+        if (!actionable) rowCheck.checked = false;
+    }
 
     if (item.status === 'failed') {
         if (statusCell) {
@@ -528,7 +568,10 @@ async function historyRunBulkAction(action) {
     const tbody = document.getElementById('history-tbody');
     if (!tbody) return;
     const ids = [];
-    tbody.querySelectorAll('.history-row-check:checked').forEach((cb) => {
+    tbody.querySelectorAll('.history-row-check:checked:not(:disabled)').forEach((cb) => {
+        const row = cb.closest('tr');
+        const status = row ? (row.dataset.status || '') : '';
+        if (!_historyIsEligibleForBulkAction(status, action)) return;
         const idNum = parseInt(cb.value, 10);
         if (!isNaN(idNum)) ids.push(idNum);
     });
@@ -536,8 +579,8 @@ async function historyRunBulkAction(action) {
 
     if (action === 'give_up') {
         const msg = ids.length === 1
-            ? 'Give up on 1 selected item? Eligible failed items will not be retried, while queued items remain untouched.'
-            : `Give up on ${ids.length} selected items? Eligible failed items will not be retried, while queued items remain untouched.`;
+            ? 'Give up on 1 eligible failed item? It will not be retried automatically.'
+            : `Give up on ${ids.length} eligible failed items? They will not be retried automatically.`;
         const confirmed = await feConfirm({
             title: 'Give up on selected items?',
             message: msg,
@@ -560,7 +603,7 @@ async function historyRunBulkAction(action) {
         });
         const data = await parseActionResponse(resp);
         if (!resp.ok || !data || !data.success) {
-            showHistoryBanner(getActionErrorMessage(resp, data, 'Bulk action failed'), true);
+            showHistoryBanner(getActionErrorMessage(resp, data, 'Bulk action failed'), 'error');
             return;
         }
         (data.items || []).forEach((item) => {
@@ -575,19 +618,82 @@ async function historyRunBulkAction(action) {
         const updated = Number(data.updated || 0);
         const skipped = Number(data.skipped || 0);
         const skippedPart = skipped > 0 ? ` (${skipped} skipped)` : '';
-        if (action === 'retry') {
-            showHistoryBanner(`Queued ${updated} item${updated === 1 ? '' : 's'} for immediate retry${skippedPart}.`);
+        if (updated === 0) {
+            const actionLabel = action === 'retry' ? 'queued for retry' : 'marked as given up';
+            showHistoryBanner(`No items were ${actionLabel}${skippedPart}.`, 'warn');
+        } else if (action === 'retry') {
+            showHistoryBanner(`Queued ${updated} item${updated === 1 ? '' : 's'} for immediate retry${skippedPart}.`, 'ok');
         } else {
-            showHistoryBanner(`Marked ${updated} item${updated === 1 ? '' : 's'} as given up${skippedPart}.`);
+            showHistoryBanner(`Marked ${updated} item${updated === 1 ? '' : 's'} as given up${skippedPart}.`, 'ok');
         }
     } catch (e) {
-        showHistoryBanner('Bulk request failed: ' + e.message, true);
+        showHistoryBanner('Bulk request failed: ' + e.message, 'error');
     } finally {
-        actionBtns.forEach((b) => { b.disabled = false; });
+        historySyncSelectionUI();
+    }
+}
+
+function _formatHistoryTimeZoneShort(tzName) {
+    try {
+        const opts = tzName ? { timeZone: tzName, timeZoneName: 'short' } : { timeZoneName: 'short' };
+        const parts = new Intl.DateTimeFormat(undefined, opts).formatToParts(new Date());
+        const tzPart = parts.find((p) => p.type === 'timeZoneName');
+        if (tzPart && tzPart.value) return tzPart.value;
+    } catch (_e) {
+        // Fall through to offset formatting.
+    }
+    if (tzName) return tzName;
+    const offsetMin = new Date().getTimezoneOffset();
+    if (!Number.isFinite(offsetMin) || offsetMin === 0) return 'UTC';
+    const sign = offsetMin <= 0 ? '+' : '-';
+    const absMin = Math.abs(offsetMin);
+    const hrs = Math.floor(absMin / 60);
+    const mins = absMin % 60;
+    return mins ? `UTC${sign}${hrs}:${String(mins).padStart(2, '0')}` : `UTC${sign}${hrs}`;
+}
+
+function _initHistoryTimezoneControls() {
+    const tzInput = document.getElementById('history-tz');
+    const tzOffsetInput = document.getElementById('history-tz-offset');
+    const caption = document.getElementById('history-tz-caption');
+    if (!tzInput && !tzOffsetInput && !caption) return;
+
+    const detectedTz = typeof _detectBrowserTimeZone === 'function' ? _detectBrowserTimeZone() : '';
+    if (detectedTz) {
+        if (tzInput) {
+            tzInput.disabled = false;
+            tzInput.value = detectedTz;
+        }
+        if (tzOffsetInput) {
+            tzOffsetInput.value = '';
+            tzOffsetInput.disabled = true;
+        }
+        if (caption) {
+            const shortLabel = _formatHistoryTimeZoneShort(detectedTz);
+            caption.textContent = `Local time (${shortLabel})`;
+            caption.title = `Date filters use your local timezone (${detectedTz})`;
+        }
+    } else {
+        const offsetMin = new Date().getTimezoneOffset();
+        if (tzInput) {
+            tzInput.value = '';
+            tzInput.disabled = true;
+        }
+        if (tzOffsetInput) {
+            tzOffsetInput.disabled = false;
+            tzOffsetInput.value = Number.isFinite(offsetMin) ? String(offsetMin) : '';
+        }
+        if (caption) {
+            const shortLabel = _formatHistoryTimeZoneShort('');
+            caption.textContent = `Local time (${shortLabel})`;
+            caption.title = `Date filters use your local timezone (${shortLabel})`;
+        }
     }
 }
 
 function initHistoryPage() {
+    _initHistoryTimezoneControls();
+
     const banner = document.getElementById('history-retry-banner');
     if (banner) {
         let msg = '';
@@ -596,7 +702,7 @@ function initHistoryPage() {
             if (msg) sessionStorage.removeItem('feedecho_history_retry_msg');
         } catch (_) {}
         if (msg) {
-            showHistoryBanner(msg, false);
+            showHistoryBanner(msg, 'ok');
         }
     }
 
@@ -604,7 +710,7 @@ function initHistoryPage() {
     const tbody = document.getElementById('history-tbody');
     if (selectAll && tbody) {
         selectAll.addEventListener('change', () => {
-            tbody.querySelectorAll('.history-row-check').forEach((cb) => {
+            tbody.querySelectorAll('.history-row-check:not(:disabled)').forEach((cb) => {
                 cb.checked = selectAll.checked;
             });
             historySyncSelectionUI();

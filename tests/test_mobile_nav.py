@@ -188,5 +188,5 @@ class TestNavTemplate:
         assert BASE_HTML.count('href="/howto"') == 1
 
     def test_cache_buster_bumped(self):
-        assert 'style.css?v=77' in BASE_HTML
-        assert 'app.js?v=75' in BASE_HTML
+        assert 'style.css?v=78' in BASE_HTML
+        assert 'app.js?v=76' in BASE_HTML

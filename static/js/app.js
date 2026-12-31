@@ -143,57 +143,228 @@ async function retryFeedNow(feedId, btn) {
     }
 }
 
-async function generatePokeUrl(feedId, btn) {
-    if (btn && btn.disabled) return;
+async function writeClipboardText(text) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (_) {
+            // Fall through to execCommand fallback
+        }
+    }
+    if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+        return false;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    try {
+        ta.focus();
+        ta.select();
+        return typeof document.execCommand === 'function' ? !!document.execCommand('copy') : false;
+    } catch (_) {
+        return false;
+    } finally {
+        if (ta.parentNode) ta.parentNode.removeChild(ta);
+    }
+}
+
+async function copyToClipboard(text, btn, label) {
+    if (!text) return false;
+    const copied = await writeClipboardText(text);
+    const what = label || 'Value';
+    if (!copied) {
+        showStatus(btn, `Could not copy ${what.toLowerCase()} automatically — select and copy manually`, 'error');
+        return false;
+    }
+    if (btn && typeof btn.querySelector === 'function' && typeof document.createElement === 'function') {
+        let badge = btn.querySelector('.copy-feedback-badge');
+        if (!badge) {
+            badge = document.createElement('span');
+            badge.className = 'copy-feedback-badge';
+            badge.setAttribute('aria-hidden', 'true');
+            badge.textContent = '\u2713 Copied';
+            btn.appendChild(badge);
+        }
+        badge.hidden = false;
+        if (btn.classList) btn.classList.add('is-copied');
+        if (btn._copyTimer) clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(() => {
+            if (badge) badge.hidden = true;
+            if (btn.classList) btn.classList.remove('is-copied');
+            btn._copyTimer = null;
+        }, 2200);
+    }
+    showStatus(btn, `${what} copied to clipboard`, 'success');
+    return true;
+}
+
+async function copySecretInput(inputId, btn, label) {
+    const input = document.getElementById(inputId);
+    if (!input || !input.value) return false;
+    return copyToClipboard(input.value, btn, label);
+}
+
+async function copyElementText(elementId, btn, label) {
+    const el = document.getElementById(elementId);
+    const text = el ? (el.textContent || '').trim() : '';
+    if (!text) return false;
+    return copyToClipboard(text, btn, label);
+}
+
+async function generatePokeUrl(feedId, btn, options) {
+    const opts = options || {};
+    const isRegen = !!opts.regenerate;
     const input = document.getElementById(`poke-url-${feedId}`);
+    const toggleBtn = document.getElementById(`poke-toggle-${feedId}`) || (!isRegen ? btn : null);
+    const copyBtn = document.getElementById(`poke-copy-${feedId}`);
+    const regenBtn = document.getElementById(`poke-regen-${feedId}`) || (isRegen ? btn : null);
+    const footer = document.getElementById(`poke-footer-${feedId}`);
+    const row = document.getElementById(`feed-row-${feedId}`);
+    if ((btn && btn.disabled) || (toggleBtn && toggleBtn.disabled) || (regenBtn && regenBtn.disabled)) {
+        return;
+    }
+
+    // Safe Hide toggle when already revealed and not explicitly regenerating
+    if (!isRegen && input && input.value !== '') {
+        input.value = '';
+        input.placeholder = 'URL active (click Reveal)';
+        if (copyBtn) copyBtn.disabled = true;
+        if (toggleBtn) {
+            toggleBtn.textContent = 'Reveal';
+            if (typeof toggleBtn.setAttribute === 'function') toggleBtn.setAttribute('aria-label', 'Reveal instant refresh URL');
+        }
+        return;
+    }
+
+    if (isRegen) {
+        const confirmed = await feConfirm({
+            title: 'Regenerate instant refresh URL?',
+            message: 'This immediately replaces the active webhook URL. Any publisher or automation using the current URL will stop working until updated.',
+            confirmLabel: 'Regenerate URL',
+            danger: true,
+        });
+        if (!confirmed) return;
+    }
+
     const origText = btn ? btn.textContent : '';
+    const statusTarget = toggleBtn || btn;
     let succeeded = false;
+    if (toggleBtn) toggleBtn.disabled = true;
+    if (regenBtn) regenBtn.disabled = true;
     if (btn) {
         btn.disabled = true;
         btn.textContent = 'Working...';
     }
     try {
-        const isRegen = input && input.value !== '';
         const body = new URLSearchParams();
         if (isRegen) body.set('regenerate', '1');
         const resp = await fetch(`/api/feeds/${feedId}/poke-token`, { method: 'POST', body });
         const data = await parseActionResponse(resp);
         if (!resp.ok || !data) {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate instant refresh URL'), 'error');
+            showStatus(statusTarget, getActionErrorMessage(resp, data, 'Failed to generate instant refresh URL'), 'error');
             return;
         }
         if (data.success) {
             if (input) {
-                input.value = data.poke_url;
+                input.value = data.poke_url || '';
                 if (typeof input.select === 'function') input.select();
             }
+            if (copyBtn) copyBtn.disabled = !(data.poke_url);
+            if (footer) footer.hidden = false;
+            if (row) row.dataset.hasPokeToken = '1';
             succeeded = true;
-            showStatus(btn, 'Instant refresh URL generated', 'success');
+            showStatus(statusTarget, isRegen ? 'Instant refresh URL regenerated' : 'Instant refresh URL ready', 'success');
         } else {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to generate instant refresh URL'), 'error');
+            showStatus(statusTarget, getActionErrorMessage(resp, data, 'Failed to generate instant refresh URL'), 'error');
         }
     } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
+        showStatus(statusTarget, 'Request failed: ' + e.message, 'error');
     } finally {
+        if (toggleBtn) toggleBtn.disabled = false;
+        if (regenBtn) regenBtn.disabled = false;
         if (btn) {
             btn.disabled = false;
-            btn.textContent = succeeded ? 'Regenerate' : origText;
+            if (isRegen) {
+                btn.textContent = origText;
+            } else {
+                btn.textContent = succeeded ? 'Hide' : origText;
+            }
+        }
+        if (succeeded && toggleBtn) {
+            toggleBtn.textContent = 'Hide';
+            if (typeof toggleBtn.setAttribute === 'function') toggleBtn.setAttribute('aria-label', 'Hide instant refresh URL');
         }
     }
+}
+
+async function regeneratePokeUrl(feedId, btn) {
+    return generatePokeUrl(feedId, btn, { regenerate: true });
 }
 
 async function manageEchoFeedUrl(feedId, action, btn) {
     const jsonInput = document.getElementById(`echo-feed-json-${feedId}`);
     const rssInput = document.getElementById(`echo-feed-rss-${feedId}`);
+    const jsonCopyBtn = document.getElementById(`echo-feed-copy-json-${feedId}`);
+    const rssCopyBtn = document.getElementById(`echo-feed-copy-rss-${feedId}`);
     const mainBtn = document.getElementById(`echo-feed-btn-${feedId}`);
+    const regenBtn = document.getElementById(`echo-feed-regen-${feedId}`);
     const revokeBtn = document.getElementById(`echo-feed-revoke-${feedId}`);
+    const dangerGroup = document.getElementById(`echo-feed-danger-${feedId}`);
     const row = document.getElementById(`feed-row-${feedId}`);
-    if ((btn && btn.disabled) || (mainBtn && mainBtn.disabled) || (revokeBtn && revokeBtn.disabled)) {
+    if ((btn && btn.disabled) || (mainBtn && mainBtn.disabled) || (regenBtn && regenBtn.disabled) || (revokeBtn && revokeBtn.disabled)) {
         return;
     }
+
+    const isRevoke = action === 'revoke';
+    const isRegen = action === 'regenerate';
+
+    // Safe Hide toggle when already revealed and neither regenerate nor revoke
+    if (!isRevoke && !isRegen && ((jsonInput && jsonInput.value !== '') || (rssInput && rssInput.value !== ''))) {
+        if (jsonInput) {
+            jsonInput.value = '';
+            jsonInput.placeholder = 'Feed active (click Reveal URLs)';
+        }
+        if (rssInput) {
+            rssInput.value = '';
+            rssInput.placeholder = 'Feed active (click Reveal URLs)';
+        }
+        if (jsonCopyBtn) jsonCopyBtn.disabled = true;
+        if (rssCopyBtn) rssCopyBtn.disabled = true;
+        if (mainBtn) {
+            mainBtn.textContent = 'Reveal URLs';
+            if (typeof mainBtn.setAttribute === 'function') mainBtn.setAttribute('aria-label', 'Reveal crosspost feed URLs');
+        }
+        return;
+    }
+
+    if (isRegen) {
+        const confirmed = await feConfirm({
+            title: 'Regenerate crosspost feed URLs?',
+            message: 'This immediately replaces both the JSON and RSS crosspost feed URLs. Existing readers or embeds using the old URLs will stop working until updated.',
+            confirmLabel: 'Regenerate URLs',
+            danger: true,
+        });
+        if (!confirmed) return;
+    } else if (isRevoke) {
+        const confirmed = await feConfirm({
+            title: 'Disable crosspost feed?',
+            message: 'This revokes both the JSON and RSS crosspost feed URLs immediately. Readers or embeds using these URLs will receive 404 errors until you generate new URLs.',
+            confirmLabel: 'Disable feed',
+            danger: true,
+        });
+        if (!confirmed) return;
+    }
+
     const origText = btn ? btn.textContent : '';
+    const statusTarget = mainBtn || btn;
     let succeeded = false;
     if (mainBtn) mainBtn.disabled = true;
+    if (regenBtn) regenBtn.disabled = true;
     if (revokeBtn) revokeBtn.disabled = true;
     if (btn) {
         btn.disabled = true;
@@ -201,20 +372,20 @@ async function manageEchoFeedUrl(feedId, action, btn) {
     }
     try {
         const body = new URLSearchParams();
-        if (action === 'revoke') {
+        if (isRevoke) {
             body.set('revoke', '1');
-        } else if (jsonInput && jsonInput.value !== '') {
+        } else if (isRegen) {
             body.set('regenerate', '1');
         }
         const resp = await fetch(`/api/feeds/${feedId}/echo-feed-token`, { method: 'POST', body });
         const data = await parseActionResponse(resp);
         if (!resp.ok || !data) {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to update crosspost feed URL'), 'error');
+            showStatus(statusTarget, getActionErrorMessage(resp, data, 'Failed to update crosspost feed URL'), 'error');
             return;
         }
         if (data.success) {
             succeeded = true;
-            if (action === 'revoke') {
+            if (isRevoke) {
                 if (jsonInput) {
                     jsonInput.value = '';
                     jsonInput.placeholder = 'Not generated';
@@ -223,35 +394,51 @@ async function manageEchoFeedUrl(feedId, action, btn) {
                     rssInput.value = '';
                     rssInput.placeholder = 'Not generated';
                 }
-                if (mainBtn) mainBtn.textContent = 'Generate';
+                if (jsonCopyBtn) jsonCopyBtn.disabled = true;
+                if (rssCopyBtn) rssCopyBtn.disabled = true;
+                if (mainBtn) {
+                    mainBtn.textContent = 'Generate URLs';
+                    if (typeof mainBtn.setAttribute === 'function') mainBtn.setAttribute('aria-label', 'Generate crosspost feed URLs');
+                }
+                if (regenBtn) regenBtn.hidden = true;
                 if (revokeBtn) revokeBtn.hidden = true;
+                if (dangerGroup) dangerGroup.hidden = true;
                 if (row) row.dataset.hasEchoFeedToken = '0';
-                showStatus(mainBtn || btn, 'Crosspost feed disabled', 'success');
+                showStatus(statusTarget, 'Crosspost feed disabled', 'success');
             } else {
                 if (jsonInput) {
                     jsonInput.value = data.json_url || '';
                     if (typeof jsonInput.select === 'function') jsonInput.select();
                 }
                 if (rssInput) rssInput.value = data.rss_url || '';
+                if (jsonCopyBtn) jsonCopyBtn.disabled = !(data.json_url);
+                if (rssCopyBtn) rssCopyBtn.disabled = !(data.rss_url);
+                if (regenBtn) regenBtn.hidden = false;
                 if (revokeBtn) revokeBtn.hidden = false;
+                if (dangerGroup) dangerGroup.hidden = false;
                 if (row) row.dataset.hasEchoFeedToken = '1';
-                showStatus(btn, 'Crosspost feed URLs ready', 'success');
+                showStatus(statusTarget, isRegen ? 'Crosspost feed URLs regenerated' : 'Crosspost feed URLs ready', 'success');
             }
         } else {
-            showStatus(btn, getActionErrorMessage(resp, data, 'Failed to update crosspost feed URL'), 'error');
+            showStatus(statusTarget, getActionErrorMessage(resp, data, 'Failed to update crosspost feed URL'), 'error');
         }
     } catch (e) {
-        showStatus(btn, 'Request failed: ' + e.message, 'error');
+        showStatus(statusTarget, 'Request failed: ' + e.message, 'error');
     } finally {
         if (mainBtn) mainBtn.disabled = false;
+        if (regenBtn) regenBtn.disabled = false;
         if (revokeBtn) revokeBtn.disabled = false;
         if (btn) {
             btn.disabled = false;
-            if (action === 'revoke') {
+            if (isRevoke || isRegen) {
                 btn.textContent = origText;
             } else {
-                btn.textContent = succeeded ? 'Regenerate' : origText;
+                btn.textContent = succeeded ? 'Hide URLs' : origText;
             }
+        }
+        if (succeeded && !isRevoke && mainBtn) {
+            mainBtn.textContent = 'Hide URLs';
+            if (typeof mainBtn.setAttribute === 'function') mainBtn.setAttribute('aria-label', 'Hide crosspost feed URLs');
         }
     }
 }
@@ -367,26 +554,39 @@ function editFeed(feedId, focusField) {
                     </label>
                     <span class="hint">When on, AI-generated alt text replaces the alt text this feed provides for its images. Vision API: <strong>${escapeHTML(altTextStatus)}</strong> &mdash; <a href="/settings#ai-alt-text" class="inline-action-link">Configure in Settings</a>.</span>
                 </div>
-                <label class="form-full">Instant refresh URL
+                <div class="form-full form-field secret-url-section">
+                    <label for="poke-url-${feedId}">Instant refresh URL</label>
                     <div class="poke-row">
-                        <input type="text" id="poke-url-${feedId}" readonly value="" placeholder="${hasPokeToken ? 'URL active (click Reveal)' : 'Not generated'}">
-                        <button type="button" class="btn-sm" onclick="generatePokeUrl(${feedId}, this)">${hasPokeToken ? 'Reveal' : 'Generate'}</button>
+                        <input type="text" id="poke-url-${feedId}" class="secret-url-input" readonly value="" placeholder="${hasPokeToken ? 'URL active (click Reveal)' : 'Not generated'}">
+                        <button type="button" class="btn-sm btn-copy" id="poke-copy-${feedId}" onclick="copySecretInput('poke-url-${feedId}', this, 'Instant refresh URL')" aria-label="Copy instant refresh URL" disabled><span>Copy</span></button>
+                        <button type="button" class="btn-sm" id="poke-toggle-${feedId}" onclick="generatePokeUrl(${feedId}, this)" aria-label="${hasPokeToken ? 'Reveal instant refresh URL' : 'Generate instant refresh URL'}">${hasPokeToken ? 'Reveal' : 'Generate'}</button>
                     </div>
                     <span class="hint">Share this secret URL with a publisher or automation to trigger an immediate fetch the moment new content goes live. Regenerating revokes the old URL.</span>
-                </label>
-                <div class="form-full form-field">
+                    <div class="secret-url-footer" id="poke-footer-${feedId}"${hasPokeToken ? '' : ' hidden'}>
+                        <span class="secret-url-footer-note">Replaces the active webhook URL (requires confirmation)</span>
+                        <button type="button" class="btn-sm btn-danger-outline" id="poke-regen-${feedId}" onclick="regeneratePokeUrl(${feedId}, this)">Regenerate URL</button>
+                    </div>
+                </div>
+                <div class="form-full form-field secret-url-section">
                     <label for="echo-feed-json-${feedId}">Crosspost feed URLs (JSON &amp; RSS)</label>
                     <div class="poke-row">
                         <span class="badge badge-muted echo-feed-fmt">JSON</span>
-                        <input type="text" id="echo-feed-json-${feedId}" readonly value="" aria-label="Crosspost JSON feed URL" placeholder="${hasEchoFeedToken ? 'Feed active (click Reveal)' : 'Not generated'}">
-                        <button type="button" class="btn-sm" id="echo-feed-btn-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'toggle', this)">${hasEchoFeedToken ? 'Reveal' : 'Generate'}</button>
+                        <input type="text" id="echo-feed-json-${feedId}" class="secret-url-input" readonly value="" aria-label="Crosspost JSON feed URL" placeholder="${hasEchoFeedToken ? 'Feed active (click Reveal URLs)' : 'Not generated'}">
+                        <button type="button" class="btn-sm btn-copy" id="echo-feed-copy-json-${feedId}" onclick="copySecretInput('echo-feed-json-${feedId}', this, 'Crosspost JSON URL')" aria-label="Copy crosspost JSON feed URL" disabled><span>Copy</span></button>
                     </div>
                     <div class="poke-row">
                         <span class="badge badge-muted echo-feed-fmt">RSS</span>
-                        <input type="text" id="echo-feed-rss-${feedId}" readonly value="" aria-label="Crosspost RSS feed URL" placeholder="${hasEchoFeedToken ? 'Feed active (click Reveal)' : 'Not generated'}">
-                        <button type="button" class="btn-sm" id="echo-feed-revoke-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'revoke', this)"${hasEchoFeedToken ? '' : ' hidden'}>Disable</button>
+                        <input type="text" id="echo-feed-rss-${feedId}" class="secret-url-input" readonly value="" aria-label="Crosspost RSS feed URL" placeholder="${hasEchoFeedToken ? 'Feed active (click Reveal URLs)' : 'Not generated'}">
+                        <button type="button" class="btn-sm btn-copy" id="echo-feed-copy-rss-${feedId}" onclick="copySecretInput('echo-feed-rss-${feedId}', this, 'Crosspost RSS URL')" aria-label="Copy crosspost RSS feed URL" disabled><span>Copy</span></button>
                     </div>
                     <span class="hint">Public read-only feeds of successful crosspost links for this feed (for linking blog posts to social copies). Supports optional <code>?url=</code>, <code>?destination=</code>, and <code>?limit=</code> query params. Regenerating or disabling revokes old URLs.</span>
+                    <div class="secret-url-footer secret-url-footer--split">
+                        <button type="button" class="btn-sm" id="echo-feed-btn-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'toggle', this)" aria-label="${hasEchoFeedToken ? 'Reveal crosspost feed URLs' : 'Generate crosspost feed URLs'}">${hasEchoFeedToken ? 'Reveal URLs' : 'Generate URLs'}</button>
+                        <div class="secret-url-danger-actions" id="echo-feed-danger-${feedId}"${hasEchoFeedToken ? '' : ' hidden'}>
+                            <button type="button" class="btn-sm btn-danger-outline" id="echo-feed-regen-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'regenerate', this)"${hasEchoFeedToken ? '' : ' hidden'}>Regenerate URLs</button>
+                            <button type="button" class="btn-sm btn-danger-outline" id="echo-feed-revoke-${feedId}" onclick="manageEchoFeedUrl(${feedId}, 'revoke', this)"${hasEchoFeedToken ? '' : ' hidden'}>Disable feed</button>
+                        </div>
+                    </div>
                 </div>
             </div>
             <p class="hint">Changing the URL resets the feed's starting point, so the next check starts fresh without back-posting old items.</p>

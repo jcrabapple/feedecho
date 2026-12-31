@@ -83,7 +83,7 @@ class TestMobileFormLayout:
 
     def test_cache_buster_bumped(self):
         base = (REPO_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-        assert 'style.css?v=76' in base, "CSS changed; bump the cache-buster so phones pick it up"
+        assert 'style.css?v=77' in base, "CSS changed; bump the cache-buster so phones pick it up"
 
     def test_smtp_test_email_label_is_visible(self):
         page = (REPO_ROOT / "templates" / "settings.html").read_text(encoding="utf-8")
@@ -127,4 +127,5 @@ class TestFeedEditRowWidths:
         js = (REPO_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
         assert 'class="echo-edit-form feed-edit-form"' in js
         assert '<div class="form-full check-row">' in js
-        assert '<label class="form-full">Instant refresh URL' in js
+        assert '<div class="form-full form-field secret-url-section">' in js
+        assert '>Instant refresh URL</label>' in js

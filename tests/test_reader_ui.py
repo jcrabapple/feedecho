@@ -1453,7 +1453,7 @@ async function runAll() {
         hasStale: previewBoxHtml.includes('Stale Item'),
     };
 
-    // 5. generatePokeUrl busy lock + Regenerate on success + original label on failure
+    // 5. generatePokeUrl busy lock + Hide on success + original label on failure
     const pk = makeSandbox();
     const pokeWrap = makeEl('div');
     const pokeInput = makeEl('input', { id: 'poke-url-3', value: '' });
@@ -1601,7 +1601,7 @@ runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
             },
             "pokeAfterOk": {
                 "disabled": False,
-                "text": "Regenerate",
+                "text": "Hide",
                 "value": "https://example.com/poke/abc",
             },
         }

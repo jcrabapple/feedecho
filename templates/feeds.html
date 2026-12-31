@@ -366,22 +366,17 @@
         <div class="utility-body">
             <div class="opml-actions">
                 <a class="btn-sm" href="/api/feeds/opml">Export OPML</a>
-                <form method="post" action="/api/feeds/opml" enctype="multipart/form-data" class="opml-import-form">
-                    <label for="opml-file">Upload OPML file</label>
-                    <input type="file" name="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml">
-                    <label for="opml">Or paste OPML XML</label>
-                    <textarea name="opml" id="opml" rows="4" placeholder="Paste an OPML document to bulk-add subscriptions…"></textarea>
-                    <button type="submit" class="btn-sm btn-primary">Import OPML</button>
-                </form>
-                {% if request.query_params.get('imported') is not none %}
-                <p class="hint mb-0">
-                    Import summary: {{ request.query_params.get('imported', 0) }} imported,
-                    {{ request.query_params.get('duplicate', 0) }} duplicate,
-                    {{ request.query_params.get('invalid', 0) }} invalid,
-                    {{ request.query_params.get('capped', 0) }} skipped by plan cap.{% if (request.query_params.get('capped', '0') | int) > 0 %} <a href="{{ '/settings#billing' if billing_enabled else '/pricing' }}">Upgrade plan</a>{% endif %}
-                </p>
-                {% endif %}
+                <button type="button" class="btn-sm btn-primary" id="utility-opml-import-btn" onclick="openOpmlImportDrawer()">Import OPML</button>
             </div>
+            <p class="hint mb-0">Import OPML opens the interactive importer to preview subscriptions, check feed health, and pick which feeds to add.</p>
+            {% if request.query_params.get('imported') is not none %}
+            <p class="hint mb-0">
+                Import summary: {{ request.query_params.get('imported', 0) }} imported,
+                {{ request.query_params.get('duplicate', 0) }} duplicate,
+                {{ request.query_params.get('invalid', 0) }} invalid,
+                {{ request.query_params.get('capped', 0) }} skipped by plan cap.{% if (request.query_params.get('capped', '0') | int) > 0 %} <a href="{{ '/settings#billing' if billing_enabled else '/pricing' }}">Upgrade plan</a>{% endif %}
+            </p>
+            {% endif %}
         </div>
     </details>
 
@@ -392,8 +387,13 @@
         <div class="utility-body">
             <p class="hint">Drag this link to your bookmarks bar, then click it on any article or blog page to open FeedEcho with that page's URL prefilled — FeedEcho resolves the site's feed link automatically.</p>
             <p><a class="bookmarklet-link" href="javascript:(function(){var u=location.href;if(u.indexOf('?add=')<0){u=u.split('#')[0];}location.href='{{ request.url.scheme }}://{{ request.url.netloc }}/feeds?add='+encodeURIComponent(u);})()" title="Drag me to your bookmarks bar">+ Subscribe in FeedEcho</a></p>
-            <p class="hint">Or copy this snippet into a bookmark's URL field (replace <code>{% raw %}{{ scheme }}://{{ netloc }}{% endraw %}</code> with this page's base URL):</p>
-            {% raw %}<pre class="bookmarklet-code">javascript:(function(){var u=location.href;if(u.indexOf('?add=')&lt;0){u=u.split('#')[0];}location.href='{{ scheme }}://{{ netloc }}/feeds?add='+encodeURIComponent(u);})()</pre>{% endraw %}
+            <p class="hint">Or copy this snippet into a bookmark's URL field:</p>
+            <div class="bookmarklet-snippet-wrap">
+                <pre class="bookmarklet-code" id="bookmarklet-code">javascript:(function(){var u=location.href;if(u.indexOf('?add=')&lt;0){u=u.split('#')[0];}location.href='{{ request.url.scheme }}://{{ request.url.netloc }}/feeds?add='+encodeURIComponent(u);})()</pre>
+                <div class="bookmarklet-snippet-actions">
+                    <button type="button" class="btn-sm btn-copy" id="copy-bookmarklet-btn" onclick="copyElementText('bookmarklet-code', this, 'Bookmarklet snippet')" aria-label="Copy bookmarklet snippet"><span>Copy snippet</span></button>
+                </div>
+            </div>
         </div>
     </details>
 </section>

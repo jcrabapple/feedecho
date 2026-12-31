@@ -81,6 +81,74 @@ async function withBusy(btn, fn, options) {
     }
 }
 
+// Shared modal <dialog> opener: tracks each dialog's triggering element in a
+// WeakMap, binds a single `close` listener per dialog, and restores focus only
+// when the opener is still connected to the DOM (WCAG 2.2 SC 2.4.3).
+const _dialogOpeners = new WeakMap();
+const _dialogCloseBound = new WeakSet();
+
+function openModalDialog(dlg, opener = null) {
+    if (!dlg) return;
+    let trigger = opener || null;
+    if (!trigger && typeof document !== 'undefined') {
+        const active = document.activeElement;
+        const insideDialog = active && typeof dlg.contains === 'function' && dlg.contains(active);
+        if (active && active !== document.body && !insideDialog) {
+            trigger = active;
+        }
+    }
+    if (trigger) {
+        _dialogOpeners.set(dlg, trigger);
+    } else if (!dlg.open) {
+        _dialogOpeners.delete(dlg);
+    }
+    if (!_dialogCloseBound.has(dlg) && typeof dlg.addEventListener === 'function') {
+        _dialogCloseBound.add(dlg);
+        dlg.addEventListener('close', () => {
+            const savedOpener = _dialogOpeners.get(dlg);
+            _dialogOpeners.delete(dlg);
+            if (savedOpener && savedOpener.isConnected && typeof savedOpener.focus === 'function') {
+                savedOpener.focus();
+            }
+        });
+    }
+    if (!dlg.open && typeof dlg.showModal === 'function') {
+        dlg.showModal();
+    }
+}
+
+// Shared DOM-removal helper: if `el` currently holds keyboard focus (or
+// contains `document.activeElement`), moves focus to `nextFocusTarget` (an
+// Element or callback returning an Element) after removing `el` so focus does
+// not fall back to `<body>` (WCAG 2.2 SC 2.4.3).
+function removeElementRestoringFocus(el, nextFocusTarget) {
+    if (!el) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocus = Boolean(
+        active && (
+            active === el
+            || (typeof el.contains === 'function' && el.contains(active))
+        )
+    );
+    if (typeof el.remove === 'function') {
+        el.remove();
+    }
+    if (!hadFocus) return;
+    const target = typeof nextFocusTarget === 'function' ? nextFocusTarget() : nextFocusTarget;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+        if (
+            typeof target.tabIndex === 'number'
+            && target.tabIndex < 0
+            && typeof target.hasAttribute === 'function'
+            && !target.hasAttribute('tabindex')
+            && typeof target.setAttribute === 'function'
+        ) {
+            target.setAttribute('tabindex', '-1');
+        }
+        target.focus();
+    }
+}
+
 // Safely parse a JSON response from an action endpoint without throwing on
 // non-JSON bodies (e.g. HTML 500/502/403 proxy error pages) or empty bodies.
 async function parseActionResponse(resp) {
@@ -742,7 +810,15 @@ function removeFeedMuteChip(feedId, kwToRemove, btnEl) {
     }
     if (chip) {
         const wrap = chip.parentElement;
-        chip.remove();
+        const siblings = wrap && typeof wrap.querySelectorAll === 'function'
+            ? Array.from(wrap.querySelectorAll('.mute-chip'))
+            : [];
+        const idx = siblings.indexOf(chip);
+        const adjacentChip = (idx >= 0 && (siblings[idx + 1] || siblings[idx - 1])) || null;
+        const nextFocus = (adjacentChip && typeof adjacentChip.querySelector === 'function'
+            ? adjacentChip.querySelector('.btn-chip-remove')
+            : null) || input;
+        removeElementRestoringFocus(chip, nextFocus);
         if (wrap && wrap.classList.contains('mute-chips') && !wrap.querySelector('.mute-chip')) {
             wrap.remove();
         }
@@ -2748,7 +2824,7 @@ function readerOpenSaveSearch(query) {
         nameInput.value = suggested.slice(0, 60) || 'My Search';
     }
 
-    dlg.showModal();
+    openModalDialog(dlg);
     nameInput?.focus();
 }
 
@@ -2806,7 +2882,7 @@ function readerOpenManageSearch(btn, promptDelete = false) {
     if (confirmWrap) confirmWrap.hidden = !promptDelete;
     if (confirmName) confirmName.textContent = searchName;
 
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     if (promptDelete) {
         document.getElementById('manage-search-delete-confirm-btn')?.focus();
     } else {
@@ -2946,7 +3022,7 @@ function readerOpenMute(itemId, defaultTitle = '') {
     const input = document.getElementById('mute-phrase-input');
     if (input) input.value = phrase;
 
-    dlg.showModal();
+    openModalDialog(dlg);
     input?.focus();
 }
 
@@ -3033,7 +3109,7 @@ async function readerOpenCompose(itemId) {
     } catch (e) {}
 
     readerUpdateComposeCounters();
-    dlg.showModal();
+    openModalDialog(dlg);
 
     try {
         const resp = await fetch(`/api/reader/${itemId}/compose`);
@@ -3222,7 +3298,26 @@ async function queuePostNow(postId, btn) {
                 || (typeof document.querySelector === 'function'
                     ? document.querySelector('.queue-page .data-table-wrapper, .data-table-wrapper')
                     : null);
-            if (row) row.remove();
+            const visibleRows = tbody && typeof tbody.querySelectorAll === 'function'
+                ? Array.from(tbody.querySelectorAll('tr')).filter((r) => !r.hidden)
+                : [];
+            const rowIdx = row ? visibleRows.indexOf(row) : -1;
+            const findRowAction = (tr) => (tr && typeof tr.querySelector === 'function'
+                ? tr.querySelector('.action-cell button:not(:disabled), button:not(:disabled)')
+                : null);
+            let nextFocus = null;
+            if (rowIdx >= 0) {
+                for (let i = rowIdx + 1; i < visibleRows.length && !nextFocus; i += 1) {
+                    nextFocus = findRowAction(visibleRows[i]);
+                }
+                for (let i = rowIdx - 1; i >= 0 && !nextFocus; i -= 1) {
+                    nextFocus = findRowAction(visibleRows[i]);
+                }
+            }
+            if (!nextFocus && typeof document.querySelector === 'function') {
+                nextFocus = document.querySelector('.queue-page h1, main h1, h1');
+            }
+            if (row) removeElementRestoringFocus(row, nextFocus);
             if (tbody || tableWrapper) {
                 const remaining = tbody && typeof tbody.querySelectorAll === 'function'
                     ? tbody.querySelectorAll('tr').length
@@ -3275,8 +3370,6 @@ function showQueueBanner(message, isError = false) {
     el.textContent = message;
     el.hidden = false;
 }
-
-let _queueEditOpener = null;
 
 function _pad2(n) {
     return String(n).padStart(2, '0');
@@ -3550,7 +3643,6 @@ function openQueueEdit(postId, btn) {
     const dlg = document.getElementById('queue-edit-dialog');
     const form = document.getElementById('queue-edit-form');
     if (!row || !dlg || !form) return;
-    _queueEditOpener = btn || null;
 
     const status = row.dataset.status || 'queued';
     const isFailed = status === 'failed';
@@ -3616,7 +3708,7 @@ function openQueueEdit(postId, btn) {
     }
     updateQueueEditCounter();
     updateQueueEditPreview();
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     if (contentEl) contentEl.focus();
 }
 
@@ -4018,15 +4110,6 @@ function initQueuePage() {
     if (editContentEl) {
         editContentEl.addEventListener('input', updateQueueEditCounter);
     }
-    const editDlg = document.getElementById('queue-edit-dialog');
-    if (editDlg) {
-        editDlg.addEventListener('close', () => {
-            if (_queueEditOpener && typeof _queueEditOpener.focus === 'function') {
-                _queueEditOpener.focus();
-            }
-            _queueEditOpener = null;
-        });
-    }
 
     // Filter tabs & destination filter dropdown
     document.querySelectorAll('.queue-status-tab').forEach((tab) => {
@@ -4276,7 +4359,7 @@ function readerShowShortcuts() {
     const d = document.getElementById('reader-shortcuts');
     if (!d) return;
     readerApplyShortcuts();
-    if (d.open) d.close(); else d.showModal();
+    if (d.open) d.close(); else openModalDialog(d);
 }
 
 document.addEventListener('keydown', (e) => {
@@ -4644,7 +4727,7 @@ function readerOpenAddFeed() {
     const form = document.getElementById('reader-add-feed-form');
     if (form) form.reset();
     _readerShowDialogError(document.getElementById('reader-add-feed-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg);
     document.getElementById('reader-add-feed-name')?.focus();
 }
 
@@ -4699,7 +4782,7 @@ function readerOpenAddFolder() {
     const form = document.getElementById('reader-add-folder-form');
     if (form) form.reset();
     _readerShowDialogError(document.getElementById('reader-add-folder-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg);
     document.getElementById('reader-add-folder-name')?.focus();
 }
 
@@ -4749,7 +4832,7 @@ function readerOpenRenameFolder(btn) {
     if (idInput) idInput.value = folderId;
     if (nameInput) nameInput.value = folderName;
     _readerShowDialogError(document.getElementById('reader-rename-folder-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     nameInput?.focus();
     nameInput?.select();
 }
@@ -4805,7 +4888,7 @@ function readerOpenMoveFeed(btn) {
     if (subtitle) subtitle.textContent = feedName;
     if (folderSelect) folderSelect.value = folderId;
     _readerShowDialogError(document.getElementById('reader-move-feed-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     folderSelect?.focus();
 }
 
@@ -5081,11 +5164,17 @@ async function readerLoadMore(btn) {
         temp.innerHTML = html.trim();
         const fragment = temp.content;
         const newEntries = fragment.querySelectorAll('.reader-entry');
+        const loadMoreWrap = btn.closest('.reader-load-more-wrap');
         if (!newEntries.length) {
-            btn.closest('.reader-load-more-wrap')?.remove();
+            const existingSummaries = list.querySelectorAll('.reader-entry summary');
+            const lastSummary = existingSummaries.length
+                ? existingSummaries[existingSummaries.length - 1]
+                : null;
+            removeElementRestoringFocus(loadMoreWrap, lastSummary);
             return;
         }
 
+        const firstNewSummary = newEntries[0].querySelector('summary');
         list.appendChild(fragment);
 
         // Keyset pagination next cursor from X-Next-Cursor response header
@@ -5097,8 +5186,13 @@ async function readerLoadMore(btn) {
             btn.setAttribute('href', nextUrl.pathname + nextUrl.search);
             btn.classList.remove('is-loading');
             btn.textContent = origText;
+            const active = document.activeElement;
+            const hadFocus = active === btn || (loadMoreWrap && typeof loadMoreWrap.contains === 'function' && loadMoreWrap.contains(active));
+            if (hadFocus && firstNewSummary && firstNewSummary.isConnected && typeof firstNewSummary.focus === 'function') {
+                firstNewSummary.focus();
+            }
         } else {
-            btn.closest('.reader-load-more-wrap')?.remove();
+            removeElementRestoringFocus(loadMoreWrap, firstNewSummary);
         }
 
         // Hydrate timestamps and trigger auto-read if active
@@ -5472,7 +5566,7 @@ async function readerOpenManageModal() {
     const dlg = document.getElementById('reader-manage-dialog');
     if (!dlg) return;
     _readerManageDirty = false;
-    if (!dlg.open) dlg.showModal();
+    openModalDialog(dlg);
     const container = document.getElementById('reader-manage-feeds-body');
     if (!container) return;
     container.innerHTML = '<p class="hint mb-0">Loading feeds&hellip;</p>';

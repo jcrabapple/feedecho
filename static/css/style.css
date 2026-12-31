@@ -2054,9 +2054,12 @@ button, .btn, .btn-sm {
     min-height: 44px;
     -webkit-tap-highlight-color: transparent;
 }
-button:hover, .btn:hover { background: var(--primary-hover); color: var(--primary-contrast); text-decoration: none; }
-button:active, .btn:active { transform: translateY(0.5px); }
-button:disabled, .btn:disabled {
+button:hover:not(:disabled):not([aria-disabled="true"]),
+.btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary-hover); color: var(--primary-contrast); text-decoration: none; }
+button:active:not(:disabled):not([aria-disabled="true"]),
+.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(0.5px); }
+button:disabled, .btn:disabled, .btn-sm:disabled,
+button[aria-disabled="true"], .btn[aria-disabled="true"], .btn-sm[aria-disabled="true"] {
     opacity: 0.5;
     cursor: not-allowed;
     transform: none;
@@ -2074,7 +2077,7 @@ button:disabled, .btn:disabled {
     color: var(--text);
     font-weight: 550;
 }
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--border);
     border-color: var(--border);
     color: var(--text);
@@ -2094,14 +2097,14 @@ button:disabled, .btn:disabled {
     min-height: 34px;
 }
 a.btn-sm { min-height: 44px; min-width: 44px; }
-.btn-sm:hover { background: var(--border); border-color: var(--border); color: var(--text); text-decoration: none; }
+.btn-sm:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--border); border-color: var(--border); color: var(--text); text-decoration: none; }
 .btn-primary {
     background: var(--primary);
     border-color: var(--primary);
     color: var(--primary-contrast);
     font-weight: 600;
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--primary-hover);
     border-color: var(--primary-hover);
     color: var(--primary-contrast);
@@ -2111,7 +2114,7 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
     color: var(--primary-contrast);
     border-color: var(--danger);
 }
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--danger);
     color: var(--primary-contrast);
     filter: brightness(1.1);
@@ -2121,7 +2124,7 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
     color: var(--primary-contrast);
     border-color: var(--success);
 }
-.btn-success:hover {
+.btn-success:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--success);
     color: var(--primary-contrast);
     filter: brightness(1.1);
@@ -3578,10 +3581,6 @@ details.account-section > summary:hover { background: var(--surface-light); }
     border-color: var(--primary);
     color: var(--primary-contrast);
     font-weight: 600;
-}
-.reader-toolbar-right .btn-sm[aria-disabled="true"] {
-    color: var(--text-muted);
-    cursor: not-allowed;
 }
 
 .reader[data-density="compact"] .reader-item-meta { display: none; }

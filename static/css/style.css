@@ -791,6 +791,10 @@ a.stat-card:hover {
     border-radius: var(--radius);
     box-shadow: var(--shadow-sm);
 }
+.data-table-wrapper:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+}
 .account-section-body .data-table-wrapper {
     box-shadow: none;
 }
@@ -799,7 +803,7 @@ a.stat-card:hover {
     border-collapse: collapse;
     font-size: 0.88rem;
 }
-.data-table th {
+.data-table thead th {
     text-align: left;
     padding: 0.62rem 0.72rem;
     background: var(--surface-light);
@@ -811,15 +815,22 @@ a.stat-card:hover {
     border-bottom: 1px solid var(--border);
     white-space: nowrap;
 }
-.data-table td {
+.data-table td,
+.data-table tbody th {
     padding: 0.68rem 0.72rem;
     border-bottom: 1px solid var(--border-subtle);
     vertical-align: middle;
 }
-.data-table tbody tr:last-child td {
+.data-table tbody th {
+    font-weight: normal;
+    text-align: left;
+}
+.data-table tbody:last-child tr:last-child td,
+.data-table tbody:last-child tr:last-child th {
     border-bottom: none;
 }
-.data-table tbody tr:hover td {
+.data-table tbody tr:hover td,
+.data-table tbody tr:hover th {
     background: var(--surface-light);
 }
 .data-table small { color: var(--text-muted); font-size: 0.8rem; }
@@ -852,7 +863,7 @@ a.stat-card:hover {
         overflow-x: visible;
     }
     .data-table thead { display: none; }
-    .data-table, .data-table tbody, .data-table tr, .data-table td {
+    .data-table, .data-table tbody, .data-table tr, .data-table td, .data-table tbody th {
         display: block;
         width: 100%;
     }
@@ -864,10 +875,12 @@ a.stat-card:hover {
         padding: 0.35rem 0;
         box-shadow: var(--shadow-sm);
     }
-    .data-table tbody tr:hover td {
+    .data-table tbody tr:hover td,
+    .data-table tbody tr:hover th {
         background: transparent;
     }
-    .data-table td {
+    .data-table td,
+    .data-table tbody th {
         padding: 0.45rem 0.85rem;
         border: none;
         display: flex;
@@ -875,8 +888,10 @@ a.stat-card:hover {
         align-items: flex-start;
         gap: 0.65rem;
         text-align: right;
+        font-weight: normal;
     }
-    .data-table td::before {
+    .data-table td::before,
+    .data-table tbody th::before {
         content: attr(data-label);
         font-weight: 600;
         font-size: 0.72rem;
@@ -1996,11 +2011,21 @@ a.stat-card:hover {
     font-size: 0.82rem;
     border-collapse: collapse;
 }
+.vars-table thead th {
+    text-align: left;
+    padding: 0.3rem 0.5rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+}
 .vars-table td {
     padding: 0.3rem 0.5rem;
     border-bottom: 1px solid var(--border-subtle);
 }
-.vars-table tr:last-child td { border-bottom: none; }
+.vars-table tbody tr:last-child td { border-bottom: none; }
 .vars-table td:first-child {
     white-space: nowrap;
 }
@@ -2010,6 +2035,7 @@ a.stat-card:hover {
     overflow-x: auto;
 }
 @media (max-width: 640px) {
+    .vars-table thead { display: none; }
     .vars-table, .vars-table tbody, .vars-table tr, .vars-table td {
         display: block;
         width: 100%;
@@ -3549,6 +3575,17 @@ details.account-section > summary:hover { background: var(--surface-light); }
     padding: 0.06rem 0.38rem;
     font-size: 0.76rem;
 }
+.reader-shortcuts thead th {
+    padding: 0.25rem 0.5rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+}
+.reader-shortcuts thead th:first-child { text-align: right; white-space: nowrap; }
 .reader-shortcuts td { padding: 0.3rem 0.5rem; font-size: 0.84rem; }
 .reader-shortcuts td:first-child { text-align: right; white-space: nowrap; }
 

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}Admin — FeedEcho{% endblock %}
 {% block content %}
 <div class="page-header">
@@ -61,7 +62,7 @@
     <p class="hint">Filter active — showing {{ users | length }} of {{ stats.n }} users.</p>
     {% endif %}
     {% if users %}
-    <div class="data-table-wrapper">
+    {% call scrollable_table('Users') %}
     <table class="data-table">
         <thead>
             <tr>
@@ -74,10 +75,10 @@
                 <th scope="col">Actions</th>
             </tr>
         </thead>
+        {% for u in users %}
         <tbody>
-            {% for u in users %}
             <tr>
-                <td data-label="Email">{{ u.email }}</td>
+                <th scope="row" data-label="Email">{{ u.email }}</th>
                 <td data-label="Plan">
                     <span>{{ u.plan }}{% if u.plan == 'trial' and u.trial_ends_at %}{% if u.trial_ends_at is trial_pending %}<br><small class="muted">pending card</small>{% else %}<br><small><time class="local-time" datetime="{{ u.trial_ends_at | iso_utc }}">ends {{ u.trial_ends_at | utc_text }} UTC</time></small>{% endif %}{% endif %}</span>
                 </td>
@@ -97,7 +98,7 @@
                     <form method="post" action="/admin/users/{{ u.id }}/unsuspend" class="inline-form">
                         <input type="hidden" name="filter_plan" value="{{ filter_plan }}">
                         <input type="hidden" name="filter_verified" value="{{ filter_verified }}">
-                        <button type="submit" class="btn-sm">Unsuspend</button>
+                        <button type="submit" class="btn-sm">Unsuspend{{ sr_context(u.email) }}</button>
                     </form>
                     {% else %}
                     <form method="post" action="/admin/users/{{ u.id }}/suspend" class="inline-form"
@@ -105,7 +106,7 @@
                           onsubmit="return adminConfirmSuspend(this)">
                         <input type="hidden" name="filter_plan" value="{{ filter_plan }}">
                         <input type="hidden" name="filter_verified" value="{{ filter_verified }}">
-                        <button type="submit" class="btn-sm btn-danger">Suspend</button>
+                        <button type="submit" class="btn-sm btn-danger">Suspend{{ sr_context(u.email) }}</button>
                     </form>
                     {% endif %}
                     {% if u.is_admin %}
@@ -114,7 +115,7 @@
                           onsubmit="return adminConfirmRemoveAdmin(this)">
                         <input type="hidden" name="filter_plan" value="{{ filter_plan }}">
                         <input type="hidden" name="filter_verified" value="{{ filter_verified }}">
-                        <button type="submit" class="btn-sm btn-danger">Remove admin</button>
+                        <button type="submit" class="btn-sm btn-danger">Remove admin{{ sr_context(u.email) }}</button>
                     </form>
                     {% else %}
                     <form method="post" action="/admin/users/{{ u.id }}/promote" class="inline-form"
@@ -122,7 +123,7 @@
                           onsubmit="return adminConfirmMakeAdmin(this)">
                         <input type="hidden" name="filter_plan" value="{{ filter_plan }}">
                         <input type="hidden" name="filter_verified" value="{{ filter_verified }}">
-                        <button type="submit" class="btn-sm">Make admin</button>
+                        <button type="submit" class="btn-sm">Make admin{{ sr_context(u.email) }}</button>
                     </form>
                     {% endif %}
                     </div>
@@ -131,13 +132,13 @@
                           onsubmit="return adminConfirmSetPlan(this)">
                         <input type="hidden" name="filter_plan" value="{{ filter_plan }}">
                         <input type="hidden" name="filter_verified" value="{{ filter_verified }}">
-                        <label class="sr-only" for="plan-{{ u.id }}">Plan</label>
+                        <label class="sr-only" for="plan-{{ u.id }}">Plan for {{ u.email }}</label>
                         <select name="plan" id="plan-{{ u.id }}" class="btn-sm">
                             {% for p in plan_names %}
                             <option value="{{ p }}" {% if u.plan == p %}selected{% endif %}>{{ p }}</option>
                             {% endfor %}
                         </select>
-                        <button type="submit" class="btn-sm">Set plan</button>
+                        <button type="submit" class="btn-sm">Set plan{{ sr_context('for ' ~ u.email) }}</button>
                     </form>
                     {% if u.plan == 'trial' %}
                     <form method="post" action="/admin/users/{{ u.id }}/extend-trial" class="inline-form"
@@ -145,9 +146,9 @@
                           onsubmit="return adminConfirmExtendTrial(this)">
                         <input type="hidden" name="filter_plan" value="{{ filter_plan }}">
                         <input type="hidden" name="filter_verified" value="{{ filter_verified }}">
-                        <label class="sr-only" for="extend-{{ u.id }}">Days</label>
+                        <label class="sr-only" for="extend-{{ u.id }}">Days to extend trial for {{ u.email }}</label>
                         <input type="number" name="days" id="extend-{{ u.id }}" min="1" max="365" value="14" class="admin-extend-input">
-                        <button type="submit" class="btn-sm">Extend trial</button>
+                        <button type="submit" class="btn-sm">Extend trial{{ sr_context('for ' ~ u.email) }}</button>
                     </form>
                     {% endif %}
                     <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline-form admin-delete-form"
@@ -159,7 +160,7 @@
                         <input type="text" name="confirm_text" id="delete-{{ u.id }}" autocomplete="off"
                                autocapitalize="characters" autocorrect="off" spellcheck="false"
                                placeholder="type DELETE" class="admin-delete-input">
-                        <button type="submit" class="btn-sm btn-danger">Delete</button>
+                        <button type="submit" class="btn-sm btn-danger">Delete{{ sr_context(u.email) }}</button>
                     </form>
                 </td>
             </tr>
@@ -169,7 +170,7 @@
                 <td colspan="7" class="usage-cell">
                     <details>
                         <summary class="usage-summary">
-                            {{ usage.feeds }} feed{{ 's' if usage.feeds != 1 else '' }}
+                            <span class="sr-only">Usage for {{ u.email }}: </span>{{ usage.feeds }} feed{{ 's' if usage.feeds != 1 else '' }}
                             ({{ usage.feeds_paused }} paused) ·
                             {{ usage.echoes }} echo{{ 'es' if usage.echoes != 1 else '' }}
                             ({{ usage.echoes_enabled }} enabled) ·
@@ -191,10 +192,10 @@
                 </td>
             </tr>
             {% endif %}
-            {% endfor %}
         </tbody>
+        {% endfor %}
     </table>
-    </div>
+    {% endcall %}
     {% else %}
     <p>{% if filter_plan or filter_verified %}No users match this filter. <a href="/admin">Show all</a>{% else %}No users yet.{% endif %}</p>
     {% endif %}
@@ -217,7 +218,7 @@
         <button type="submit" class="btn-sm">Generate codes</button>
     </form>
     {% if invite_codes %}
-    <div class="data-table-wrapper">
+    {% call scrollable_table('Invite codes') %}
     <table class="data-table">
         <thead>
             <tr>
@@ -231,7 +232,7 @@
         <tbody>
             {% for c in invite_codes %}
             <tr>
-                <td data-label="Code"><code>{{ c.code }}</code></td>
+                <th scope="row" data-label="Code"><code>{{ c.code }}</code></th>
                 <td data-label="Status">
                     {% if c.revoked %}<span class="badge badge-danger">Revoked</span>
                     {% elif c.used_by %}<span class="badge badge-muted">Used</span>
@@ -247,7 +248,7 @@
                           data-confirm-label="Revoke"
                           data-confirm-danger="1">
                         <input type="hidden" name="code" value="{{ c.code }}">
-                        <button type="submit" class="btn-sm btn-danger">Revoke</button>
+                        <button type="submit" class="btn-sm btn-danger">Revoke{{ sr_context('invite code ' ~ c.code) }}</button>
                     </form>
                     {% else %}—{% endif %}
                 </td>
@@ -255,7 +256,7 @@
             {% endfor %}
         </tbody>
     </table>
-    </div>
+    {% endcall %}
     {% else %}
     <p>No invite codes yet.</p>
     {% endif %}

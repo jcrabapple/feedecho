@@ -68,8 +68,8 @@ class TestEchoToggleButton:
     def test_button_names_its_action(self):
         page = _tpl("echoes.html")
         # enabled -> Disable/disableEcho, disabled -> Enable/enableEcho
-        assert re.search(r"onclick=\"withBusy\(this, \(btn\) => disableEcho\(\{\{ echo\.id \}\}, btn\)\)\">Disable</button>", page)
-        assert re.search(r"onclick=\"withBusy\(this, \(btn\) => enableEcho\(\{\{ echo\.id \}\}, btn\)\)\">Enable</button>", page)
+        assert re.search(r"onclick=\"withBusy\(this, \(btn\) => disableEcho\(\{\{ echo\.id \}\}, btn\)\)\">Disable\{\{ sr_context\([^)]+\) \}\}</button>", page)
+        assert re.search(r"onclick=\"withBusy\(this, \(btn\) => enableEcho\(\{\{ echo\.id \}\}, btn\)\)\">Enable\{\{ sr_context\([^)]+\) \}\}</button>", page)
 
     def test_js_keeps_toggle_backed(self):
         assert "async function disableEcho(" in APP_JS

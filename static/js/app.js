@@ -2131,6 +2131,16 @@ function readerRemoveAndAdvance(entry) {
     }
 }
 
+function readerSetReadButtonLabel(btn, isRead) {
+    const text = isRead ? 'Mark unread' : 'Mark read';
+    const labelEl = btn.querySelector('.reader-read-label');
+    if (labelEl) {
+        labelEl.textContent = text;
+    } else {
+        btn.textContent = text;
+    }
+}
+
 async function readerToggleRead(itemId, btn) {
     if (btn.disabled) return;
     const entry = btn.closest('.reader-entry');
@@ -2146,7 +2156,7 @@ async function readerToggleRead(itemId, btn) {
         } else {
             const details = entry.querySelector('.reader-item');
             details.classList.toggle('unread', !data.is_read);
-            btn.textContent = data.is_read ? 'Mark unread' : 'Mark read';
+            readerSetReadButtonLabel(btn, data.is_read);
         }
     } catch (e) { showStatus(btn, 'Request failed: ' + e.message, 'error'); }
     finally { btn.disabled = false; }
@@ -4102,7 +4112,7 @@ function readerAutoReadMark(entry) {
     details.classList.remove('unread');
     details.classList.add('reader-auto-read');
     const btn = entry.querySelector('button[onclick*="readerToggleRead"]');
-    if (btn) btn.textContent = 'Mark unread';
+    if (btn) readerSetReadButtonLabel(btn, true);
     readerAdjustUnread(entry.dataset.feedId, -1);
 }
 

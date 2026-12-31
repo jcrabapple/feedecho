@@ -343,7 +343,7 @@ class TestMultiDestinationFanoutApi:
         assert 'name="destinations" value="microblog:1"' in html
         assert 'name="destinations" value="email:1"' in html
         assert 'onclick="duplicateEcho(1)"' in html
-        assert ">Duplicate</button>" in html
+        assert '>Duplicate<span class="sr-only">' in html
 
 
 # ---------------------------------------------------------------------------

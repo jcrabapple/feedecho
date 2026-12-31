@@ -1,12 +1,14 @@
+{% from "_a11y_macros.html" import sr_context, status_badge %}
 {% macro star_icon(filled) -%}
 <svg class="icon" viewBox="0 0 24 24" {% if filled %}fill="currentColor"{% else %}fill="none"{% endif %} stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>
 {%- endmacro %}
 
 {% for item in items %}
+{% set item_title = item.title or '(untitled)' %}
 <li id="item-{{ item.id }}" class="reader-entry" data-item-id="{{ item.id }}" data-feed-id="{{ item.feed_id }}">
   <details class="reader-item {% if not item.is_read %}unread{% endif %}">
     <summary>
-      <span class="reader-item-title">{{ item.title or '(untitled)' }}{% if item.starred %} <span class="reader-item-title-star" aria-label="Starred">{{ star_icon(true) }}</span>{% endif %}</span>
+      <span class="reader-item-title">{{ item_title }}{% if item.starred %} {% call status_badge('Starred', 'reader-item-title-star') %}{{ star_icon(true) }}{% endcall %}{% endif %}</span>
       <span class="reader-item-meta">
         {{ item.feed_name }}
         {% if item.author %} · {{ item.author }}{% endif %}
@@ -34,23 +36,23 @@
       {% endif %}
       <div class="reader-item-actions">
         {% if item.link | safe_url %}
-        <a class="btn btn-sm btn-primary action-btn action-btn--primary" href="{{ item.link | safe_url }}" target="_blank" rel="noopener">Open original ↗</a>
+        <a class="btn btn-sm btn-primary action-btn action-btn--primary" href="{{ item.link | safe_url }}" target="_blank" rel="noopener">Open original{{ sr_context(item_title) }} <span aria-hidden="true">↗</span></a>
         {% endif %}
         <span class="action-group">
-          <button class="btn btn-sm action-btn" type="button" onclick="readerToggleRead({{ item.id }}, this)">{% if item.is_read %}Mark unread{% else %}Mark read{% endif %}</button>
+          <button class="btn btn-sm action-btn" type="button" onclick="readerToggleRead({{ item.id }}, this)"><span class="reader-read-label">{% if item.is_read %}Mark unread{% else %}Mark read{% endif %}</span>{{ sr_context(item_title) }}</button>
           <button class="btn btn-sm action-btn action-btn--star{% if item.starred %} is-starred{% endif %}" type="button"
-                  onclick="readerToggleStar({{ item.id }}, this)" aria-pressed="{{ 'true' if item.starred else 'false' }}" aria-label="Star">
+                  onclick="readerToggleStar({{ item.id }}, this)" aria-pressed="{{ 'true' if item.starred else 'false' }}" aria-label="Star {{ item_title }}">
             <span class="action-btn__star" aria-hidden="true">{{ star_icon(item.starred) }}</span>
           </button>
         </span>
         <span class="action-group action-group--echo">
-          <button class="btn btn-sm action-btn reader-mute-btn" type="button" data-item-id="{{ item.id }}" data-item-title="{{ (item.title or '') | e }}" onclick="readerOpenMute({{ item.id }}, this.dataset.itemTitle)">Mute…</button>
-          <a class="btn btn-sm action-btn" href="/echoes?feed={{ item.feed_id }}&from_=reader">New echo rule</a>
+          <button class="btn btn-sm action-btn reader-mute-btn" type="button" data-item-id="{{ item.id }}" data-item-title="{{ (item.title or '') | e }}" onclick="readerOpenMute({{ item.id }}, this.dataset.itemTitle)">Mute…{{ sr_context(item_title) }}</button>
+          <a class="btn btn-sm action-btn" href="/echoes?feed={{ item.feed_id }}&from_=reader">New echo rule{{ sr_context('for ' ~ item_title) }}</a>
           {% if item.n_sent or item.n_queued or item.n_filtered or item.n_failed %}
-          <a class="btn btn-sm action-btn" href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}">Delivery history</a>
+          <a class="btn btn-sm action-btn" href="/history?feed={{ item.feed_id }}&item_id={{ item.item_id | urlencode }}">Delivery history{{ sr_context('for ' ~ item_title) }}</a>
           {% endif %}
           {% if has_shout_destinations or shout_destinations %}
-          <button class="btn btn-sm action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose</button>
+          <button class="btn btn-sm action-btn reader-compose-open" type="button" data-item-id="{{ item.id }}" onclick="readerOpenCompose({{ item.id }})">Compose{{ sr_context(item_title) }}</button>
           {% endif %}
         </span>
       </div>

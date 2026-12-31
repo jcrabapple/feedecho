@@ -1,0 +1,15 @@
+{# Shared WCAG 2.2 accessibility macros for scrollable tables, row-action context, and status badges. #}
+
+{% macro scrollable_table(label) -%}
+<div class="data-table-wrapper" tabindex="0" role="region" aria-label="{{ label }}">
+{{ caller() }}
+</div>
+{%- endmacro %}
+
+{% macro sr_context(target) -%}
+{% if target %}<span class="sr-only"> {{ target }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro status_badge(text, css_class='', title_text=None) -%}
+<span{% if css_class %} class="{{ css_class }}"{% endif %}{% if title_text is not none %} title="{{ title_text }}"{% endif %}>{{ caller() }}<span class="sr-only">{{ text }}</span></span>
+{%- endmacro %}

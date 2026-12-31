@@ -737,8 +737,8 @@ class TestQueueBrowserPr2a:
                     const thScopes = Array.from(document.querySelectorAll('.data-table thead th')).map(
                         th => ({ text: th.textContent.trim(), scope: th.getAttribute('scope') })
                     );
-                    const upBtn = document.querySelector('#queue-row-2 button[aria-label="Move earlier"]');
-                    const downBtn = document.querySelector('#queue-row-2 button[aria-label="Move later"]');
+                    const upBtn = document.querySelector('#queue-row-2 button[aria-label^="Move earlier"]');
+                    const downBtn = document.querySelector('#queue-row-2 button[aria-label^="Move later"]');
                     const upHidden = upBtn ? !!upBtn.querySelector('span[aria-hidden="true"]') : false;
                     const downHidden = downBtn ? !!downBtn.querySelector('span[aria-hidden="true"]') : false;
 

@@ -302,9 +302,9 @@ class TestHealthBannersUI:
         assert 'href="/feeds?health=error"' in dash_html
         assert "1 feed failing to fetch." in dash_html
 
-        # /reader?feed=1 shows accessible sidebar label (no hover-only title) and inline error notice bar
+        # /reader?feed=1 shows accessible sidebar label (via sr-only status_badge) and inline error notice bar
         reader_html = client.get("/reader?feed=1").text
-        assert 'aria-label="Fetch error: HTTP 503 Service Unavailable"' in reader_html
+        assert '<span class="sr-only">Fetch error: HTTP 503 Service Unavailable</span>' in reader_html
         assert 'title="Last fetch failed:' not in reader_html
         assert "IndieWeb Weekly is failing to fetch:" in reader_html
         assert 'href="/feeds?health=error"' in reader_html

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}FeedEcho — Dashboard{% endblock %}
 {% block content %}
 <div class="page-header">
@@ -192,7 +193,7 @@
         <h2>Active Echoes</h2>
         <a href="/echoes" class="section-header-link">Manage echoes &rarr;</a>
     </div>
-    <div class="data-table-wrapper">
+    {% call scrollable_table('Active echoes') %}
     <table class="data-table">
         <thead>
             <tr>
@@ -217,7 +218,7 @@
             {% endfor %}
         </tbody>
     </table>
-    </div>
+    {% endcall %}
 </section>
 {% endif %}
 
@@ -227,7 +228,7 @@
         {% if recent_posts %}<a href="/history" class="section-header-link">View full history &rarr;</a>{% endif %}
     </div>
     {% if recent_posts %}
-    <div class="data-table-wrapper">
+    {% call scrollable_table('Recent posts') %}
     <table class="data-table">
         <thead>
             <tr>
@@ -240,15 +241,17 @@
         </thead>
         <tbody>
             {% for post in recent_posts %}
+            {% set post_title = post.item_title or '' %}
+            {% set post_label = (post_title[:60] ~ ('…' if post_title|length > 60 else '')) if post_title else 'item' %}
             <tr>
                 <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Feed">{{ post.feed_name }}</td>
                 <td data-label="Destination">{{ post.account_name or '—' }}</td>
                 <td data-label="Item">
                     <span class="cell-stack">
-                        {{ post.item_title[:60] }}{% if post.item_title|length > 60 %}…{% endif %}
+                        {{ post_title[:60] }}{% if post_title|length > 60 %}…{% endif %}
                         {% if post.post_url | safe_url %}
-                        <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post ↗</a></small>
+                        <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post{{ sr_context('for ' ~ post_label) }} <span aria-hidden="true">↗</span></a></small>
                         {% endif %}
                     </span>
                 </td>
@@ -271,7 +274,7 @@
             {% endfor %}
         </tbody>
     </table>
-    </div>
+    {% endcall %}
     {% else %}
     <p class="empty-state">No posts yet. Once your echoes start running, posts will appear here.</p>
     {% endif %}

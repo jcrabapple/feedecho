@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import sr_context, status_badge %}
 {% block title %}FeedEcho — Reader{% endblock %}
 {% block content %}
 {% macro star_icon(filled) -%}
@@ -15,7 +16,7 @@
   </div>
   {% if not reader_empty or saved_searches %}
   <div class="page-header-actions">
-    <button class="btn-sm reader-feeds-toggle" type="button" onclick="readerToggleFeeds()" title="Show feeds" aria-expanded="false" aria-controls="reader-feeds-sidebar">☰ Feeds</button>
+    <button class="btn-sm reader-feeds-toggle" type="button" onclick="readerToggleFeeds()" title="Show feeds" aria-expanded="false" aria-controls="reader-feeds-sidebar"><span aria-hidden="true">☰</span> Feeds</button>
   </div>
   {% endif %}
 </div>
@@ -86,7 +87,7 @@
                       aria-label="Rename {{ fol.name }} folder">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </button>
-              <button type="button" class="reader-folder-mark-read" onclick="readerMarkFolderRead({{ fol.id }}, this)" title="Mark folder read" aria-label="Mark folder read">✓</button>
+              <button type="button" class="reader-folder-mark-read" onclick="readerMarkFolderRead({{ fol.id }}, this)" title="Mark folder {{ fol.name }} read" aria-label="Mark folder {{ fol.name }} read"><span aria-hidden="true">✓</span></button>
             </div>
           </div>
           <ul class="reader-feed-list" id="reader-folder-feeds-{{ fol.id }}">
@@ -96,8 +97,8 @@
                 <span class="reader-feed-avatar" aria-hidden="true">{{ f.name[:1] | upper }}</span>
                 <span class="reader-feed-name">{{ f.name }}</span>
                 <span class="reader-feed-meta">
-                  {% if f.last_error %}<span class="reader-feed-error" role="img" aria-label="Fetch error: {{ f.last_error }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
-                  {% if f.echo_count %}<span class="reader-feed-echo" title="{{ f.echo_count }} active echo{{ 's' if f.echo_count != 1 else '' }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></span>{% endif %}
+                  {% if f.last_error %}{% call status_badge('Fetch error: ' ~ f.last_error, 'reader-feed-error', 'Fetch error: ' ~ f.last_error) %}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>{% endcall %}{% endif %}
+                  {% if f.echo_count %}{% set echo_label = f.echo_count ~ ' active echo' ~ ('s' if f.echo_count != 1 else '') %}{% call status_badge(echo_label, 'reader-feed-echo', echo_label) %}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>{% endcall %}{% endif %}
                   {% if f.unread %}<span class="reader-feed-unread">{{ f.unread }}</span>{% endif %}
                 </span>
               </a>
@@ -133,8 +134,8 @@
               <span class="reader-feed-avatar" aria-hidden="true">{{ f.name[:1] | upper }}</span>
               <span class="reader-feed-name">{{ f.name }}</span>
               <span class="reader-feed-meta">
-                {% if f.last_error %}<span class="reader-feed-error" role="img" aria-label="Fetch error: {{ f.last_error }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>{% endif %}
-                {% if f.echo_count %}<span class="reader-feed-echo" title="{{ f.echo_count }} active echo{{ 's' if f.echo_count != 1 else '' }}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></span>{% endif %}
+                {% if f.last_error %}{% call status_badge('Fetch error: ' ~ f.last_error, 'reader-feed-error', 'Fetch error: ' ~ f.last_error) %}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>{% endcall %}{% endif %}
+                {% if f.echo_count %}{% set echo_label = f.echo_count ~ ' active echo' ~ ('s' if f.echo_count != 1 else '') %}{% call status_badge(echo_label, 'reader-feed-echo', echo_label) %}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>{% endcall %}{% endif %}
                 {% if f.unread %}<span class="reader-feed-unread">{{ f.unread }}</span>{% endif %}
               </span>
             </a>
@@ -189,7 +190,7 @@
       </form>
       <div class="reader-toolbar-right">
         {% if view == 'starred' and not q %}
-        <span class="reader-export"><a class="btn-sm" href="/api/reader/starred/export?format=csv">Export CSV</a> <a class="btn-sm" href="/api/reader/starred/export?format=json">JSON</a></span>
+        <span class="reader-export"><a class="btn-sm" href="/api/reader/starred/export?format=csv">Export CSV</a> <a class="btn-sm" href="/api/reader/starred/export?format=json">Export JSON</a></span>
         {% endif %}
         {% if items and not q %}
         <button class="btn-sm" onclick="readerMarkAllRead(this)">Mark all read</button>
@@ -286,23 +287,33 @@
     </label>
   </p>
   <table>
-    <tr><td><kbd>j</kbd> / <kbd>k</kbd></td><td>Next / previous item</td></tr>
-    <tr><td><kbd>o</kbd> / <kbd>Enter</kbd></td><td>Expand / collapse</td></tr>
-    <tr><td><kbd>m</kbd></td><td>Mark read / unread</td></tr>
-    <tr><td><kbd>s</kbd></td><td>Star / unstar</td></tr>
-    <tr><td><kbd>v</kbd></td><td>Open original article</td></tr>
-    <tr><td><kbd>c</kbd></td><td>Compose or toggle full text</td></tr>
-    <tr><td><kbd>/</kbd></td><td>Focus search</td></tr>
-    <tr><td><kbd>Shift+A</kbd></td><td>Mark all read</td></tr>
-    <tr><td><kbd>?</kbd></td><td>Show / hide this help</td></tr>
+    <thead>
+      <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><kbd>j</kbd> / <kbd>k</kbd></td><td>Next / previous item</td></tr>
+      <tr><td><kbd>o</kbd> / <kbd>Enter</kbd></td><td>Expand / collapse</td></tr>
+      <tr><td><kbd>m</kbd></td><td>Mark read / unread</td></tr>
+      <tr><td><kbd>s</kbd></td><td>Star / unstar</td></tr>
+      <tr><td><kbd>v</kbd></td><td>Open original article</td></tr>
+      <tr><td><kbd>c</kbd></td><td>Compose or toggle full text</td></tr>
+      <tr><td><kbd>/</kbd></td><td>Focus search</td></tr>
+      <tr><td><kbd>Shift+A</kbd></td><td>Mark all read</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Show / hide this help</td></tr>
+    </tbody>
   </table>
   <h2>Search operators</h2>
   <table>
-    <tr><td><code>is:starred</code></td><td>Only starred items</td></tr>
-    <tr><td><code>is:unread</code> / <code>is:read</code></td><td>By read state</td></tr>
-    <tr><td><code>feed:name</code></td><td>Match a feed name</td></tr>
-    <tr><td><code>folder:name</code></td><td>Match a folder name</td></tr>
-    <tr><td><code>in:title</code> / <code>in:body</code></td><td>Scope the text search</td></tr>
+    <thead>
+      <tr><th scope="col">Operator</th><th scope="col">Description</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>is:starred</code></td><td>Only starred items</td></tr>
+      <tr><td><code>is:unread</code> / <code>is:read</code></td><td>By read state</td></tr>
+      <tr><td><code>feed:name</code></td><td>Match a feed name</td></tr>
+      <tr><td><code>folder:name</code></td><td>Match a folder name</td></tr>
+      <tr><td><code>in:title</code> / <code>in:body</code></td><td>Scope the text search</td></tr>
+    </tbody>
   </table>
   <p><button class="btn-sm" type="button" onclick="document.getElementById('reader-shortcuts').close()">Close</button></p>
 </dialog>
@@ -473,13 +484,13 @@
                 onsubmit="return folderConfirmRename(this)">
             <input type="hidden" name="name" value="">
             <input type="hidden" name="return_to" value="/reader?manage=1">
-            <button type="submit" class="btn-sm">Rename</button>
+            <button type="submit" class="btn-sm">Rename{{ sr_context('folder ' ~ folder.name) }}</button>
           </form>
           <form method="post" action="/api/folders/{{ folder.id }}/delete" class="inline"
                 data-folder-name="{{ folder.name }}"
                 onsubmit="return folderConfirmDelete(this)">
             <input type="hidden" name="return_to" value="/reader?manage=1">
-            <button type="submit" class="btn-sm btn-danger">Delete</button>
+            <button type="submit" class="btn-sm btn-danger">Delete{{ sr_context('folder ' ~ folder.name) }}</button>
           </form>
         </span>
       </li>

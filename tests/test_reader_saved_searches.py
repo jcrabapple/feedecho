@@ -343,3 +343,346 @@ def test_batched_saved_search_counts_parity_and_single_scan(p5_env, monkeypatch)
         assert r_s.status_code == 200
         assert r_s.text.count('class="reader-entry"') == expected
 
+
+def _trace_agg_queries(monkeypatch, app_mod):
+    """Wrap app_mod.get_db to record every executed SQL statement."""
+    from contextlib import contextmanager
+
+    executed_sql: list[str] = []
+    real_get_db = app_mod.get_db
+
+    class _TracingConn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=()):
+            executed_sql.append(sql)
+            return self._conn.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def _tracing_get_db():
+        with real_get_db() as conn:
+            yield _TracingConn(conn)
+
+    monkeypatch.setattr(app_mod, "get_db", _tracing_get_db)
+    return executed_sql
+
+
+def _agg_scan_queries(sql_list: list[str]) -> list[str]:
+    return [
+        s for s in sql_list
+        if "sum(case when" in s.lower() and "from feed_items" in s.lower()
+    ]
+
+
+def test_noop_mark_read_unread_and_mark_all_read_keep_cache_warm(p5_env, monkeypatch):
+    """Zero-row mutations (already-read / already-unread / empty mark-all-read)
+    must leave _saved_search_counts_cache warm with zero feed_items scans."""
+    import app as app_mod
+
+    r_create = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI Unread", "query": "AI is:unread"},
+        headers={"Accept": "application/json"},
+    )
+    s_id = r_create.json()["id"]
+
+    # Warm the cache (it-1 is unread AI, it-3 is already read AI)
+    r_warm = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r_warm.text, s_id) == 1
+    assert 501 in app_mod._saved_search_counts_cache._store
+
+    executed_sql = _trace_agg_queries(monkeypatch, app_mod)
+
+    # 1. mark-read with already-read item 3 -> 0 rows changed
+    r_mr = p5_env.post("/api/reader/mark-read", data={"ids": "3"})
+    assert r_mr.status_code == 200
+    assert r_mr.json()["count"] == 0
+    assert _agg_scan_queries(executed_sql) == []
+
+    # 2. mark-unread with already-unread item 1 -> 0 rows changed
+    r_mu = p5_env.post("/api/reader/mark-unread", data={"ids": "1"})
+    assert r_mu.status_code == 200
+    assert r_mu.json()["count"] == 0
+    assert _agg_scan_queries(executed_sql) == []
+
+    # Next GET /reader hits warm cache with zero feed_items aggregate scans
+    r_after = p5_env.get("/reader?view=all")
+    assert r_after.status_code == 200
+    assert _saved_search_badge(r_after.text, s_id) == 1
+    assert _agg_scan_queries(executed_sql) == []
+
+    # 3. Mark everything read, then call mark-all-read again (0 rows changed)
+    assert p5_env.post("/api/reader/mark-all-read").json()["count"] == 2
+    executed_sql.clear()
+    r_mar2 = p5_env.post("/api/reader/mark-all-read")
+    assert r_mar2.status_code == 200
+    assert r_mar2.json()["count"] == 0
+    assert _agg_scan_queries(executed_sql) == []
+
+    r_after2 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r_after2.text, s_id) == 0
+    assert _agg_scan_queries(executed_sql) == []
+
+
+def test_unaffected_searches_stay_warm_and_read_deltas_stay_exact(p5_env, monkeypatch):
+    """mark-read and single-item read toggles must not invalidate or rescan
+    saved searches lacking is:read / is:unread, while updating read-dependent
+    searches accurately via incremental delta."""
+    import app as app_mod
+
+    with database.get_db() as db:
+        db.execute("UPDATE users SET plan = 'paid' WHERE id = 501")
+        db.execute("UPDATE feeds SET mute_keywords = 'sponsored' WHERE id = 10")
+        # Muted unread AI item (must never affect counts)
+        db.execute(
+            "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+            " VALUES (4, 10, 'it-4', 'AI Sponsored', 'Artificial intelligence', '', 0, 0, '2026-09-01 13:00:00')"
+        )
+        # Non-reader feed item (read_enabled=0, must never affect counts)
+        db.execute(
+            "INSERT INTO feeds (id, user_id, name, url, read_enabled) VALUES (12, 501, 'Off Feed', 'https://off.example/rss', 0)"
+        )
+        db.execute(
+            "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+            " VALUES (5, 12, 'it-5', 'AI Off', 'AI', '', 0, 0, '2026-09-01 14:00:00')"
+        )
+
+    s_all_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI All", "query": "AI"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+    s_unread_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI Unread", "query": "AI is:unread"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+    s_read_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI Read", "query": "AI is:read"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+    s_starred = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "Starred AI", "query": "AI is:starred"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+
+    # Warm cache: it-1 (unread, starred, AI), it-2 (unread, no AI), it-3 (read, AI)
+    r0 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r0.text, s_all_ai) == 2
+    assert _saved_search_badge(r0.text, s_unread_ai) == 1
+    assert _saved_search_badge(r0.text, s_read_ai) == 1
+    assert _saved_search_badge(r0.text, s_starred) == 1
+
+    executed_sql = _trace_agg_queries(monkeypatch, app_mod)
+
+    # Mark-read muted item (4) and read_enabled=0 item (5) + real unread AI item (1)
+    r_mr = p5_env.post("/api/reader/mark-read", data={"ids": "1,4,5,3"})
+    assert r_mr.status_code == 200
+    assert r_mr.json()["count"] == 3  # 1, 4, 5 changed; 3 was already read
+
+    # Delta query ran scoped to i.id IN (...); next GET /reader does ZERO aggregate scans
+    delta_queries = _agg_scan_queries(executed_sql)
+    assert len(delta_queries) == 1
+    assert "i.id in (" in delta_queries[0].lower()
+
+    executed_sql.clear()
+    r1 = p5_env.get("/reader?view=all")
+    assert _agg_scan_queries(executed_sql) == []
+    assert _saved_search_badge(r1.text, s_all_ai) == 2
+    assert _saved_search_badge(r1.text, s_unread_ai) == 0
+    assert _saved_search_badge(r1.text, s_read_ai) == 2
+    assert _saved_search_badge(r1.text, s_starred) == 1
+
+    # Single-item toggle read back to unread on item 1
+    executed_sql.clear()
+    r_tog = p5_env.post("/api/reader/1/read")
+    assert r_tog.status_code == 200
+    assert r_tog.json()["is_read"] is False
+
+    executed_sql.clear()
+    r2 = p5_env.get("/reader?view=all")
+    assert _agg_scan_queries(executed_sql) == []
+    assert _saved_search_badge(r2.text, s_all_ai) == 2
+    assert _saved_search_badge(r2.text, s_unread_ai) == 1
+    assert _saved_search_badge(r2.text, s_read_ai) == 1
+    assert _saved_search_badge(r2.text, s_starred) == 1
+
+    # Verify exact parity with GET /reader?saved=<id>
+    for s_id, expected in ((s_all_ai, 2), (s_unread_ai, 1), (s_read_ai, 1), (s_starred, 1)):
+        rs = p5_env.get(f"/reader?saved={s_id}")
+        assert rs.text.count('class="reader-entry"') == expected
+
+
+def test_only_unaffected_searches_do_zero_delta_queries_on_mark_read(p5_env, monkeypatch):
+    """When no saved search uses is:read or is:unread, scroll mark-read does
+    zero delta queries AND zero rescans on subsequent /reader loads."""
+    import app as app_mod
+
+    s_all_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI All", "query": "AI"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+
+    r0 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r0.text, s_all_ai) == 2
+
+    executed_sql = _trace_agg_queries(monkeypatch, app_mod)
+
+    assert p5_env.post("/api/reader/mark-read", data={"ids": "1,2"}).json()["count"] == 2
+    assert _agg_scan_queries(executed_sql) == []
+
+    r1 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r1.text, s_all_ai) == 2
+    assert _agg_scan_queries(executed_sql) == []
+
+
+def test_toggle_star_updates_starred_search_via_delta_only(p5_env, monkeypatch):
+    """POST /api/reader/{item_id}/star updates is:starred searches via delta
+    and leaves non-starred searches cached with zero rescans on GET /reader."""
+    import app as app_mod
+
+    s_starred_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "Starred AI", "query": "is:starred AI"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+    s_starred_unread = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "Starred Unread", "query": "is:starred is:unread"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+    s_unread = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "Unread All", "query": "is:unread"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+
+    # Warm cache: it-1 (unread, starred, AI), it-2 (unread, unstarred), it-3 (read, unstarred, AI)
+    r0 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r0.text, s_starred_ai) == 1
+    assert _saved_search_badge(r0.text, s_starred_unread) == 1
+    assert _saved_search_badge(r0.text, s_unread) == 2
+
+    executed_sql = _trace_agg_queries(monkeypatch, app_mod)
+
+    # Star it-3 (read, AI) -> Starred AI becomes 2; Starred Unread stays 1; Unread All stays 2
+    r_star = p5_env.post("/api/reader/3/star")
+    assert r_star.status_code == 200
+    assert r_star.json()["starred"] is True
+
+    executed_sql.clear()
+    r1 = p5_env.get("/reader?view=all")
+    assert _agg_scan_queries(executed_sql) == []
+    assert _saved_search_badge(r1.text, s_starred_ai) == 2
+    assert _saved_search_badge(r1.text, s_starred_unread) == 1
+    assert _saved_search_badge(r1.text, s_unread) == 2
+
+    # Unstar it-1 (unread, AI) -> Starred AI becomes 1; Starred Unread becomes 0
+    r_unstar = p5_env.post("/api/reader/1/star")
+    assert r_unstar.status_code == 200
+    assert r_unstar.json()["starred"] is False
+
+    executed_sql.clear()
+    r2 = p5_env.get("/reader?view=all")
+    assert _agg_scan_queries(executed_sql) == []
+    assert _saved_search_badge(r2.text, s_starred_ai) == 1
+    assert _saved_search_badge(r2.text, s_starred_unread) == 0
+    assert _saved_search_badge(r2.text, s_unread) == 2
+
+    for s_id, expected in ((s_starred_ai, 1), (s_starred_unread, 0), (s_unread, 2)):
+        rs = p5_env.get(f"/reader?saved={s_id}")
+        assert rs.text.count('class="reader-entry"') == expected
+
+
+def test_bulk_mark_all_read_marks_only_read_searches_dirty_and_prefilters_where(p5_env, monkeypatch):
+    """When a bulk read-state change exceeds _SAVED_SEARCH_DELTA_LIMIT, only
+    read-dependent searches are marked dirty and the next /reader load pushes
+    shared is:unread into the outer WHERE clause."""
+    import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_SAVED_SEARCH_DELTA_LIMIT", 1)
+
+    s_all_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI All", "query": "AI"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+    s_unread_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI Unread", "query": "AI is:unread"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+
+    # Warm cache
+    r0 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r0.text, s_all_ai) == 2
+    assert _saved_search_badge(r0.text, s_unread_ai) == 1
+
+    # mark-all-read changes 2 items (> limit 1): only s_unread_ai should be dirty
+    r_mar = p5_env.post("/api/reader/mark-all-read")
+    assert r_mar.status_code == 200
+    assert r_mar.json()["count"] == 2
+    entry = app_mod._saved_search_counts_cache._store[501]
+    assert entry.dirty_ids == {s_unread_ai}
+    assert entry.counts[s_all_ai] == 2
+
+    executed_sql = _trace_agg_queries(monkeypatch, app_mod)
+
+    # Next GET /reader recomputes ONLY s_unread_ai with i.is_read = 0 pushed to outer WHERE
+    r1 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r1.text, s_all_ai) == 2
+    assert _saved_search_badge(r1.text, s_unread_ai) == 0
+
+    agg = _agg_scan_queries(executed_sql)
+    assert len(agg) == 1
+    assert "c_0" in agg[0] and "c_1" not in agg[0]
+    where_part = agg[0].lower().split("where", 1)[1]
+    assert "i.is_read = 0" in where_part
+
+    # Undo via mark-unread (2 items > limit 1) marks s_unread_ai dirty again and restores count
+    r_mu = p5_env.post("/api/reader/mark-unread", data={"ids": "1,2"})
+    assert r_mu.status_code == 200
+    assert r_mu.json()["count"] == 2
+    r2 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r2.text, s_all_ai) == 2
+    assert _saved_search_badge(r2.text, s_unread_ai) == 1
+    assert p5_env.get(f"/reader?saved={s_unread_ai}").text.count('class="reader-entry"') == 1
+
+
+def test_stale_max_item_id_and_delta_clamp_at_zero(p5_env):
+    """Inserting a new item forces a full recompute (stale max_item_id), and
+    apply_deltas clamps negative adjustments at zero."""
+    import app as app_mod
+
+    s_unread_ai = p5_env.post(
+        "/api/saved-searches",
+        data={"name": "AI Unread", "query": "AI is:unread"},
+        headers={"Accept": "application/json"},
+    ).json()["id"]
+
+    r0 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r0.text, s_unread_ai) == 1
+
+    # Clamping at zero
+    app_mod._saved_search_counts_cache.apply_deltas(501, {s_unread_ai: -99})
+    assert app_mod._saved_search_counts_cache._store[501].counts[s_unread_ai] == 0
+
+    # Insert a new unread AI item -> max_item_id increases -> full recompute
+    with database.get_db() as db:
+        db.execute(
+            "INSERT INTO feed_items (id, feed_id, item_id, title, content, summary, is_read, starred, published_at)"
+            " VALUES (99, 10, 'it-99', 'New AI Discovery', 'Fresh AI news', '', 0, 0, '2026-09-02 10:00:00')"
+        )
+
+    r1 = p5_env.get("/reader?view=all")
+    assert _saved_search_badge(r1.text, s_unread_ai) == 2
+    assert p5_env.get(f"/reader?saved={s_unread_ai}").text.count('class="reader-entry"') == 2
+
+

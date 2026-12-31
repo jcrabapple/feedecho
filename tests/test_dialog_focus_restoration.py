@@ -177,6 +177,7 @@ class _CdpPage:
             except Exception:
                 pass
             time.sleep(0.05)
+        raise TimeoutError(f"Timed out waiting for page load (expected_url={expected_url!r})")
 
     def wait_until(self, expr: str, timeout_s: float = 3.0) -> bool:
         deadline = time.monotonic() + timeout_s
@@ -190,6 +191,27 @@ class _CdpPage:
                 pass
             time.sleep(0.02)
         return last
+
+    def close_dialog_and_wait(self, dialog_id: str, close_action, timeout_s: float = 3.0) -> None:
+        """Arm a one-shot `close` listener, trigger `close_action`, and wait until
+        the dialog is closed and all `close` event listeners (including
+        `openModalDialog`'s focus-restoration listener) have finished running.
+        """
+        self.eval(
+            f"""(() => {{
+                window.__testDialogCloseSettled = false;
+                const dlg = document.getElementById({json.dumps(dialog_id)});
+                if (!dlg) throw new Error('Dialog not found: ' + {json.dumps(dialog_id)});
+                dlg.addEventListener('close', () => {{
+                    setTimeout(() => {{ window.__testDialogCloseSettled = true; }}, 0);
+                }}, {{ once: true }});
+            }})()"""
+        )
+        close_action()
+        assert self.wait_until(
+            f"window.__testDialogCloseSettled === true && !document.getElementById({json.dumps(dialog_id)}).open",
+            timeout_s=timeout_s,
+        ) is True, f"Timed out waiting for #{dialog_id} close event to settle"
 
     def eval(self, expr: str):
         res = self.call(
@@ -380,31 +402,30 @@ class TestDialogAndRemovalFocusBrowser:
         assert dialog_nodes, "Expected #reader-shortcuts to expose accessible name 'Keyboard shortcuts'"
 
         # Close via Escape -> focus returns to .reader-shortcuts-btn
-        page.press_escape()
-        assert page.wait_until("!document.getElementById('reader-shortcuts').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-shortcuts-btn')") is True
+        page.close_dialog_and_wait("reader-shortcuts", page.press_escape)
+        assert page.eval("document.activeElement === document.querySelector('.reader-shortcuts-btn')") is True
 
         # 1b. Open #reader-shortcuts via '?' from focused .reader-entry summary -> Escape restores focus to summary
         page.eval("document.querySelector('.reader-entry summary').focus()")
         assert page.eval("document.activeElement === document.querySelector('.reader-entry summary')") is True
         page.press_question_mark()
         assert page.wait_until("document.getElementById('reader-shortcuts').open") is True
-        page.press_escape()
-        assert page.wait_until("!document.getElementById('reader-shortcuts').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-entry summary')") is True
+        page.close_dialog_and_wait("reader-shortcuts", page.press_escape)
+        assert page.eval("document.activeElement === document.querySelector('.reader-entry summary')") is True
 
         # 1c. Save Search dialog: Cancel button + Escape restore focus to .reader-save-search-btn
         page.eval("(() => { const b = document.querySelector('.reader-save-search-btn'); b.focus(); b.click(); })()")
         assert page.eval("document.getElementById('reader-save-search-dialog').open") is True
-        page.eval("document.querySelector('#reader-save-search-dialog button[onclick*=\".close()\"]').click()")
-        assert page.wait_until("!document.getElementById('reader-save-search-dialog').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-save-search-btn')") is True
+        page.close_dialog_and_wait(
+            "reader-save-search-dialog",
+            lambda: page.eval("document.querySelector('#reader-save-search-dialog button[onclick*=\".close()\"]').click()"),
+        )
+        assert page.eval("document.activeElement === document.querySelector('.reader-save-search-btn')") is True
 
         page.eval("(() => { const b = document.querySelector('.reader-save-search-btn'); b.focus(); b.click(); })()")
         assert page.eval("document.getElementById('reader-save-search-dialog').open") is True
-        page.press_escape()
-        assert page.wait_until("!document.getElementById('reader-save-search-dialog').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-save-search-btn')") is True
+        page.close_dialog_and_wait("reader-save-search-dialog", page.press_escape)
+        assert page.eval("document.activeElement === document.querySelector('.reader-save-search-btn')") is True
 
         # 1d. Mute dialog: open from .reader-mute-btn -> Escape restores focus
         page.eval("""(() => {
@@ -415,9 +436,8 @@ class TestDialogAndRemovalFocusBrowser:
             b.click();
         })()""")
         assert page.eval("document.getElementById('reader-mute-dialog').open") is True
-        page.press_escape()
-        assert page.wait_until("!document.getElementById('reader-mute-dialog').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-entry .reader-mute-btn')") is True
+        page.close_dialog_and_wait("reader-mute-dialog", page.press_escape)
+        assert page.eval("document.activeElement === document.querySelector('.reader-entry .reader-mute-btn')") is True
 
         # 1e. Compose dialog: open from .reader-compose-open -> Cancel restores focus
         page.eval("""(async () => {
@@ -428,17 +448,18 @@ class TestDialogAndRemovalFocusBrowser:
             await readerOpenCompose(Number(b.dataset.itemId));
         })()""")
         assert page.eval("document.getElementById('reader-compose').open") is True
-        page.eval("document.querySelector('#reader-compose button[onclick*=\".close()\"]').click()")
-        assert page.wait_until("!document.getElementById('reader-compose').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-entry .reader-compose-open')") is True
+        page.close_dialog_and_wait(
+            "reader-compose",
+            lambda: page.eval("document.querySelector('#reader-compose button[onclick*=\".close()\"]').click()"),
+        )
+        assert page.eval("document.activeElement === document.querySelector('.reader-entry .reader-compose-open')") is True
 
         # 2. Manage Saved Search dialog: open from Rename button -> Escape restores focus
         page.goto(f"{base}/reader?saved=1")
         page.eval("(() => { const b = document.querySelector('.reader-saved-banner-rename'); b.focus(); b.click(); })()")
         assert page.eval("document.getElementById('reader-manage-search-dialog').open") is True
-        page.press_escape()
-        assert page.wait_until("!document.getElementById('reader-manage-search-dialog').open") is True
-        assert page.wait_until("document.activeElement === document.querySelector('.reader-saved-banner-rename')") is True
+        page.close_dialog_and_wait("reader-manage-search-dialog", page.press_escape)
+        assert page.eval("document.activeElement === document.querySelector('.reader-saved-banner-rename')") is True
 
     def test_reader_load_more_moves_focus_to_entry_summary(self, focus_browser):
         page = focus_browser["page"]

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}FeedEcho — Feeds{% endblock %}
 {% block content %}
 <div class="page-header">
@@ -209,7 +210,7 @@
 {% endif %}
 
 {% if feeds %}
-<div class="data-table-wrapper">
+{% call scrollable_table('Feeds') %}
 <table class="data-table" id="feeds-table"
        data-alt-text-status="{{ alt_text_status.label if alt_text_status else 'Not configured' }}"
        data-alt-text-enabled="{{ 1 if (alt_text_status and alt_text_status.enabled) else 0 }}">
@@ -248,7 +249,7 @@
                             aria-expanded="{{ 'true' if is_expanded else 'false' }}"
                             aria-controls="feed-error-row-{{ feed.id }}"
                             onclick="toggleFeedErrorRow({{ feed.id }}, this)">
-                        <span>Fetch error{% if feed.consecutive_errors %} ({{ feed.consecutive_errors }}){% endif %}</span>
+                        <span>Fetch error{% if feed.consecutive_errors %} ({{ feed.consecutive_errors }}){% endif %}</span>{{ sr_context('for ' ~ feed.name) }}
                         <svg class="icon badge-error-caret" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 6l4 4 4-4H4z"/></svg>
                     </button>
                     {% endif %}
@@ -260,33 +261,32 @@
             <td data-label="Echoes">
                 <div class="feed-echoes-cell">
                     {% if feed_echoes[feed.id] %}
-                    <a href="/echoes?feed={{ feed.id }}" class="badge badge-success" title="{{ feed_echoes[feed.id] }} active echo{{ 's' if feed_echoes[feed.id] != 1 else '' }} — view echoes for {{ feed.name | e }}">{{ feed_echoes[feed.id] }} echo{{ 's' if feed_echoes[feed.id] != 1 else '' }}</a>
+                    <a href="/echoes?feed={{ feed.id }}" class="badge badge-success" title="{{ feed_echoes[feed.id] }} active echo{{ 's' if feed_echoes[feed.id] != 1 else '' }} — view echoes for {{ feed.name | e }}">{{ feed_echoes[feed.id] }} echo{{ 's' if feed_echoes[feed.id] != 1 else '' }}{{ sr_context('for ' ~ feed.name) }}</a>
                     {% endif %}
-                    <a href="/echoes?feed={{ feed.id }}&amp;from_=feeds" class="btn-sm feed-add-echo-link" title="Create a new echo for {{ feed.name | e }}">+ Echo</a>
+                    <a href="/echoes?feed={{ feed.id }}&amp;from_=feeds" class="btn-sm feed-add-echo-link" title="Create a new echo for {{ feed.name | e }}">+ Echo{{ sr_context('for ' ~ feed.name) }}</a>
                 </div>
             </td>
             <td data-label="Actions" class="action-cell">
-                <button class="btn-sm" onclick="editFeed({{ feed.id }})">Edit</button>
-                <button class="btn-sm" onclick="withBusy(this, (btn) => testFeed({{ feed.id }}, btn))" title="Fetch the feed now and show a preview of its items">Test</button>
-                <button class="btn-sm" onclick="withBusy(this, (btn) => fetchNow({{ feed.id }}, btn))" title="Check the feed for new items right now">Fetch</button>
-                <button class="btn-sm" onclick="withBusy(this, (btn) => pauseFeed({{ feed.id }}, btn))">{{ 'Resume' if feed.paused else 'Pause' }}</button>
+                <button class="btn-sm" onclick="editFeed({{ feed.id }})">Edit{{ sr_context(feed.name) }}</button>
+                <button class="btn-sm" onclick="withBusy(this, (btn) => testFeed({{ feed.id }}, btn))" title="Fetch the feed now and show a preview of its items">Test{{ sr_context(feed.name) }}</button>
+                <button class="btn-sm" onclick="withBusy(this, (btn) => fetchNow({{ feed.id }}, btn))" title="Check the feed for new items right now">Fetch{{ sr_context(feed.name) }}</button>
+                <button class="btn-sm" onclick="withBusy(this, (btn) => pauseFeed({{ feed.id }}, btn))">{{ 'Resume' if feed.paused else 'Pause' }}{{ sr_context(feed.name) }}</button>
                 <button class="btn-sm btn-read-toggle" onclick="readerToggleFeed({{ feed.id }}, this)"
                         title="Reading is {{ 'on' if feed.read_enabled else 'off' }} — click to toggle"
-                        aria-label="Toggle reading (currently {{ 'on' if feed.read_enabled else 'off' }})"
                         aria-pressed="{{ 'true' if feed.read_enabled else 'false' }}">
                     {% if feed.read_enabled %}
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
                     {% else %}
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
                     {% endif %}
-                    <span>Read</span>
+                    <span>Read</span>{{ sr_context(feed.name) }}
                 </button>
                 <form method="post" action="/api/feeds/{{ feed.id }}/delete" class="inline"
                       data-confirm="Echoes and post history are preserved."
                       data-confirm-title="Delete this feed?"
                       data-confirm-label="Delete feed"
                       data-confirm-danger="1">
-                    <button type="submit" class="btn-sm btn-danger">Delete</button>
+                    <button type="submit" class="btn-sm btn-danger">Delete{{ sr_context(feed.name) }}</button>
                 </form>
             </td>
         </tr>
@@ -302,8 +302,8 @@
                         </p>
                     </div>
                     <div class="feed-error-detail-actions">
-                        <button type="button" class="btn-sm btn-primary" onclick="withBusy(this, (btn) => retryFeedNow({{ feed.id }}, btn))">Retry now</button>
-                        <button type="button" class="btn-sm" onclick="editFeed({{ feed.id }}, 'url')">Edit URL</button>
+                        <button type="button" class="btn-sm btn-primary" onclick="withBusy(this, (btn) => retryFeedNow({{ feed.id }}, btn))">Retry now{{ sr_context(feed.name) }}</button>
+                        <button type="button" class="btn-sm" onclick="editFeed({{ feed.id }}, 'url')">Edit URL{{ sr_context('for ' ~ feed.name) }}</button>
                     </div>
                 </div>
             </td>
@@ -312,7 +312,7 @@
         {% endfor %}
     </tbody>
 </table>
-</div>
+{% endcall %}
 {% elif health_filter == 'error' %}
 <p class="empty-state">All feeds are healthy. <a href="/feeds">View all feeds</a>.</p>
 {% else %}
@@ -343,12 +343,12 @@
                               data-folder-name="{{ folder.name }}"
                               onsubmit="return folderConfirmRename(this)">
                             <input type="hidden" name="name" value="">
-                            <button type="submit" class="btn-sm">Rename</button>
+                            <button type="submit" class="btn-sm">Rename{{ sr_context('folder ' ~ folder.name) }}</button>
                         </form>
                         <form method="post" action="/api/folders/{{ folder.id }}/delete" class="inline"
                               data-folder-name="{{ folder.name }}"
                               onsubmit="return folderConfirmDelete(this)">
-                            <button type="submit" class="btn-sm btn-danger">Delete</button>
+                            <button type="submit" class="btn-sm btn-danger">Delete{{ sr_context('folder ' ~ folder.name) }}</button>
                         </form>
                     </span>
                 </li>

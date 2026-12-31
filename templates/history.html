@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}FeedEcho — History{% endblock %}
 {% block content %}
 <div class="page-header">
@@ -81,7 +82,7 @@
     </div>
 </section>
 
-<div class="data-table-wrapper">
+{% call scrollable_table('Post history') %}
 <table class="data-table history-table" id="history-table">
     <thead>
         <tr>
@@ -100,10 +101,11 @@
     <tbody id="history-tbody">
         {% for post in posts %}
         {% set title_text = post.item_title or '' %}
+        {% set item_label = (title_text[:60] ~ ('…' if title_text|length > 60 else '')) if title_text else ('post ' ~ post.id) %}
         {% set row_actionable = post.status in ('failed', 'gave_up') %}
         <tr id="history-row-{{ post.id }}" data-post-id="{{ post.id }}" data-status="{{ post.status }}">
             <td data-label="Select" class="history-select-col">
-                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ title_text[:60] or ('post ' ~ post.id) }}"{% if not row_actionable %} disabled{% endif %}>
+                <input type="checkbox" class="history-row-check" value="{{ post.id }}" aria-label="Select {{ item_label }}"{% if not row_actionable %} disabled{% endif %}>
             </td>
             <td data-label="Time"><small>{% if post.posted_at %}<time class="local-time" datetime="{{ post.posted_at | iso_utc }}">{{ post.posted_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
             <td data-label="Feed">{{ post.feed_name }}</td>
@@ -116,7 +118,7 @@
                     {{ title_text[:60] }}{% if title_text|length > 60 %}…{% endif %}
                     {% endif %}
                     {% if post.post_url | safe_url %}
-                    <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post ↗</a></small>
+                    <br><small><a href="{{ post.post_url | safe_url }}" target="_blank" rel="noopener">view post{{ sr_context('for ' ~ item_label) }} <span aria-hidden="true">↗</span></a></small>
                     {% endif %}
                 </span>
             </td>
@@ -140,17 +142,17 @@
             <td data-label="Error" class="cell-prose{% if not post.error_message %} cell-empty{% endif %}"><small>{{ post.error_message or '' }}</small></td>
             <td data-label="Actions" class="action-cell{% if post.status not in ('failed', 'gave_up') %} cell-empty{% endif %}">
                 {% if post.status in ('failed', 'gave_up') %}
-                <button class="btn-sm" onclick="withBusy(this, (btn) => retryPost({{ post.id }}, btn))">Retry</button>
+                <button class="btn-sm" onclick="withBusy(this, (btn) => retryPost({{ post.id }}, btn))">Retry{{ sr_context(item_label) }}</button>
                 {% endif %}
                 {% if post.status == 'failed' %}
-                <button class="btn-sm" onclick="withBusy(this, (btn) => giveUpPost({{ post.id }}, btn))">Give up</button>
+                <button class="btn-sm" onclick="withBusy(this, (btn) => giveUpPost({{ post.id }}, btn))">Give up{{ sr_context(item_label) }}</button>
                 {% endif %}
             </td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
-</div>
+{% endcall %}
 
 <nav class="history-pagination" aria-label="Pagination">
     <p class="history-pagination-summary">Showing {{ range_start }}–{{ range_end }} of {{ total_count }} item{{ '' if total_count == 1 else 's' }}</p>

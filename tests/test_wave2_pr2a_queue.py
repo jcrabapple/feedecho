@@ -737,8 +737,8 @@ class TestQueueBrowserPr2a:
                     const thScopes = Array.from(document.querySelectorAll('.data-table thead th')).map(
                         th => ({ text: th.textContent.trim(), scope: th.getAttribute('scope') })
                     );
-                    const upBtn = document.querySelector('#queue-row-2 button[aria-label="Move earlier"]');
-                    const downBtn = document.querySelector('#queue-row-2 button[aria-label="Move later"]');
+                    const upBtn = document.querySelector('#queue-row-2 button[aria-label^="Move earlier"]');
+                    const downBtn = document.querySelector('#queue-row-2 button[aria-label^="Move later"]');
                     const upHidden = upBtn ? !!upBtn.querySelector('span[aria-hidden="true"]') : false;
                     const downHidden = downBtn ? !!downBtn.querySelector('span[aria-hidden="true"]') : false;
 
@@ -868,11 +868,12 @@ class TestQueueBrowserPr2a:
         )
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            ready = page.eval(
+            ready_banner = page.eval(
                 "document.readyState === 'complete' && "
-                "(document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || '').includes('Queue cadence settings saved.')"
+                "(document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || '')"
+                ".includes('Queue cadence settings saved.')"
             )
-            if ready:
+            if ready_banner:
                 break
             time.sleep(0.05)
         else:
@@ -918,8 +919,12 @@ class TestQueueBrowserPr2a:
 
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            txt = page.eval("document.querySelector('#queue-row-2')?.textContent || ''")
-            if "Queued post alpha — edited in modal" in txt:
+            ready_edited = page.eval(
+                "document.readyState === 'complete' && "
+                "(document.querySelector('#queue-row-2')?.textContent || '')"
+                ".includes('Queued post alpha — edited in modal')"
+            )
+            if ready_edited:
                 break
             time.sleep(0.05)
         else:
@@ -933,8 +938,11 @@ class TestQueueBrowserPr2a:
         page.eval("document.querySelector('#queue-row-1 form[action$=\"/approve\"]').requestSubmit()")
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            st = page.eval("document.querySelector('#queue-row-1')?.dataset?.status || ''")
-            if st == "queued":
+            ready_queued = page.eval(
+                "document.readyState === 'complete' && "
+                "(document.querySelector('#queue-row-1')?.dataset?.status || '') === 'queued'"
+            )
+            if ready_queued:
                 break
             time.sleep(0.05)
         else:
@@ -963,8 +971,8 @@ class TestQueueBrowserPr2a:
                 """(() => {
                     if (document.readyState !== 'complete') return false;
                     const f = document.querySelector('form.queue-cadence-form input[value="bluesky:1"]')?.closest('form');
-                    const cb = f?.querySelector('input[name="active_hours_enabled"]');
-                    return Boolean(f && cb && f.dataset.utcWindow === '' && !cb.checked);
+                    const cb = f ? f.querySelector('input[name="active_hours_enabled"]') : null;
+                    return !!(f && cb && f.dataset.utcWindow === '' && !cb.checked);
                 })()"""
             )
             if unchecked_after:

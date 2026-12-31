@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}FeedEcho — Echoes{% endblock %}
 {% block content %}
 {% set has_destination = mastodon_accounts or email_accounts or bluesky_accounts or microblog_accounts or matrix_accounts or discord_accounts or telegram_accounts or webhook_accounts or github_accounts or tumblr_accounts %}
@@ -364,12 +365,20 @@
                     <summary>Available template variables</summary>
                     <div class="vars-table-wrap">
                     <table class="vars-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Variable</th>
+                                <th scope="col">Description</th>
+                            </tr>
+                        </thead>
+                        <tbody>
                         {% for v in template_vars %}
                         <tr>
                             <td><code>{{ v.var }}</code></td>
                             <td>{{ v.desc }}</td>
                         </tr>
                         {% endfor %}
+                        </tbody>
                     </table>
                     </div>
                     <div class="template-help">
@@ -469,7 +478,7 @@
 {% endif %}
 
 {% if echoes %}
-<div class="data-table-wrapper">
+{% call scrollable_table('Echoes') %}
 <table class="data-table">
     <thead>
         <tr>
@@ -481,6 +490,7 @@
     </thead>
     <tbody>
         {% for echo in echoes %}
+        {% set echo_label = echo.feed_name ~ ' to ' ~ echo.destination_name %}
         <tr id="echo-row-{{ echo.id }}"
             data-feed-id="{{ echo.feed_id }}"
             data-destination-type="{{ echo.destination_type }}"
@@ -586,30 +596,30 @@
                     <span class="badge badge-info" title="Boosted via the Mastodon account setting — manage it on the Destinations page.">Boost: Account</span>
                     {% else %}
                     <form method="post" action="/api/echoes/{{ echo.id }}/booster" class="inline">
-                        <button type="submit" class="btn-sm{% if echo.booster_enabled %} btn-success{% endif %}" title="Boost this echo's posts via FeedBooster.">{{ 'Boost: On' if echo.booster_enabled else 'Boost: Off' }}</button>
+                        <button type="submit" class="btn-sm{% if echo.booster_enabled %} btn-success{% endif %}" title="Boost this echo's posts via FeedBooster.">{{ 'Boost: On' if echo.booster_enabled else 'Boost: Off' }}{{ sr_context('for ' ~ echo_label) }}</button>
                     </form>
                     {% endif %}
                 {% endif %}
-                <button type="button" class="btn-sm btn-duplicate" onclick="duplicateEcho({{ echo.id }})">Duplicate</button>
-                <button type="button" class="btn-sm echo-edit-btn" onclick="editEcho({{ echo.id }}, this)">Edit</button>
+                <button type="button" class="btn-sm btn-duplicate" onclick="duplicateEcho({{ echo.id }})">Duplicate{{ sr_context(echo_label) }}</button>
+                <button type="button" class="btn-sm echo-edit-btn" onclick="editEcho({{ echo.id }}, this)">Edit{{ sr_context(echo_label) }}</button>
                 {% if echo.enabled %}
-                <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => disableEcho({{ echo.id }}, btn))">Disable</button>
+                <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => disableEcho({{ echo.id }}, btn))">Disable{{ sr_context(echo_label) }}</button>
                 {% else %}
-                <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => enableEcho({{ echo.id }}, btn))">Enable</button>
+                <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => enableEcho({{ echo.id }}, btn))">Enable{{ sr_context(echo_label) }}</button>
                 {% endif %}
                 <form method="post" action="/api/echoes/{{ echo.id }}/delete" class="inline"
                       data-confirm="Future items from this feed will no longer be cross-posted to this destination."
                       data-confirm-title="Delete this echo?"
                       data-confirm-label="Delete echo"
                       data-confirm-danger="1">
-                    <button type="submit" class="btn-sm btn-danger">Delete</button>
+                    <button type="submit" class="btn-sm btn-danger">Delete{{ sr_context(echo_label) }}</button>
                 </form>
             </td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
-</div>
+{% endcall %}
 {% elif filter_feed %}
 <p class="empty-state">No echoes for <strong>{{ filter_feed.name }}</strong> yet. Create one above or <a href="/echoes">view all echoes</a>.</p>
 {% elif feeds and has_destination %}

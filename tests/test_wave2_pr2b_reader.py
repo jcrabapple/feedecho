@@ -877,7 +877,7 @@ class TestReaderBrowserPr2b:
             })"""
         )
         assert folder_view["activeFolder"] is True
-        assert folder_view["titles"] == ["XSS & Paragraph Safety Check"]
+        assert folder_view["titles"] == ["XSS & Paragraph Safety Check Starred"]
 
         # 2. Saved Searches UI: sidebar manage button (>= 44x44px), 400 + 409 inline errors, 200 rename
         manage_metrics = page.eval(

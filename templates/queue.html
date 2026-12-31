@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}FeedEcho — Curation Queue{% endblock %}
 {% block content %}
 {% set _counts = status_counts|default({'all': posts|length, 'draft': 0, 'queued': 0, 'failed': 0, 'sending': 0}) %}
@@ -50,7 +51,7 @@
                 <span class="queue-cadence-preview">{% if dest.queue_active_hours %}{% if _dest_tz %}{{ dest.queue_active_hours }} ({{ _dest_tz }}){% else %}UTC window: {{ dest.queue_active_hours }}{% endif %}{% else %}24h (posts any hour){% endif %}</span>
             </div>
             <label class="queue-cadence-field">
-                <span>Interval (minutes)</span>
+                <span>Interval (minutes){{ sr_context('for ' ~ dest.label) }}</span>
                 <input type="number" name="queue_interval_minutes" min="15" max="10080" step="1" value="{{ dest.queue_interval_minutes }}" required>
             </label>
             <label class="queue-cadence-field queue-cadence-tz-field">
@@ -75,14 +76,14 @@
             </label>
             <label class="queue-cadence-check">
                 <input type="checkbox" name="active_hours_enabled" value="1" {% if dest.queue_active_hours %}checked{% endif %}>
-                <span>Active hours</span>
+                <span>Active hours{{ sr_context('for ' ~ dest.label) }}</span>
             </label>
             <label class="queue-cadence-field">
-                <span>Start</span>
+                <span>Start{{ sr_context('time for ' ~ dest.label) }}</span>
                 <input type="time" name="active_start" value="{{ dest.active_start_utc }}" {% if not dest.queue_active_hours %}disabled{% else %}required{% endif %}>
             </label>
             <label class="queue-cadence-field">
-                <span>End</span>
+                <span>End{{ sr_context('time for ' ~ dest.label) }}</span>
                 <input type="time" name="active_end" value="{{ dest.active_end_utc }}" {% if not dest.queue_active_hours %}disabled{% else %}required{% endif %}>
             </label>
             <fieldset class="queue-cadence-weekdays">
@@ -96,7 +97,7 @@
                     {% endfor %}
                 </div>
             </fieldset>
-            <button class="btn-sm btn-primary" type="submit">Save</button>
+            <button class="btn-sm btn-primary" type="submit">Save{{ sr_context('cadence for ' ~ dest.label) }}</button>
         </form>
         {% endfor %}
     </div>
@@ -153,7 +154,7 @@
     </div>
 </section>
 
-<div class="data-table-wrapper">
+{% call scrollable_table('Curation queue') %}
 <table class="data-table" id="queue-table">
     <thead>
         <tr>
@@ -171,6 +172,8 @@
     <tbody id="queue-tbody">
         {% for post in posts %}
         {% set _row_hidden = (_filter_status != 'all' and post.status != _filter_status) or (_filter_dest and (post.destination_key|default(post.destination_type ~ ':' ~ post.destination_id)) != _filter_dest) %}
+        {% set _post_preview = (post.content or '') | replace('\n', ' ') | trim %}
+        {% set _post_label = post.destination_label ~ ' — ' ~ ((_post_preview[:40] ~ ('…' if _post_preview|length > 40 else '')) if _post_preview else ('post #' ~ post.id)) %}
         <tr id="queue-row-{{ post.id }}"
             data-post-id="{{ post.id }}"
             data-content="{{ post.content }}"
@@ -209,28 +212,28 @@
                 <span class="queue-sending-label">Sending in progress</span>
                 {% else %}
                 {% if post.status == 'failed' %}
-                <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit</button>
+                <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit{{ sr_context(_post_label) }}</button>
                 <form method="post" action="/api/queue/{{ post.id }}/retry" class="inline queue-action-form" data-queue-action="retry" data-post-id="{{ post.id }}">
-                    <button class="btn-sm" type="submit" title="Retry dispatch">Retry</button>
+                    <button class="btn-sm" type="submit" title="Retry dispatch">Retry{{ sr_context(_post_label) }}</button>
                 </form>
                 {% else %}
                 {% if post.status == 'draft' %}
                 <form method="post" action="/api/queue/{{ post.id }}/approve" class="inline queue-action-form" data-queue-action="approve" data-post-id="{{ post.id }}">
-                    <button class="btn-sm btn-primary" type="submit">Approve &amp; Schedule</button>
+                    <button class="btn-sm btn-primary" type="submit">Approve &amp; Schedule{{ sr_context(_post_label) }}</button>
                 </form>
                 {% endif %}
                 {% if post.status == 'queued' or post.status == 'draft' %}
-                <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit</button>
+                <button class="btn-sm queue-edit-btn" type="button" onclick="openQueueEdit({{ post.id }}, this)">Edit{{ sr_context(_post_label) }}</button>
                 {% endif %}
-                <button class="btn-sm" type="button" onclick="withBusy(this, () => queuePostNow({{ post.id }}, this))">Post now</button>
+                <button class="btn-sm" type="button" onclick="withBusy(this, () => queuePostNow({{ post.id }}, this))">Post now{{ sr_context(_post_label) }}</button>
                 {% if post.status == 'queued' %}
                 <form method="post" action="/api/queue/{{ post.id }}/reorder" class="inline queue-action-form" data-queue-action="reorder" data-post-id="{{ post.id }}">
                     <input type="hidden" name="direction" value="up">
-                    <button class="btn-sm" type="submit" aria-label="Move earlier" title="Move earlier"><span aria-hidden="true">&uarr;</span></button>
+                    <button class="btn-sm" type="submit" aria-label="Move earlier: {{ _post_label }}" title="Move earlier"><span aria-hidden="true">&uarr;</span></button>
                 </form>
                 <form method="post" action="/api/queue/{{ post.id }}/reorder" class="inline queue-action-form" data-queue-action="reorder" data-post-id="{{ post.id }}">
                     <input type="hidden" name="direction" value="down">
-                    <button class="btn-sm" type="submit" aria-label="Move later" title="Move later"><span aria-hidden="true">&darr;</span></button>
+                    <button class="btn-sm" type="submit" aria-label="Move later: {{ _post_label }}" title="Move later"><span aria-hidden="true">&darr;</span></button>
                 </form>
                 {% endif %}
                 {% endif %}
@@ -239,7 +242,7 @@
                       data-confirm-title="{% if post.status == 'failed' %}Remove this failed post?{% else %}Cancel this queued post?{% endif %}"
                       data-confirm-label="Remove"
                       data-confirm-danger="1">
-                    <button class="btn-sm btn-danger" type="submit">Remove</button>
+                    <button class="btn-sm btn-danger" type="submit">Remove{{ sr_context(_post_label) }}</button>
                 </form>
                 {% endif %}
             </td>
@@ -247,7 +250,7 @@
         {% endfor %}
     </tbody>
 </table>
-</div>
+{% endcall %}
 <p id="queue-filter-empty" class="empty-state" hidden>No posts match the selected filters.</p>
 
 <dialog id="queue-edit-dialog" class="reader-compose queue-edit-dialog" aria-labelledby="queue-edit-title">

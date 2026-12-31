@@ -439,8 +439,8 @@ class TestPr2cApiAndTemplates:
             "admin.html",
         ):
             src = (REPO_ROOT / "templates" / tpl_name).read_text(encoding="utf-8")
-            bare_ths = re.findall(r"<th\b(?![^>]*\bscope=\"col\")[^>]*>", src)
-            assert bare_ths == [], f"{tpl_name} has <th> missing scope=\"col\": {bare_ths}"
+            bare_ths = re.findall(r'<th\b(?![^>]*\bscope="(?:col|row)")[^>]*>', src)
+            assert bare_ths == [], f'{tpl_name} has <th> missing scope="col" or scope="row": {bare_ths}'
 
         privacy_src = (REPO_ROOT / "templates" / "privacy.html").read_text(encoding="utf-8")
         bare_tds = re.findall(r"<td\b(?![^>]*\bdata-label=)[^>]*>", privacy_src)

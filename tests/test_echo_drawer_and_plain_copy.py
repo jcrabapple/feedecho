@@ -286,7 +286,7 @@ class TestEchoesTableAndGroupedDestinationPicker:
         html = single_client.get("/echoes").text
 
         # Table has 4 columns and no Visibility column header
-        table_match = re.search(r"<table\b.*?<thead>(.*?)</thead>", html, re.S)
+        table_match = re.search(r'<table class="data-table">.*?<thead>(.*?)</thead>', html, re.S)
         assert table_match is not None
         headers = re.findall(r"<th\b[^>]*>(.*?)</th>", table_match.group(1), re.S)
         header_texts = [re.sub(r"<[^>]+>", "", h).strip() for h in headers]

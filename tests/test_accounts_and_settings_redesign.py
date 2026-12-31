@@ -91,7 +91,7 @@ class TestAccountsUnifiedDestinationsActions:
         assert "testDestinationAccount('mastodon'" in html
         assert "/booster" in html
         assert "Boost: Off" in html
-        assert 'href="/oauth/tumblr/connect" class="btn-sm">Reconnect</a>' in html
+        assert 'href="/oauth/tumblr/connect" class="btn-sm">Reconnect<span class="sr-only"> My Blog</span></a>' in html
         assert "/api/email-accounts/" in html
         assert "/delete" in html
 

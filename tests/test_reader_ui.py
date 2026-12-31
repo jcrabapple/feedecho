@@ -299,8 +299,8 @@ class TestReaderAccessibility:
         )
         assert len(star_buttons) == 2
         for btn in star_buttons:
-            assert 'aria-label="Star"' in btn
-            assert 'aria-label="Unstar"' not in btn
+            assert 'aria-label="Star ' in btn
+            assert 'aria-label="Unstar' not in btn
         assert any('aria-pressed="false"' in btn for btn in star_buttons)
         assert any('aria-pressed="true"' in btn for btn in star_buttons)
 

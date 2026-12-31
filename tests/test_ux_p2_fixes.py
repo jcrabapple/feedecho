@@ -236,8 +236,8 @@ class TestAdminPage:
     def test_symmetric_role_labels(self):
         page = _tpl("admin.html")
         assert ">Demote<" not in page
-        assert ">Remove admin<" in page
-        assert ">Make admin<" in page
+        assert ">Remove admin{{ sr_context(u.email) }}<" in page
+        assert ">Make admin{{ sr_context(u.email) }}<" in page
 
     def test_stored_password_state_is_a_persistent_hint(self):
         page = _tpl("admin.html")

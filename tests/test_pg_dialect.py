@@ -1375,10 +1375,12 @@ class TestPostgresHistoryLocalDatesAndReaderDeltas:
 
         import app as app_mod
         import auth as auth_mod
+        import scheduler
         import security
 
         monkeypatch.setattr(settings, "SESSION_SECRET", "s" * 40)
         monkeypatch.setattr(settings, "STATE_SECRET", "s" * 40)
+        monkeypatch.setattr(scheduler, "check_all_feeds", lambda: None)
         auth_mod._login_attempts.clear()
         auth_mod._register_attempts.clear()
         database.init_db()
@@ -1462,9 +1464,11 @@ class TestPostgresHistoryLocalDatesAndReaderDeltas:
             )
 
         def _badge(html: str, sid: int) -> int:
-            m = re.search(rf'href="/reader\?saved={sid}".*?class="reader-feed-unread">(\d+)</span>', html, re.S)
-            assert m is not None, f"badge for saved search {sid} missing"
-            return int(m.group(1))
+            m = re.search(rf'href="/reader\?saved={sid}(?:&amp;fulltext=1)?"', html, re.S)
+            assert m is not None, f"saved search {sid} link missing"
+            anchor = html[m.start(): html.find("</a>", m.end()) + 4]
+            badge = re.search(r'class="reader-search-count"[^>]*>(\d+)</span>', anchor)
+            return int(badge.group(1)) if badge else 0
 
         with client:
             sid = client.post(

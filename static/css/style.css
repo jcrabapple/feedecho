@@ -6100,6 +6100,11 @@ button.provider-picker-btn.is-active {
     outline: 2px solid var(--primary);
     outline-offset: 1px;
 }
+.history-tz-caption {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
 .history-match-count {
     margin: 0;
     font-size: 0.8rem;
@@ -6149,7 +6154,14 @@ button.provider-picker-btn.is-active {
     align-items: center;
     gap: 0.5rem;
 }
-.history-bulk-actions .btn-sm { margin: 0; }
+.history-bulk-actions .btn-sm {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+.history-bulk-actions .btn-sm:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
 .history-select-col {
     width: 2.75rem;
     text-align: center;
@@ -6159,6 +6171,10 @@ button.provider-picker-btn.is-active {
     height: 1.15rem;
     cursor: pointer;
     accent-color: var(--primary);
+}
+.history-select-col input[type="checkbox"]:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
 }
 .history-table tbody tr.is-selected {
     background: var(--primary-wash);

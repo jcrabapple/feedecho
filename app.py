@@ -30,7 +30,7 @@ from typing import NamedTuple
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from urllib.parse import quote, urlsplit, urlparse, urlencode
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 import httpx
 
@@ -3928,10 +3928,37 @@ def _history_keyset_before(ts: str | None, item_id: int) -> tuple[str, list]:
     return "(pi.posted_at IS NOT NULL OR (pi.posted_at IS NULL AND pi.id > ?))", [item_id]
 
 
+def _resolve_history_timezone(tz: str, tz_offset: str):
+    """Resolve an optional IANA tz or JS getTimezoneOffset() value for /history.
+
+    Returns ``(tzinfo_obj, normalized_tz, normalized_tz_offset)``. Missing or
+    invalid values safely fall back to UTC so bookmarked URLs keep working.
+    """
+    cleaned_tz = (tz or "").strip()
+    if cleaned_tz and cleaned_tz in _ALL_VALID_TIMEZONES:
+        try:
+            return ZoneInfo(cleaned_tz), cleaned_tz, ""
+        except ZoneInfoNotFoundError:
+            pass
+
+    cleaned_offset = (tz_offset or "").strip()
+    if cleaned_offset:
+        try:
+            offset_int = int(cleaned_offset)
+        except ValueError:
+            offset_int = None
+        if offset_int is not None and -840 <= offset_int <= 840:
+            # JS Date.prototype.getTimezoneOffset() returns UTC - local in minutes
+            # (e.g. +480 for UTC-8), so Python's fixed offset is -offset_int.
+            return timezone(timedelta(minutes=-offset_int)), "", str(offset_int)
+
+    return timezone.utc, "", ""
+
+
 def _history_page_url(filters: dict, *, after: str = "", before: str = "") -> str:
     """Build a /history URL preserving all active filters and an optional cursor."""
     query: list[tuple[str, str]] = []
-    for key in ("q", "feed", "account", "status", "date_from", "date_to", "item_id"):
+    for key in ("q", "feed", "account", "status", "date_from", "date_to", "tz", "tz_offset", "item_id"):
         val = filters.get(key) or ""
         if val:
             query.append((key, val))
@@ -3952,6 +3979,8 @@ def history_page(
     q: str = "",
     date_from: str = "",
     date_to: str = "",
+    tz: str = "",
+    tz_offset: str = "",
     after: str = "",
     before: str = "",
 ):
@@ -3968,6 +3997,7 @@ def history_page(
     q_filter = q.strip()[:200] if q else ""
     date_from_filter = _parse_iso_date(date_from)
     date_to_filter = _parse_iso_date(date_to)
+    tz_obj, tz_filter, tz_offset_filter = _resolve_history_timezone(tz, tz_offset)
 
     after_cursor = _parse_history_cursor(after)
     before_cursor = None if after_cursor is not None else _parse_history_cursor(before)
@@ -3997,15 +4027,21 @@ def history_page(
         )
         params.extend([like, like])
     if date_from_filter:
+        try:
+            local_start = datetime.strptime(date_from_filter, "%Y-%m-%d").replace(tzinfo=tz_obj)
+            utc_start = local_start.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        except OverflowError:
+            utc_start = f"{date_from_filter} 00:00:00"
         where.append("pi.posted_at >= ?")
-        params.append(f"{date_from_filter} 00:00:00")
+        params.append(utc_start)
     if date_to_filter:
         try:
-            next_day = (datetime.strptime(date_to_filter, "%Y-%m-%d") + timedelta(days=1)).strftime(
-                "%Y-%m-%d 00:00:00"
+            next_local_day = (datetime.strptime(date_to_filter, "%Y-%m-%d") + timedelta(days=1)).replace(
+                tzinfo=tz_obj
             )
+            utc_end_excl = next_local_day.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             where.append("pi.posted_at < ?")
-            params.append(next_day)
+            params.append(utc_end_excl)
         except OverflowError:
             where.append("pi.posted_at <= ?")
             params.append(f"{date_to_filter} 23:59:59.999999")
@@ -4148,6 +4184,8 @@ def history_page(
         "q": q_filter,
         "date_from": date_from_filter,
         "date_to": date_to_filter,
+        "tz": tz_filter,
+        "tz_offset": tz_offset_filter,
     }
     return render(
         "history.html",

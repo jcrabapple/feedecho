@@ -134,9 +134,9 @@ class TestMastodonRowRecovery:
         row_html = row_match.group(0)
         assert "Test" in row_html
         assert 'href="/oauth/connect?instance=https%3A//mastodon.social"' in row_html
-        assert ">Reconnect</a>" in row_html
+        assert '>Reconnect<span class="sr-only"> Personal Mastodon</span></a>' in row_html
         assert '<details class="account-rotate">' in row_html
-        assert ">Update token</summary>" in row_html
+        assert '>Update token<span class="sr-only"> for Personal Mastodon</span></summary>' in row_html
         assert f'action="/api/accounts/mastodon/{acc_id}/credentials"' in row_html
         assert 'name="access_token"' in row_html
         assert "Delete" in row_html

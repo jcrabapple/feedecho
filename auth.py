@@ -271,6 +271,7 @@ def clear_session_cookies(response, request: Request) -> None:
 def _render_auth(request: Request, template: str, status_code: int = 200, **kwargs):
     from app import render
 
+    kwargs.setdefault("field_errors", {})
     if template == "register.html":
         kwargs.setdefault(
             "turnstile_site_key",
@@ -404,22 +405,31 @@ def register_submit(
             invites_required=invites.invites_required(),
         )
     errors: list[str] = []
+    field_errors: dict[str, str] = {}
     if not _EMAIL_RE.match(raw_email) or not _EMAIL_RE.match(email):
-        errors.append("Enter a valid email address.")
+        msg = "Enter a valid email address."
+        errors.append(msg)
+        field_errors["email"] = msg
     if len(password) < _MIN_PASSWORD_LENGTH:
-        errors.append(f"Password must be at least {_MIN_PASSWORD_LENGTH} characters.")
+        msg = f"Password must be at least {_MIN_PASSWORD_LENGTH} characters."
+        errors.append(msg)
+        field_errors["password"] = msg
     if len(password) > _MAX_PASSWORD_LENGTH:
-        errors.append(f"Password must be at most {_MAX_PASSWORD_LENGTH} characters.")
+        msg = f"Password must be at most {_MAX_PASSWORD_LENGTH} characters."
+        errors.append(msg)
+        field_errors["password"] = msg
     if password != confirm:
-        errors.append("Passwords do not match.")
+        msg = "Passwords do not match."
+        errors.append(msg)
+        field_errors["confirm"] = msg
     if settings.DISPOSABLE_EMAIL_BLOCK and disposable_emails.is_disposable_email(email):
-        errors.append(
-            "That email provider isn't supported. Please use a permanent email address."
-        )
+        msg = "That email provider isn't supported. Please use a permanent email address."
+        errors.append(msg)
+        field_errors.setdefault("email", msg)
     if errors:
         return _render_auth(
-            request, "register.html", error=" ".join(errors), email=email,
-            invite_code=invite_code, interval=interval,
+            request, "register.html", error=" ".join(errors), field_errors=field_errors,
+            email=email, invite_code=invite_code, interval=interval,
             invites_required=invites.invites_required(),
         )
 
@@ -452,10 +462,12 @@ def register_submit(
         with get_db() as db:
             existing = find_user_by_email(db, email, "id")
             if existing:
+                msg = "An account with that email already exists."
                 return _render_auth(
                     request,
                     "register.html",
-                    error="An account with that email already exists.",
+                    error=msg,
+                    field_errors={"email": msg},
                     email=email,
                     invite_code=invite_code,
                     interval=interval,
@@ -466,10 +478,12 @@ def register_submit(
             # the common failure before doing any work. The authoritative gate
             # is the atomic consume below — this pre-check creates no claim.
             if invites.invites_required() and not invites.looks_usable(db, invite_code):
+                msg = "That invite code is not valid."
                 return _render_auth(
                     request,
                     "register.html",
-                    error="That invite code is not valid.",
+                    error=msg,
+                    field_errors={"invite_code": msg},
                     email=email,
                     invite_code=invite_code,
                     interval=interval,
@@ -498,10 +512,12 @@ def register_submit(
                 # No invite code has been consumed yet (consume happens below,
                 # after the INSERT succeeded), so nothing to roll back.
                 if e.__class__.__name__ in ("IntegrityError", "UniqueViolation"):
+                    msg = "An account with that email already exists."
                     return _render_auth(
                         request,
                         "register.html",
-                        error="An account with that email already exists.",
+                        error=msg,
+                        field_errors={"email": msg},
                         email=email,
                         invite_code=invite_code,
                         interval=interval,
@@ -527,10 +543,12 @@ def register_submit(
 
     except _InviteRejected:
         # Outside the DB context: rollback already happened, safe to render.
+        msg = "That invite code is not valid."
         return _render_auth(
             request,
             "register.html",
-            error="That invite code is not valid.",
+            error=msg,
+            field_errors={"invite_code": msg},
             email=email,
             invite_code=invite_code,
             interval=interval,
@@ -639,7 +657,13 @@ def _login_single_mode(request: Request, token: str, next_url: str = ""):
             error="Too many failed attempts. Try again in a few minutes.",
             next_url=next_param,
         )
-    return _render_auth(request, "login.html", error="Invalid token", next_url=next_param)
+    return _render_auth(
+        request,
+        "login.html",
+        error="Invalid token",
+        field_errors={"token": "Invalid token"},
+        next_url=next_param,
+    )
 
 
 def _login_multi_mode(request: Request, email: str, password: str, next_url: str = ""):
@@ -669,20 +693,26 @@ def _login_multi_mode(request: Request, email: str, password: str, next_url: str
         # timing does not reveal whether an account exists.
         verify_password(password, _DUMMY_HASH)
         _record_failure(ip)
+        msg = "Invalid email or password"
         return _render_auth(
-            request, "login.html", multi=True, error="Invalid email or password",
+            request, "login.html", multi=True, error=msg,
+            field_errors={"email": msg, "password": msg},
             email=typed_email, next_url=next_param,
         )
     if not verify_password(password, user["password_hash"]):
         _record_failure(ip)
+        msg = "Invalid email or password"
         return _render_auth(
-            request, "login.html", multi=True, error="Invalid email or password",
+            request, "login.html", multi=True, error=msg,
+            field_errors={"email": msg, "password": msg},
             email=typed_email, next_url=next_param,
         )
     _clear_failures(ip)
     if user["suspended"]:
+        msg = "This account is suspended."
         return _render_auth(
-            request, "login.html", multi=True, error="This account is suspended.",
+            request, "login.html", multi=True, error=msg,
+            field_errors={"email": msg},
             email=typed_email, next_url=next_param,
         )
 
@@ -867,16 +897,23 @@ def reset_submit(
             error="This reset link is invalid or has expired.",
         )
     errors: list[str] = []
+    field_errors: dict[str, str] = {}
     if len(password) < _MIN_PASSWORD_LENGTH:
-        errors.append(f"Password must be at least {_MIN_PASSWORD_LENGTH} characters.")
+        msg = f"Password must be at least {_MIN_PASSWORD_LENGTH} characters."
+        errors.append(msg)
+        field_errors["password"] = msg
     if len(password) > _MAX_PASSWORD_LENGTH:
-        errors.append(f"Password must be at most {_MAX_PASSWORD_LENGTH} characters.")
+        msg = f"Password must be at most {_MAX_PASSWORD_LENGTH} characters."
+        errors.append(msg)
+        field_errors["password"] = msg
     if password != confirm:
-        errors.append("Passwords do not match.")
+        msg = "Passwords do not match."
+        errors.append(msg)
+        field_errors["confirm"] = msg
     if errors:
         return _render_auth(
             request, "reset_password.html",
-            error=" ".join(errors), token=token,
+            error=" ".join(errors), field_errors=field_errors, token=token,
         )
 
     if verification.consume_token(token, "reset") is None:

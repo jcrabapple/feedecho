@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_form_macros.html" import auth_error_banner, labeled_input %}
 {% block title %}Sign up — FeedEcho{% endblock %}
 {% block content %}
 <div class="auth-container">
@@ -9,25 +10,11 @@
         {% else %}
         <p class="auth-subtitle">14-day free trial — no card is required.</p>
         {% endif %}
-        {% if error %}
-        <div class="alert alert-error" role="alert">{{ error }}</div>
-        {% endif %}
+        {{ auth_error_banner(error, 'register-error-summary') }}
         <form method="post" action="/register" class="auth-form">
-            <div class="form-row">
-                <label for="register-email">Email</label>
-                <input type="email" name="email" id="register-email" placeholder="you@example.com" required
-                       value="{{ email or '' }}" autocomplete="email" autofocus class="auth-input">
-            </div>
-            <div class="form-row">
-                <label for="register-password">Password</label>
-                <input type="password" name="password" id="register-password" placeholder="At least 8 characters" required
-                       autocomplete="new-password" class="auth-input">
-            </div>
-            <div class="form-row">
-                <label for="register-confirm">Confirm password</label>
-                <input type="password" name="confirm" id="register-confirm" placeholder="Repeat your password" required
-                       autocomplete="new-password" class="auth-input">
-            </div>
+            {{ labeled_input('register-email', 'email', 'Email', type='email', value=email or '', placeholder='you@example.com', required=True, autocomplete='email', autofocus=(not error), error=field_errors.get('email', '')) }}
+            {{ labeled_input('register-password', 'password', 'Password', type='password', placeholder='At least 8 characters', required=True, minlength=8, autocomplete='new-password', hint='Use at least 8 characters.', error=field_errors.get('password', '')) }}
+            {{ labeled_input('register-confirm', 'confirm', 'Confirm password', type='password', placeholder='Repeat your password', required=True, autocomplete='new-password', error=field_errors.get('confirm', '')) }}
             <fieldset class="billing-interval-fieldset">
                 <legend>Billing plan after 14-day free trial</legend>
                 <div class="billing-interval-options">
@@ -48,13 +35,9 @@
                 </div>
             </fieldset>
             {% if invites_required %}
-            <div class="form-row">
-                <label for="register-invite">Invite code</label>
-                <input type="text" name="invite_code" id="register-invite" placeholder="Invite code" required
-                       value="{{ invite_code or '' }}" autocomplete="off" class="auth-input"
-                       spellcheck="false">
-                <p class="hint">FeedEcho is in an invite-only beta. Need a code? Email <a href="mailto:support@feedecho.net">support@feedecho.net</a> and we'll send you one.</p>
-            </div>
+            {% call labeled_input('register-invite', 'invite_code', 'Invite code', type='text', value=invite_code or '', placeholder='Invite code', required=True, autocomplete='off', spellcheck='false', extra_describedby='register-invite-hint', error=field_errors.get('invite_code', '')) %}
+                <p class="hint" id="register-invite-hint">FeedEcho is in an invite-only beta. Need a code? Email <a href="mailto:support@feedecho.net">support@feedecho.net</a> and we'll send you one.</p>
+            {% endcall %}
             {% endif %}
             {% if turnstile_site_key %}
             <div class="form-row">

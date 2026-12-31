@@ -257,7 +257,7 @@ class TestRenderedPagesAccessibility:
         assert '<th scope="row" data-label="Email">' in html
         assert '<span class="sr-only">Usage for user@example.com: </span>' in html
         assert '<label class="sr-only" for="plan-11">Plan for user@example.com</label>' in html
-        assert '<label class="sr-only" for="delete-11">Type DELETE to confirm deleting user@example.com</label>' in html
+        assert '<label class="admin-inline-label" for="delete-11">Confirm<span class="sr-only"> deleting user@example.com by typing DELETE</span></label>' in html
         assert 'Suspend<span class="sr-only"> user@example.com</span>' in html
         assert 'Make admin<span class="sr-only"> user@example.com</span>' in html
         assert 'Set plan<span class="sr-only"> for user@example.com</span>' in html

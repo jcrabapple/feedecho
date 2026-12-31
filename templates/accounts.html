@@ -167,9 +167,9 @@
         {% endif %}
         <form method="post" action="/api/email-accounts" class="inline-form stacked">
             <label for="email-acct-name">Name</label>
-            <input type="text" name="name" id="email-acct-name" placeholder="Name" required>
+            <input type="text" name="name" id="email-acct-name" placeholder="Name" autocomplete="name" required>
             <label for="email-acct-address">Email address</label>
-            <input type="email" name="email" id="email-acct-address" placeholder="user@example.com" required>
+            <input type="email" name="email" id="email-acct-address" placeholder="user@example.com" autocomplete="email" required>
             <button type="submit">Add Email Address</button>
         </form>
     </section>
@@ -260,8 +260,8 @@
             <label for="webhook-headers">Headers (optional)</label>
             <textarea name="headers_text" id="webhook-headers" rows="3" placeholder="Authorization: Bearer &lt;token&gt;&#10;X-Custom-Header: value"></textarea>
             <label for="webhook-body-template">Custom JSON body (optional)</label>
-            {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
-            {% raw %}<p class="hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects.</p>{% endraw %}
+            {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" aria-describedby="webhook-body-template-hint" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
+            {% raw %}<p class="hint" id="webhook-body-template-hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects.</p>{% endraw %}
             <button type="submit">Connect Webhook</button>
         </form>
     </section>
@@ -309,11 +309,11 @@
                             </div>
                             <div class="github-picker-field">
                                 <label for="github-oauth-committer-name">Committer name</label>
-                                <input type="text" name="committer_name" id="github-oauth-committer-name" placeholder="FeedEcho">
+                                <input type="text" name="committer_name" id="github-oauth-committer-name" placeholder="FeedEcho" autocomplete="name">
                             </div>
                             <div class="github-picker-field">
                                 <label for="github-oauth-committer-email">Committer email</label>
-                                <input type="email" name="committer_email" id="github-oauth-committer-email" placeholder="feedecho@users.noreply.github.com">
+                                <input type="email" name="committer_email" id="github-oauth-committer-email" placeholder="feedecho@users.noreply.github.com" autocomplete="email">
                             </div>
                         </div>
                     </details>
@@ -345,10 +345,10 @@
             <label for="github-name">Display name (optional)</label>
             <input type="text" name="name" id="github-name" placeholder="Blog content repo">
             <label for="github-committer-name">Committer name (optional)</label>
-            <input type="text" name="committer_name" id="github-committer-name" placeholder="FeedEcho">
+            <input type="text" name="committer_name" id="github-committer-name" placeholder="FeedEcho" autocomplete="name" aria-describedby="github-committer-hint">
             <label for="github-committer-email">Committer email (optional)</label>
-            <input type="text" name="committer_email" id="github-committer-email" placeholder="feedecho@example.com">
-            <p class="hint">The committer fields control the author line on the commits FeedEcho creates. Leave both blank to commit as the token's own GitHub user; filling only one falls back to the token identity (GitHub requires both).</p>
+            <input type="email" name="committer_email" id="github-committer-email" placeholder="feedecho@example.com" autocomplete="email" aria-describedby="github-committer-hint">
+            <p class="hint" id="github-committer-hint">The committer fields control the author line on the commits FeedEcho creates. Leave both blank to commit as the token's own GitHub user; filling only one falls back to the token identity (GitHub requires both).</p>
             <button type="submit">Connect GitHub</button>
         </form>
             </details>

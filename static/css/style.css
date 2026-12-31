@@ -141,7 +141,7 @@ body {
     background: var(--bg);
     color: var(--text);
     line-height: 1.55;
-    font-size: 15.5px;
+    font-size: 0.96875rem;
     -webkit-font-smoothing: antialiased;
     transition: background 0.18s ease, color 0.18s ease;
 }
@@ -823,8 +823,8 @@ a.stat-card:hover {
     background: var(--surface-light);
 }
 .data-table small { color: var(--text-muted); font-size: 0.8rem; }
-.data-table a { color: var(--accent); text-decoration: none; }
-.data-table a:hover { text-decoration: underline; color: var(--accent-hover); }
+.data-table a:not(.btn):not(.btn-sm) { color: var(--accent); }
+.data-table a:not(.btn):not(.btn-sm):hover { color: var(--accent-hover); }
 
 .feed-name-cell {
     display: flex;
@@ -2325,8 +2325,8 @@ a.btn-sm { min-height: 44px; min-width: 44px; }
     align-items: baseline;
     justify-content: space-between;
 }
-.site-footer a { color: var(--text-muted); text-decoration: none; }
-.site-footer a:hover { color: var(--text); text-decoration: underline; }
+.site-footer a { color: var(--text-muted); }
+.site-footer a:hover { color: var(--text); }
 .footer-version { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 640px) {

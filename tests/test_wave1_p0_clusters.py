@@ -188,7 +188,7 @@ class TestWave1CssAndTemplatePins:
     def test_cache_buster_v64_and_js_v61_preserved(self):
         base = _read("templates/base.html")
         assert "style.css?v=77" in base
-        assert "app.js?v=75" in base
+        assert "app.js?v=76" in base
 
     def test_base_link_banner_and_focus_rules_present(self):
         css = _read("static/css/style.css")

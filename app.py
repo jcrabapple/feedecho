@@ -22,10 +22,11 @@ import time
 import uuid
 import secrets
 import secrets as _secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
+from typing import NamedTuple
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from urllib.parse import quote, urlsplit, urlparse, urlencode
@@ -4179,30 +4180,107 @@ READER_PAGE_SIZE = 50
 _CURSOR_RE = re.compile(r"^[0-9 :.\-]*\|\d+$")
 
 
+_SAVED_SEARCH_DELTA_LIMIT = 200
+
+
+class _SavedSearchMeta(NamedTuple):
+    """Dependency flags extracted from a saved search query."""
+
+    query: str
+    has_is_read: bool
+    has_is_unread: bool
+    has_is_starred: bool
+
+    @property
+    def depends_on_read(self) -> bool:
+        return self.has_is_read or self.has_is_unread
+
+    @property
+    def depends_on_star(self) -> bool:
+        return self.has_is_starred
+
+
+class _SavedSearchCacheEntry(NamedTuple):
+    """Cached saved-search counts and dependency metadata for one user.
+
+    NamedTuple preserves positional indexing ``(max_item_id, timestamp, counts, ...)``
+    for callers/tests that inspect ``_store[uid][2]``.
+    """
+
+    max_item_id: int
+    timestamp: float
+    counts: dict[int, int]
+    meta: dict[int, _SavedSearchMeta]
+    dirty_ids: set[int]
+
+
 class _SavedSearchCountsCache:
     """Per-user, 60s TTL cache of saved-search item counts.
 
-    Invalidation is keyed by max_item_id (see .get()) rather than pure
-    time, so a stale entry never outlives the item that would change it by
-    more than the TTL. Every route that mutates saved searches, feeds, or
-    read-state must call .invalidate(uid) — wrapped in a class (instead of
-    the previous bare module-level dict) so every one of those call
-    sites reads as an obvious, greppable method name rather than a
-    dict.pop() that looks like ordinary housekeeping and is easy to miss
-    in a diff. Design-patterns audit finding 2.8.
+    Invalidation is keyed by max_item_id (see .get() / .get_entry()) rather than
+    pure time, so a stale entry never outlives the item that would change it by
+    more than the TTL. Structural routes (saved-search CRUD, folder/feed edits,
+    OPML import, mutes, user delete) call .invalidate(uid). Item read/star state
+    mutations apply incremental deltas or mark only affected search IDs dirty.
     """
 
     def __init__(self) -> None:
-        self._store: dict[int, tuple[int, float, dict[int, int]]] = {}
+        self._store: dict[int, _SavedSearchCacheEntry] = {}
 
     def get(self, uid: int, max_item_id: int, now: float, ttl: int = 60) -> dict[int, int] | None:
-        cached = self._store.get(uid)
-        if cached and cached[0] == max_item_id and (now - cached[1]) < ttl:
-            return cached[2]
+        entry = self.get_entry(uid, max_item_id, now, ttl=ttl)
+        if entry is not None and not entry.dirty_ids:
+            return entry.counts
         return None
 
-    def set(self, uid: int, max_item_id: int, now: float, counts: dict[int, int]) -> None:
-        self._store[uid] = (max_item_id, now, counts)
+    def get_entry(
+        self, uid: int, max_item_id: int, now: float, ttl: int = 60
+    ) -> _SavedSearchCacheEntry | None:
+        entry = self._store.get(uid)
+        if entry and entry.max_item_id == max_item_id and (now - entry.timestamp) < ttl:
+            return entry
+        return None
+
+    def get_warm(
+        self, uid: int, now: float | None = None, ttl: int = 60
+    ) -> _SavedSearchCacheEntry | None:
+        entry = self._store.get(uid)
+        if entry is None:
+            return None
+        check_now = time.time() if now is None else now
+        if (check_now - entry.timestamp) >= ttl:
+            return None
+        return entry
+
+    def set(
+        self,
+        uid: int,
+        max_item_id: int,
+        now: float,
+        counts: dict[int, int],
+        meta: dict[int, _SavedSearchMeta] | None = None,
+        dirty_ids: Iterable[int] | None = None,
+    ) -> None:
+        self._store[uid] = _SavedSearchCacheEntry(
+            max_item_id,
+            now,
+            dict(counts),
+            dict(meta) if meta is not None else {},
+            set(dirty_ids) if dirty_ids is not None else set(),
+        )
+
+    def mark_dirty(self, uid: int, search_ids: Iterable[int]) -> None:
+        entry = self._store.get(uid)
+        if entry is not None:
+            entry.dirty_ids.update(search_ids)
+
+    def apply_deltas(self, uid: int, deltas: dict[int, int]) -> None:
+        entry = self._store.get(uid)
+        if entry is None:
+            return
+        for s_id, delta in deltas.items():
+            if s_id in entry.counts and s_id not in entry.dirty_ids:
+                entry.counts[s_id] = max(0, entry.counts[s_id] + delta)
 
     def invalidate(self, uid: int) -> None:
         self._store.pop(uid, None)
@@ -4343,6 +4421,196 @@ def _build_search_predicates(q: str) -> tuple[list[str], list]:
             )
             params.extend([like, like, like])
     return clauses, params
+
+
+def _saved_search_meta(query: str) -> _SavedSearchMeta:
+    """Extract read/star dependency flags for a saved search query."""
+    filters, _ = _parse_reader_query(query)
+    has_is_read = any(op == "is" and val == "read" for op, val in filters)
+    has_is_unread = any(op == "is" and val == "unread" for op, val in filters)
+    has_is_starred = any(op == "is" and val == "starred" for op, val in filters)
+    return _SavedSearchMeta(
+        query=query,
+        has_is_read=has_is_read,
+        has_is_unread=has_is_unread,
+        has_is_starred=has_is_starred,
+    )
+
+
+def _compute_saved_search_counts(
+    db,
+    uid: int,
+    searches: list,
+    meta_map: dict[int, _SavedSearchMeta],
+    mute_clauses: list[str],
+    mute_params: list,
+    *,
+    push_shared_filters: bool = False,
+) -> dict[int, int]:
+    """Compute saved-search item counts via a single conditional-aggregation query.
+
+    When ``push_shared_filters`` is True (dirty-search recomputation), any
+    ``is:unread``, ``is:read``, or ``is:starred`` predicate shared by every
+    search in ``searches`` is pushed into the outer ``WHERE`` clause so
+    ``idx_feed_items_feed_read`` narrows the scan.
+    """
+    if not searches:
+        return {}
+
+    pushed_clauses: list[str] = []
+    if push_shared_filters:
+        metas = [meta_map[s["id"]] for s in searches]
+        if all(m.has_is_unread for m in metas):
+            pushed_clauses.append("i.is_read = 0")
+        if all(m.has_is_read for m in metas):
+            pushed_clauses.append("i.is_read = 1")
+        if all(m.has_is_starred for m in metas):
+            pushed_clauses.append("i.starred = 1")
+    pushed_set = set(pushed_clauses)
+
+    select_exprs: list[str] = []
+    select_params: list = []
+    for idx, s in enumerate(searches):
+        s_clauses, s_params = _build_search_predicates(s["query"])
+        if pushed_set:
+            s_clauses = [c for c in s_clauses if c not in pushed_set]
+        cond = " AND ".join(s_clauses) if s_clauses else "1=1"
+        select_exprs.append(
+            f"COALESCE(SUM(CASE WHEN {cond} THEN 1 ELSE 0 END), 0) AS c_{idx}"
+        )
+        select_params.extend(s_params)
+
+    base_where = [
+        "f.user_id = ?",
+        "f.read_enabled = 1",
+        "f.deleted_at IS NULL",
+    ] + pushed_clauses + mute_clauses
+    batch_params = select_params + [uid] + mute_params
+
+    cnt_row = db.execute(
+        f"""
+        SELECT {", ".join(select_exprs)}
+          FROM feed_items i
+          JOIN feeds f ON i.feed_id = f.id
+          LEFT JOIN folders fo ON fo.id = f.folder_id
+         WHERE {" AND ".join(base_where)}
+        """,
+        tuple(batch_params),
+    ).fetchone()
+    return {
+        s["id"]: (int(cnt_row[f"c_{idx}"] or 0) if cnt_row else 0)
+        for idx, s in enumerate(searches)
+    }
+
+
+def _prepare_saved_search_cache_update(
+    db,
+    uid: int,
+    changed_ids: list[int],
+    *,
+    field: str,
+    new_value: int,
+) -> tuple[str, object] | None:
+    """Compute selective cache updates for an item read/star state change.
+
+    Returns ``None`` if no cache work is needed (zero changed rows, cold/expired
+    cache, or no cached searches depend on ``field``), ``("invalidate", None)``
+    if metadata is missing, ``("dirty", affected_ids)`` if the batch exceeds
+    ``_SAVED_SEARCH_DELTA_LIMIT``, or ``("deltas", deltas_dict)`` with exact
+    incremental count deltas evaluated only over ``changed_ids``.
+    """
+    if not changed_ids:
+        return None
+    entry = _saved_search_counts_cache.get_warm(uid, time.time())
+    if entry is None:
+        return None
+    if entry.counts and not entry.meta:
+        return ("invalidate", None)
+
+    if field == "read":
+        affected = [
+            s_id
+            for s_id, m in entry.meta.items()
+            if m.depends_on_read and s_id not in entry.dirty_ids
+        ]
+    else:
+        affected = [
+            s_id
+            for s_id, m in entry.meta.items()
+            if m.depends_on_star and s_id not in entry.dirty_ids
+        ]
+    if not affected:
+        return None
+
+    if len(changed_ids) > _SAVED_SEARCH_DELTA_LIMIT:
+        return ("dirty", affected)
+
+    select_exprs: list[str] = []
+    select_params: list = []
+    evaluated: list[tuple[int, int, int]] = []
+    for s_id in affected:
+        m = entry.meta[s_id]
+        if field == "read":
+            if m.has_is_read and m.has_is_unread:
+                # Contradictory filter always matches 0 items.
+                continue
+            sign = (1 if new_value == 1 else -1) if m.has_is_read else (-1 if new_value == 1 else 1)
+            s_clauses, s_params = _build_search_predicates(m.query)
+            s_clauses = [c for c in s_clauses if c not in ("i.is_read = 0", "i.is_read = 1")]
+        else:
+            sign = 1 if new_value == 1 else -1
+            s_clauses, s_params = _build_search_predicates(m.query)
+            s_clauses = [c for c in s_clauses if c != "i.starred = 1"]
+        idx = len(evaluated)
+        cond = " AND ".join(s_clauses) if s_clauses else "1=1"
+        select_exprs.append(
+            f"COALESCE(SUM(CASE WHEN {cond} THEN 1 ELSE 0 END), 0) AS c_{idx}"
+        )
+        select_params.extend(s_params)
+        evaluated.append((idx, s_id, sign))
+
+    if not evaluated:
+        return None
+
+    mute_clauses, mute_params = _build_mute_clauses(db, uid)
+    id_placeholders = ", ".join("?" for _ in changed_ids)
+    base_where = [
+        f"i.id IN ({id_placeholders})",
+        "f.user_id = ?",
+        "f.read_enabled = 1",
+        "f.deleted_at IS NULL",
+    ] + mute_clauses
+    batch_params = select_params + list(changed_ids) + [uid] + mute_params
+
+    cnt_row = db.execute(
+        f"""
+        SELECT {", ".join(select_exprs)}
+          FROM feed_items i
+          JOIN feeds f ON i.feed_id = f.id
+          LEFT JOIN folders fo ON fo.id = f.folder_id
+         WHERE {" AND ".join(base_where)}
+        """,
+        tuple(batch_params),
+    ).fetchone()
+
+    deltas = {
+        s_id: sign * (int(cnt_row[f"c_{idx}"] or 0) if cnt_row else 0)
+        for idx, s_id, sign in evaluated
+    }
+    return ("deltas", deltas)
+
+
+def _commit_saved_search_cache_update(uid: int, update: tuple[str, object] | None) -> None:
+    """Apply a prepared selective cache update after the DB transaction commits."""
+    if update is None:
+        return
+    kind, payload = update
+    if kind == "deltas" and isinstance(payload, dict):
+        _saved_search_counts_cache.apply_deltas(uid, payload)
+    elif kind == "dirty" and isinstance(payload, list):
+        _saved_search_counts_cache.mark_dirty(uid, payload)
+    elif kind == "invalidate":
+        _saved_search_counts_cache.invalidate(uid)
 
 
 @app.get("/reader", response_class=HTMLResponse)
@@ -4578,44 +4846,63 @@ def reader_page(
             # Compute counts for saved searches (with in-process 60s cache keyed by (uid, max_item_id))
             if saved_searches:
                 now_time = time.time()
-                cached = _saved_search_counts_cache.get(uid, max_item_id, now_time)
-                if cached is not None:
-                    saved_search_counts = cached
+                entry = _saved_search_counts_cache.get_entry(uid, max_item_id, now_time)
+                all_present = entry is not None and all(
+                    s["id"] in entry.counts for s in saved_searches
+                )
+                if entry is not None and all_present and not entry.dirty_ids:
+                    saved_search_counts = dict(entry.counts)
                 else:
-                    # Single conditional-aggregation scan across all saved searches
-                    # sharing the user's base filters and feed mute predicates.
-                    select_exprs: list[str] = []
-                    select_params: list = []
-                    for idx, s in enumerate(saved_searches):
-                        s_clauses, s_params = _build_search_predicates(s["query"])
-                        cond = " AND ".join(s_clauses) if s_clauses else "1=1"
-                        select_exprs.append(
-                            f"COALESCE(SUM(CASE WHEN {cond} THEN 1 ELSE 0 END), 0) AS c_{idx}"
+                    if entry is not None and all_present:
+                        # Partial recomputation: recompute only dirty saved searches,
+                        # pushing shared is:read/is:unread/is:starred filters to outer WHERE.
+                        saved_search_counts = dict(entry.counts)
+                        all_meta = dict(entry.meta)
+                        for s in saved_searches:
+                            if s["id"] not in all_meta:
+                                all_meta[s["id"]] = _saved_search_meta(s["query"])
+                        searches_to_compute = [
+                            s for s in saved_searches if s["id"] in entry.dirty_ids
+                        ]
+                        recomputed = _compute_saved_search_counts(
+                            db,
+                            uid,
+                            searches_to_compute,
+                            all_meta,
+                            mute_clauses,
+                            mute_params,
+                            push_shared_filters=True,
                         )
-                        select_params.extend(s_params)
-
-                    base_where = [
-                        "f.user_id = ?",
-                        "f.read_enabled = 1",
-                        "f.deleted_at IS NULL",
-                    ] + mute_clauses
-                    batch_params = select_params + [uid] + mute_params
-
-                    cnt_row = db.execute(
-                        f"""
-                        SELECT {", ".join(select_exprs)}
-                          FROM feed_items i
-                          JOIN feeds f ON i.feed_id = f.id
-                          LEFT JOIN folders fo ON fo.id = f.folder_id
-                         WHERE {" AND ".join(base_where)}
-                        """,
-                        tuple(batch_params),
-                    ).fetchone()
-                    for idx, s in enumerate(saved_searches):
-                        saved_search_counts[s["id"]] = (
-                            int(cnt_row[f"c_{idx}"] or 0) if cnt_row else 0
+                        saved_search_counts.update(recomputed)
+                        _saved_search_counts_cache.set(
+                            uid,
+                            max_item_id,
+                            entry.timestamp,
+                            saved_search_counts,
+                            meta=all_meta,
                         )
-                    _saved_search_counts_cache.set(uid, max_item_id, now_time, saved_search_counts)
+                    else:
+                        # Cold cache, expired, or stale max_item_id: full recompute.
+                        all_meta = {
+                            s["id"]: _saved_search_meta(s["query"])
+                            for s in saved_searches
+                        }
+                        saved_search_counts = _compute_saved_search_counts(
+                            db,
+                            uid,
+                            list(saved_searches),
+                            all_meta,
+                            mute_clauses,
+                            mute_params,
+                            push_shared_filters=False,
+                        )
+                        _saved_search_counts_cache.set(
+                            uid,
+                            max_item_id,
+                            now_time,
+                            saved_search_counts,
+                            meta=all_meta,
+                        )
 
     # Progressive enhancement: fetch request with X-Requested-With returns the
     # items fragment alone (for infinite scroll / load more).
@@ -8593,8 +8880,12 @@ def reader_toggle_read(request: Request, item_id: int):
         if result.rowcount != 1:
             raise HTTPException(status_code=404, detail="Item not found")
         row = db.execute("SELECT is_read FROM feed_items WHERE id = ?", (item_id,)).fetchone()
-    _saved_search_counts_cache.invalidate(uid)
-    return {"success": True, "is_read": bool(row["is_read"])}
+        new_is_read = int(row["is_read"])
+        cache_update = _prepare_saved_search_cache_update(
+            db, uid, [item_id], field="read", new_value=new_is_read
+        )
+    _commit_saved_search_cache_update(uid, cache_update)
+    return {"success": True, "is_read": bool(new_is_read)}
 
 
 @app.post("/api/reader/{item_id}/star")
@@ -8610,8 +8901,12 @@ def reader_toggle_star(request: Request, item_id: int):
         if result.rowcount != 1:
             raise HTTPException(status_code=404, detail="Item not found")
         row = db.execute("SELECT starred FROM feed_items WHERE id = ?", (item_id,)).fetchone()
-    _saved_search_counts_cache.invalidate(uid)
-    return {"success": True, "starred": bool(row["starred"])}
+        new_starred = int(row["starred"])
+        cache_update = _prepare_saved_search_cache_update(
+            db, uid, [item_id], field="star", new_value=new_starred
+        )
+    _commit_saved_search_cache_update(uid, cache_update)
+    return {"success": True, "starred": bool(new_starred)}
 
 
 def _csv_formula_safe(value: str) -> str:
@@ -8738,8 +9033,11 @@ def reader_mark_all_read(
                 " (SELECT id FROM feeds WHERE user_id = ? AND deleted_at IS NULL)",
                 (uid,),
             )
-    _saved_search_counts_cache.invalidate(uid)
-    ids = [r["id"] for r in rows]
+        ids = [r["id"] for r in rows]
+        cache_update = _prepare_saved_search_cache_update(
+            db, uid, ids, field="read", new_value=1
+        )
+    _commit_saved_search_cache_update(uid, cache_update)
     return {"success": True, "count": len(ids), "ids": ids}
 
 
@@ -8752,22 +9050,29 @@ def reader_mark_unread(request: Request, ids: str = Form("")):
     """
     uid = current_user_id(request)
     id_list = []
+    seen: set[int] = set()
     for part in ids.split(","):
         val = _filter_int(part.strip())
-        if val is not None:
+        if val is not None and val not in seen:
+            seen.add(val)
             id_list.append(val)
     if not id_list:
         raise HTTPException(status_code=400, detail="No valid item ids")
     with get_db() as db:
         _require_reader(db, uid)
         placeholders = ", ".join("?" for _ in id_list)
-        result = db.execute(
-            f"UPDATE feed_items SET is_read = 0 WHERE id IN ({placeholders})"
-            " AND feed_id IN (SELECT id FROM feeds WHERE user_id = ? AND deleted_at IS NULL)",
+        changed_rows = db.execute(
+            f"UPDATE feed_items SET is_read = 0 WHERE is_read = 1 AND id IN ({placeholders})"
+            " AND feed_id IN (SELECT id FROM feeds WHERE user_id = ? AND deleted_at IS NULL)"
+            " RETURNING id",
             (*id_list, uid),
+        ).fetchall()
+        changed_ids = [r["id"] for r in changed_rows]
+        cache_update = _prepare_saved_search_cache_update(
+            db, uid, changed_ids, field="read", new_value=0
         )
-    _saved_search_counts_cache.invalidate(uid)
-    return {"success": True, "count": result.rowcount}
+    _commit_saved_search_cache_update(uid, cache_update)
+    return {"success": True, "count": len(changed_ids)}
 
 
 @app.post("/api/reader/mark-read")
@@ -8780,22 +9085,29 @@ def reader_mark_read(request: Request, ids: str = Form("")):
     """
     uid = current_user_id(request)
     id_list = []
+    seen: set[int] = set()
     for part in ids.split(","):
         val = _filter_int(part.strip())
-        if val is not None:
+        if val is not None and val not in seen:
+            seen.add(val)
             id_list.append(val)
     if not id_list:
         return {"success": True, "count": 0}
     with get_db() as db:
         _require_reader(db, uid)
         placeholders = ", ".join("?" for _ in id_list)
-        result = db.execute(
+        changed_rows = db.execute(
             f"UPDATE feed_items SET is_read = 1 WHERE is_read = 0 AND id IN ({placeholders})"
-            " AND feed_id IN (SELECT id FROM feeds WHERE user_id = ? AND deleted_at IS NULL)",
+            " AND feed_id IN (SELECT id FROM feeds WHERE user_id = ? AND deleted_at IS NULL)"
+            " RETURNING id",
             (*id_list, uid),
+        ).fetchall()
+        changed_ids = [r["id"] for r in changed_rows]
+        cache_update = _prepare_saved_search_cache_update(
+            db, uid, changed_ids, field="read", new_value=1
         )
-    _saved_search_counts_cache.invalidate(uid)
-    return {"success": True, "count": result.rowcount}
+    _commit_saved_search_cache_update(uid, cache_update)
+    return {"success": True, "count": len(changed_ids)}
 
 
 @app.get("/api/reader/{item_id}/body")

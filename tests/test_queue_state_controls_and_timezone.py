@@ -472,12 +472,17 @@ class TestQueueStateControlsAndTimezoneBrowser:
         )
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            banner = page.eval("document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || ''")
-            if "Queue cadence settings saved." in banner:
+            ready = page.eval(
+                """(() => ({
+                    banner: document.querySelector('.flash.flash-ok[role="status"]')?.textContent || '',
+                    complete: document.readyState === 'complete' && typeof initQueuePage === 'function',
+                }))()"""
+            )
+            if "Queue cadence settings saved." in ready["banner"] and ready["complete"]:
                 break
             time.sleep(0.05)
         else:
-            raise AssertionError("Timed out waiting for cadence saved banner")
+            raise AssertionError("Timed out waiting for cadence saved banner and page scripts")
 
         with sqlite3.connect(db_path) as raw_db:
             row = raw_db.execute(

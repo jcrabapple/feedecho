@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_a11y_macros.html" import scrollable_table, sr_context %}
+{% from "_form_macros.html" import fieldset_group %}
 {% block title %}FeedEcho — Echoes{% endblock %}
 {% block content %}
 {% set has_destination = mastodon_accounts or email_accounts or bluesky_accounts or microblog_accounts or matrix_accounts or discord_accounts or telegram_accounts or webhook_accounts or github_accounts or tumblr_accounts %}
@@ -111,8 +112,7 @@
             <input type="hidden" id="destination-type" name="destination_type" value="{{ first_dest }}" disabled>
             <input type="hidden" id="echo-destination-id" name="{{ first_dest_field }}" value="{{ first_dest_id }}" disabled>
 
-            <div class="form-section">
-                <div class="form-section-title">1. Route</div>
+            {% call fieldset_group('1. Route', fieldset_class='form-section', legend_class='form-section-title') %}
                 <div class="echo-route-grid">
                     <div class="form-field">
                         <label for="echo-feed">Feed</label>
@@ -337,10 +337,9 @@
                 </div>
                     </div>
                 </div>
-            </div>
+            {% endcall %}
 
-            <div class="form-section">
-                <div class="form-section-title">2. Post Template</div>
+            {% call fieldset_group('2. Post Template', fieldset_class='form-section', legend_class='form-section-title') %}
                 <div class="form-row">
                     <div class="form-field">
                         <div class="template-field-head">
@@ -389,10 +388,9 @@
                         <p>Mastodon posts cap at 500 characters and Bluesky at 300 characters; rendered text longer than the limit is truncated before posting. Micro.blog has no hard cap — long posts appear in the timeline with a "more" link. Use <code>| truncate(N)</code> to control where the cut happens yourself.</p>
                     </div>
                 </details>
-            </div>
+            {% endcall %}
 
-            <div class="form-section">
-                <div class="form-section-title">3. Delivery &amp; Options</div>
+            {% call fieldset_group('3. Delivery & Options', fieldset_class='form-section', legend_class='form-section-title') %}
                 <div class="form-row form-row--delivery" id="delivery-mode-fields">
                     <div class="form-field">
                         <label for="echo-delivery-mode">Delivery mode</label>
@@ -455,7 +453,7 @@
                         </div>
                     </div>
                 </details>
-            </div>
+            {% endcall %}
 
             <input type="hidden" name="return_to" value="{{ return_to }}">
             <div class="echo-form-footer-sticky">

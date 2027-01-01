@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_form_macros.html" import auth_error_banner, labeled_input %}
 {% block title %}Login — FeedEcho{% endblock %}
 {% block content %}
 <div class="auth-container">
@@ -10,9 +11,7 @@
         {% else %}
         <p class="auth-subtitle">Enter your access token to continue.</p>
         {% endif %}
-        {% if error %}
-        <div class="alert alert-error" role="alert">{{ error }}</div>
-        {% endif %}
+        {{ auth_error_banner(error, 'login-error-summary') }}
         {% if request.query_params.get('deleted') %}
         <div class="alert alert-success" role="status">Your account has been deleted.</div>
         {% endif %}
@@ -22,16 +21,8 @@
         {% if multi %}
         <form method="post" action="/login" class="auth-form">
             {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
-            <div class="form-row">
-                <label for="login-email">Email</label>
-                <input type="email" name="email" id="login-email" value="{{ email or '' }}" placeholder="you@example.com" required
-                       autocomplete="email" autofocus class="auth-input">
-            </div>
-            <div class="form-row">
-                <label for="login-password">Password</label>
-                <input type="password" name="password" id="login-password" placeholder="Enter your password" required
-                       autocomplete="current-password" class="auth-input">
-            </div>
+            {{ labeled_input('login-email', 'email', 'Email', type='email', value=email or '', placeholder='you@example.com', required=True, autocomplete='email', autofocus=(not error), error=field_errors.get('email', ''), inline_error=False, error_banner_id='login-error-summary') }}
+            {{ labeled_input('login-password', 'password', 'Password', type='password', placeholder='Enter your password', required=True, autocomplete='current-password', error=field_errors.get('password', ''), inline_error=False, error_banner_id='login-error-summary') }}
             <button type="submit" class="btn">Log in</button>
         </form>
         <p class="auth-footer">No account? <a href="/register">Sign up</a> · <a href="/forgot-password">Forgot password?</a></p>
@@ -39,11 +30,7 @@
         {% else %}
         <form method="post" action="/login" class="auth-form">
             {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
-            <div class="form-row">
-                <label for="login-token">Access token</label>
-                <input type="password" name="token" id="login-token" placeholder="Paste your access token" required
-                       autocomplete="off" autofocus class="auth-input">
-            </div>
+            {{ labeled_input('login-token', 'token', 'Access token', type='password', placeholder='Paste your access token', required=True, autocomplete='off', autofocus=(not error), error=field_errors.get('token', ''), inline_error=False, error_banner_id='login-error-summary') }}
             <button type="submit" class="btn">Log in</button>
         </form>
         {% endif %}

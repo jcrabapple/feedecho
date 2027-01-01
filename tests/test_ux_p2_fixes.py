@@ -338,7 +338,10 @@ class TestQuickA11y:
 
     def test_reset_password_errors_use_role_alert(self):
         page = _tpl("reset_password.html")
-        assert '<div class="alert alert-error" role="alert">{{ error }}</div>' in page
+        macros = _tpl("_form_macros.html")
+        assert "auth_error_banner(error, 'reset-error-summary')" in page
+        assert 'class="alert alert-error"' in macros
+        assert 'role="alert"' in macros
         assert 'class="auth-error"' not in page
 
 

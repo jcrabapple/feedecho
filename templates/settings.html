@@ -155,7 +155,7 @@
             <div class="form-row">
                 <div class="form-field">
                     <label for="notify-email">Notification email</label>
-                    <input type="email" id="notify-email" name="notify_email" value="{{ retry_notify.get('notify_email', '') }}" placeholder="defaults to first email account">
+                    <input type="email" id="notify-email" name="notify_email" value="{{ retry_notify.get('notify_email', '') }}" placeholder="defaults to first email account" autocomplete="email">
                 </div>
             </div>
         </div>
@@ -197,7 +197,7 @@
         </div>
         <div class="form-row">
             <label>Username
-                <input type="text" name="smtp_username" value="{{ smtp_values.smtp_username or '' }}" placeholder="user@example.com" required>
+                <input type="text" name="smtp_username" value="{{ smtp_values.smtp_username or '' }}" placeholder="user@example.com" autocomplete="username" required>
             </label>
             <div class="form-field">
                 <label for="smtp-password">Password</label>
@@ -209,10 +209,10 @@
         </div>
         <div class="form-row">
             <label>From Email
-                <input type="email" name="smtp_from_email" value="{{ smtp_values.smtp_from_email or '' }}" placeholder="feedecho@example.com">
+                <input type="email" name="smtp_from_email" value="{{ smtp_values.smtp_from_email or '' }}" placeholder="feedecho@example.com" autocomplete="email">
             </label>
             <label>From Name
-                <input type="text" name="smtp_from_name" value="{{ smtp_values.smtp_from_name or 'FeedEcho' }}" placeholder="FeedEcho">
+                <input type="text" name="smtp_from_name" value="{{ smtp_values.smtp_from_name or 'FeedEcho' }}" placeholder="FeedEcho" autocomplete="name">
             </label>
         </div>
         <div class="form-row">
@@ -233,7 +233,7 @@
     <div class="card-divider">
         <form method="post" action="/api/settings/smtp/test" class="inline-form inline-form--wide mb-0" onsubmit="testSmtp(this, event); return false;">
             <label for="smtp-test-email" class="inline-form-label">Test recipient (optional, defaults to From Email)</label>
-            <input type="email" name="test_email" id="smtp-test-email" placeholder="email@example.com">
+            <input type="email" name="test_email" id="smtp-test-email" placeholder="email@example.com" autocomplete="email">
             <button type="submit" class="btn-sm">Send Test Email</button>
         </form>
     </div>

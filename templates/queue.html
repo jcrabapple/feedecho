@@ -270,7 +270,7 @@
         </div>
         <div class="compose-section">
             <label for="queue-edit-local-dt" class="compose-label" id="queue-edit-dt-label">Scheduled time (local) <span id="queue-edit-dt-optional" class="queue-edit-optional" hidden>(optional for drafts)</span></label>
-            <input type="datetime-local" id="queue-edit-local-dt" required>
+            <input type="datetime-local" id="queue-edit-local-dt" aria-describedby="queue-edit-tz-preview" required>
             <input type="hidden" name="scheduled_at" id="queue-edit-utc-dt" value="">
             <p id="queue-edit-tz-preview" class="hint mb-0" aria-live="polite" aria-atomic="true"></p>
         </div>

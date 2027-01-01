@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_a11y_macros.html" import sr_context, status_badge %}
+{% from "_form_macros.html" import fieldset_group %}
 {% block title %}FeedEcho — Reader{% endblock %}
 {% block content %}
 {% macro star_icon(filled) -%}
@@ -326,8 +327,7 @@
       <p id="compose-subtitle" class="compose-subtitle"></p>
     </div>
 
-    <div class="compose-section">
-      <span class="compose-label">Destinations</span>
+    {% call fieldset_group('Destinations', fieldset_class='compose-section compose-fieldset', legend_class='compose-label') %}
       <div id="compose-destinations" class="compose-dest-list">
         {% for d in shout_destinations %}
         <label class="compose-dest-label">
@@ -337,14 +337,15 @@
         </label>
         {% endfor %}
       </div>
-    </div>
+    {% endcall %}
 
     <div class="compose-section">
       <div class="compose-body-head">
         <label for="compose-body" class="compose-label">Post body</label>
-        <button type="button" class="btn-sm" onclick="readerToggleCommentary()" id="compose-comment-toggle">+ Add commentary</button>
+        <button type="button" class="btn-sm" onclick="readerToggleCommentary()" id="compose-comment-toggle" aria-expanded="false" aria-controls="compose-comment-wrap">+ Add commentary</button>
       </div>
       <div id="compose-comment-wrap" class="compose-comment-wrap" style="display: none;">
+        <label for="compose-commentary" class="compose-comment-label">Commentary</label>
         <input type="text" id="compose-commentary" placeholder="Your thoughts or note to prepend…" class="compose-comment-input">
         <button type="button" class="btn-sm" onclick="readerInsertCommentary()">Insert</button>
       </div>
@@ -363,7 +364,7 @@
             <span>Attach image</span>
           </label>
           <label for="compose-image-alt" class="compose-alt-label">Alt text
-            <input type="text" name="image_alt" id="compose-image-alt" placeholder="Describe image for screen readers">
+            <input type="text" name="image_alt" id="compose-image-alt" placeholder="Describe image for screen readers" aria-describedby="compose-alt-hint">
           </label>
           <small id="compose-alt-hint" class="hint"></small>
         </div>
@@ -389,14 +390,14 @@
         <input type="text" name="phrase" id="mute-phrase-input" maxlength="60" required placeholder="e.g. sponsored, deal">
       </label>
     </div>
-    <div class="form-row mt-sm">
+    {% call fieldset_group('Mute scope', fieldset_class='form-fieldset mt-sm', legend_class='compose-label', inner_class='form-row') %}
       <label class="checkbox-label">
         <input type="radio" name="scope" value="feed" checked> This feed only
       </label>
       <label class="checkbox-label">
         <input type="radio" name="scope" value="all"> All read-enabled feeds
       </label>
-    </div>
+    {% endcall %}
     <div class="compose-actions mt-lg">
       <button type="button" class="btn-sm" onclick="document.getElementById('reader-mute-dialog').close()">Cancel</button>
       <button type="submit" class="btn-sm btn-primary" id="mute-submit-btn">Mute</button>

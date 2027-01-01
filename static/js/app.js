@@ -694,11 +694,11 @@ function editFeed(feedId, focusField) {
                 <div class="form-full form-field secret-url-section">
                     <label for="poke-url-${feedId}">Instant refresh URL</label>
                     <div class="poke-row">
-                        <input type="text" id="poke-url-${feedId}" class="secret-url-input" readonly value="" placeholder="${hasPokeToken ? 'URL active (click Reveal)' : 'Not generated'}">
+                        <input type="text" id="poke-url-${feedId}" class="secret-url-input" readonly value="" aria-describedby="poke-url-hint-${feedId}" placeholder="${hasPokeToken ? 'URL active (click Reveal)' : 'Not generated'}">
                         <button type="button" class="btn-sm btn-copy" id="poke-copy-${feedId}" onclick="copySecretInput('poke-url-${feedId}', this, 'Instant refresh URL')" aria-label="Copy instant refresh URL" disabled><span>Copy</span></button>
                         <button type="button" class="btn-sm" id="poke-toggle-${feedId}" onclick="generatePokeUrl(${feedId}, this)" aria-label="${hasPokeToken ? 'Reveal instant refresh URL' : 'Generate instant refresh URL'}">${hasPokeToken ? 'Reveal' : 'Generate'}</button>
                     </div>
-                    <span class="hint">Share this secret URL with a publisher or automation to trigger an immediate fetch the moment new content goes live. Regenerating revokes the old URL.</span>
+                    <span class="hint" id="poke-url-hint-${feedId}">Share this secret URL with a publisher or automation to trigger an immediate fetch the moment new content goes live. Regenerating revokes the old URL.</span>
                     <div class="secret-url-footer" id="poke-footer-${feedId}"${hasPokeToken ? '' : ' hidden'}>
                         <span class="secret-url-footer-note">Replaces the active webhook URL (requires confirmation)</span>
                         <button type="button" class="btn-sm btn-danger-outline" id="poke-regen-${feedId}" onclick="regeneratePokeUrl(${feedId}, this)">Regenerate URL</button>
@@ -3119,6 +3119,7 @@ async function readerOpenCompose(itemId) {
 
     document.getElementById('compose-comment-wrap').style.display = 'none';
     document.getElementById('compose-commentary').value = '';
+    document.getElementById('compose-comment-toggle')?.setAttribute('aria-expanded', 'false');
 
     const submitBtn = document.getElementById('compose-submit-btn');
     const queueBtn = document.getElementById('compose-queue-btn');
@@ -3196,6 +3197,7 @@ function readerToggleCommentary() {
     if (!wrap) return;
     const isHidden = wrap.style.display === 'none';
     wrap.style.display = isHidden ? 'flex' : 'none';
+    document.getElementById('compose-comment-toggle')?.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
     if (isHidden) {
         document.getElementById('compose-commentary')?.focus();
     }
@@ -3210,6 +3212,7 @@ function readerInsertCommentary() {
     textarea.value = comment + '\n\n' + textarea.value;
     input.value = '';
     document.getElementById('compose-comment-wrap').style.display = 'none';
+    document.getElementById('compose-comment-toggle')?.setAttribute('aria-expanded', 'false');
     textarea.focus();
     readerUpdateComposeCounters();
 }
@@ -6523,4 +6526,15 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     };
 })();
+
+document.addEventListener('DOMContentLoaded', () => {
+    const authError = document.querySelector('.auth-card [data-auth-error-summary]');
+    if (!authError) return;
+    const firstInvalid = document.querySelector('.auth-form [aria-invalid="true"]');
+    if (firstInvalid && typeof firstInvalid.focus === 'function') {
+        firstInvalid.focus();
+    } else if (typeof authError.focus === 'function') {
+        authError.focus();
+    }
+});
 

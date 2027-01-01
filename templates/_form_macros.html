@@ -1,0 +1,48 @@
+{# Shared WCAG 2.2 form macros for labeled fields, persistent hints, field-level errors, and semantic fieldsets. #}
+
+{% macro auth_error_banner(error, banner_id='auth-error-summary') -%}
+{% if error %}
+<div class="alert alert-error" id="{{ banner_id }}" role="alert" tabindex="-1" data-auth-error-summary>{{ error }}</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro labeled_input(id, name, label, type='text', value='', placeholder='', required=False, autocomplete=None, minlength=None, maxlength=None, input_class='auth-input', row_class='form-row', hint='', error='', autofocus=False, spellcheck=None, extra_describedby='', inline_error=True, error_banner_id='') -%}
+{% set ns = namespace(described=[]) %}
+{% if error %}
+    {% if inline_error %}
+        {% set ns.described = ns.described + [id ~ '-error'] %}
+    {% elif error_banner_id %}
+        {% set ns.described = ns.described + [error_banner_id] %}
+    {% endif %}
+{% endif %}
+{% if hint %}
+    {% set ns.described = ns.described + [id ~ '-hint'] %}
+{% endif %}
+{% if extra_describedby %}
+    {% set ns.described = ns.described + [extra_describedby] %}
+{% endif %}
+<div class="{{ row_class }}">
+    <label for="{{ id }}">{{ label }}</label>
+    <input type="{{ type }}" name="{{ name }}" id="{{ id }}"{% if value != '' and value is not none %} value="{{ value }}"{% endif %}{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if required %} required{% endif %}{% if minlength is not none %} minlength="{{ minlength }}"{% endif %}{% if maxlength is not none %} maxlength="{{ maxlength }}"{% endif %}{% if autocomplete is not none %} autocomplete="{{ autocomplete }}"{% endif %}{% if spellcheck is not none %} spellcheck="{{ spellcheck }}"{% endif %}{% if autofocus %} autofocus{% endif %}{% if input_class %} class="{{ input_class }}"{% endif %}{% if error %} aria-invalid="true"{% endif %}{% if ns.described %} aria-describedby="{{ ns.described | join(' ') }}"{% endif %}>
+    {% if error and inline_error %}
+    <p class="field-error" id="{{ id }}-error">{{ error }}</p>
+    {% endif %}
+    {% if hint %}
+    <p class="hint" id="{{ id }}-hint">{{ hint }}</p>
+    {% endif %}
+    {% if caller is defined %}{{ caller() }}{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro fieldset_group(legend, fieldset_class='', legend_class='', inner_class='') -%}
+<fieldset{% if fieldset_class %} class="{{ fieldset_class }}"{% endif %}>
+    <legend{% if legend_class %} class="{{ legend_class }}"{% endif %}>{{ legend }}</legend>
+    {% if inner_class %}
+    <div class="{{ inner_class }}">
+        {{ caller() }}
+    </div>
+    {% else %}
+    {{ caller() }}
+    {% endif %}
+</fieldset>
+{%- endmacro %}

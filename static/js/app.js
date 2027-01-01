@@ -3,6 +3,33 @@
 // Store original row HTML for cancelEdit; avoids XSS from inline HTML serialization
 const editState = new Map();
 
+// Shared screen-reader live announcer backed by persistent regions in base.html
+// (WCAG 2.2 SC 4.1.3, Technique ARIA22 & ARIA19). Clearing non-empty text
+// briefly before writing ensures NVDA, JAWS, and VoiceOver announce repeat
+// messages reliably without shifting focus.
+const _announceTimers = { polite: null, assertive: null };
+
+function announceStatus(message, priority = 'polite') {
+    const text = String(message == null ? '' : message).trim();
+    if (!text) return;
+    const level = priority === 'assertive' ? 'assertive' : 'polite';
+    const el = document.getElementById(level === 'assertive' ? 'fe-live-assertive' : 'fe-live-polite');
+    if (!el) return;
+    if (_announceTimers[level] !== null) {
+        clearTimeout(_announceTimers[level]);
+        _announceTimers[level] = null;
+    }
+    if (el.textContent) {
+        el.textContent = '';
+        _announceTimers[level] = setTimeout(() => {
+            _announceTimers[level] = null;
+            el.textContent = text;
+        }, 50);
+    } else {
+        el.textContent = text;
+    }
+}
+
 // Inline status feedback (replaces blocking alert() dialogs): renders the
 // outcome next to the triggering button in a polite live region so screen
 // readers announce it, and the text stays re-readable and styleable.
@@ -3250,6 +3277,7 @@ async function readerSubmitCompose(form, isEnqueue = false) {
 
             resultsContainer.style.display = 'flex';
             let anyFailed = false;
+            const summaryParts = [];
 
             data.results.forEach((res) => {
                 const itemDiv = document.createElement('div');
@@ -3257,12 +3285,20 @@ async function readerSubmitCompose(form, isEnqueue = false) {
                 const destLabel = res.destination;
                 if (res.success) {
                     itemDiv.textContent = `✓ ${destLabel}: posted successfully` + (res.post_url ? ' (view in History)' : '');
+                    summaryParts.push(`${destLabel}: posted successfully`);
                 } else {
                     anyFailed = true;
-                    itemDiv.textContent = `✗ ${destLabel}: ${res.error_message || 'failed'}`;
+                    itemDiv.setAttribute('role', 'alert');
+                    const errMsg = res.error_message || 'failed';
+                    itemDiv.textContent = `✗ ${destLabel}: ${errMsg}`;
+                    summaryParts.push(`${destLabel}: ${errMsg}`);
                 }
                 resultsContainer.appendChild(itemDiv);
             });
+
+            if (summaryParts.length) {
+                announceStatus(summaryParts.join('; '), anyFailed ? 'assertive' : 'polite');
+            }
 
             if (!anyFailed) {
                 setTimeout(() => {
@@ -3613,26 +3649,43 @@ function updateQueueEditPreview() {
 
     const isDraft = form && form.dataset.postStatus === 'draft';
     const rawVal = (localInput.value || '').trim();
+    const invalidMsg = 'Select a valid local date and time.';
     if (!rawVal) {
         utcInput.value = '';
         if (isDraft) {
-            if (preview) preview.textContent = 'Leave blank to keep as draft';
+            if (preview) {
+                preview.removeAttribute('role');
+                preview.setAttribute('aria-live', 'polite');
+                preview.textContent = 'Leave blank to keep as draft';
+            }
             return true;
         }
-        if (preview) preview.textContent = 'Select a valid local date and time.';
+        if (preview) {
+            preview.setAttribute('role', 'alert');
+            preview.setAttribute('aria-live', 'assertive');
+            preview.textContent = invalidMsg;
+        }
+        announceStatus(invalidMsg, 'assertive');
         return false;
     }
 
     const d = _parseDatetimeLocal(rawVal);
     if (!d) {
         utcInput.value = '';
-        if (preview) preview.textContent = 'Select a valid local date and time.';
+        if (preview) {
+            preview.setAttribute('role', 'alert');
+            preview.setAttribute('aria-live', 'assertive');
+            preview.textContent = invalidMsg;
+        }
+        announceStatus(invalidMsg, 'assertive');
         return false;
     }
     const utcStr = _dateToUtcSql(d);
     utcInput.value = utcStr;
     const locales = (navigator.languages && navigator.languages.length) ? navigator.languages : undefined;
     if (preview) {
+        preview.removeAttribute('role');
+        preview.setAttribute('aria-live', 'polite');
         preview.textContent = `Local: ${d.toLocaleString(locales)} · UTC: ${utcStr} UTC`;
     }
     return true;
@@ -4295,14 +4348,15 @@ document.addEventListener('change', (e) => {
     }
 });
 
-// Transient toast (role=status) for overlay actions whose dialog has closed.
+// Transient toast for overlay actions whose dialog has closed; announced via
+// the shared polite live region so screen readers always receive the update.
 function readerToast(text) {
     document.querySelector('.reader-toast')?.remove();
     const toast = document.createElement('div');
     toast.className = 'reader-toast';
-    toast.setAttribute('role', 'status');
     toast.textContent = text;
     document.body.appendChild(toast);
+    announceStatus(text, 'polite');
     setTimeout(() => toast.remove(), 4000);
 }
 
@@ -4453,101 +4507,152 @@ function readerToggleDensity() {
     readerApplyDensity();
 }
 
-// ── Reader mark-all-read undo ────────────────────────────────────────────────
-function readerUndoToast(ids) {
-    const toast = document.createElement('div');
-    toast.className = 'reader-undo-toast';
-    toast.setAttribute('role', 'status');
-    toast.appendChild(document.createTextNode('Marked as read'));
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = 'Undo';
-    btn.onclick = () => readerUndo(ids);
-    toast.appendChild(btn);
-    document.body.appendChild(toast);
-    readerSyncDrawerViewport();
-    setTimeout(() => { toast.remove(); sessionStorage.removeItem('feedecho-reader-undo'); }, 5000);
-}
-
-let _readerMuteToastEl = null;
-let _readerMuteReloadTimer = null;
+// ── Reader persistent dismissible Undo banner (WCAG 2.2 SC 2.2.1) ────────────
+let _readerUndoBanner = null;
 let _readerMutePending = [];
 let _readerMuteGen = 0;
 
-function readerMuteUndoToast(phrase, feedIds) {
-    _readerMuteGen += 1;
-    const myGen = _readerMuteGen;
-    _readerMutePending.push({ phrase, feedIds: feedIds || [] });
-    if (_readerMuteReloadTimer !== null) {
-        clearTimeout(_readerMuteReloadTimer);
-        _readerMuteReloadTimer = null;
+function readerDismissUndoBanner(options = {}) {
+    const clearStorage = options.clearStorage !== false;
+    const runOnDismiss = options.runOnDismiss !== false;
+    if (clearStorage) {
+        try { sessionStorage.removeItem('feedecho-reader-undo'); } catch (e) {}
     }
-    if (_readerMuteToastEl) {
-        _readerMuteToastEl.remove();
-        _readerMuteToastEl = null;
+    const current = _readerUndoBanner;
+    _readerUndoBanner = null;
+    if (!current) return false;
+    current.el.remove();
+    if (runOnDismiss && typeof current.onDismiss === 'function') {
+        current.onDismiss();
     }
-    const toast = document.createElement('div');
-    toast.className = 'reader-undo-toast';
-    toast.setAttribute('role', 'status');
-    const count = _readerMutePending.length;
-    const label = count === 1 ? `Muted "${phrase}"` : `Muted ${count} phrases`;
-    toast.appendChild(document.createTextNode(label));
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = 'Undo';
-    let undone = false;
-    btn.onclick = async () => {
-        if (undone || btn.disabled) return;
-        undone = true;
-        btn.disabled = true;
-        const batch = _readerMutePending.slice();
+    return true;
+}
+
+function readerShowUndoBanner({ message, undoLabel = 'Undo', onUndo, onDismiss }) {
+    if (_readerUndoBanner) {
+        readerDismissUndoBanner({ clearStorage: false, runOnDismiss: false });
+    }
+    document.querySelectorAll('.reader-undo-toast').forEach((el) => el.remove());
+
+    const banner = document.createElement('div');
+    banner.className = 'reader-undo-toast';
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-label', 'Undo action');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'reader-undo-toast-msg';
+    msgSpan.textContent = message;
+    banner.appendChild(msgSpan);
+
+    const actions = document.createElement('div');
+    actions.className = 'reader-undo-toast-actions';
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'reader-undo-toast-undo';
+    undoBtn.textContent = undoLabel;
+    undoBtn.onclick = () => {
+        if (undoBtn.disabled) return;
+        return onUndo(undoBtn, banner);
+    };
+    actions.appendChild(undoBtn);
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'reader-undo-toast-dismiss';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss undo notification');
+    dismissBtn.onclick = () => {
+        readerDismissUndoBanner();
+    };
+    actions.appendChild(dismissBtn);
+
+    banner.appendChild(actions);
+    document.body.appendChild(banner);
+    _readerUndoBanner = { el: banner, onDismiss: onDismiss || null };
+    readerSyncDrawerViewport();
+    announceStatus(`${message}. Press Undo to revert or Dismiss to close.`, 'polite');
+    return banner;
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+    if (!_readerUndoBanner) return;
+    if (document.querySelector('dialog[open]')) return;
+    const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
+    if (typeof readerDrawerIsMobile === 'function' && readerDrawerIsMobile() && aside && aside.classList.contains('open')) return;
+    e.preventDefault();
+    readerDismissUndoBanner();
+});
+
+function readerUndoToast(ids) {
+    if (_readerMutePending.length) {
         _readerMutePending = [];
         _readerMuteGen += 1;
-        const undoGen = _readerMuteGen;
-        if (_readerMuteReloadTimer !== null) {
-            clearTimeout(_readerMuteReloadTimer);
-            _readerMuteReloadTimer = null;
-        }
-        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
-        toast.remove();
-        let failed = 0;
-        for (const entry of batch) {
-            try {
-                const resp = await fetch('/api/reader/unmute', {
-                    method: 'POST',
-                    body: new URLSearchParams({
-                        phrase: entry.phrase,
-                        feed_ids: (entry.feedIds || []).join(','),
-                    }),
-                });
-                if (!resp || !resp.ok) failed += 1;
-            } catch (e) {
-                failed += 1;
+    }
+    return readerShowUndoBanner({
+        message: 'Marked as read',
+        onUndo: (btn) => {
+            btn.disabled = true;
+            readerDismissUndoBanner({ runOnDismiss: false });
+            return readerUndo(ids);
+        },
+    });
+}
+
+function readerMuteUndoToast(phrase, feedIds) {
+    _readerMuteGen += 1;
+    _readerMutePending.push({ phrase, feedIds: feedIds || [] });
+    try { sessionStorage.removeItem('feedecho-reader-undo'); } catch (e) {}
+    const count = _readerMutePending.length;
+    const label = count === 1 ? `Muted "${phrase}"` : `Muted ${count} phrases`;
+    let undone = false;
+    return readerShowUndoBanner({
+        message: label,
+        onUndo: async (btn) => {
+            if (undone || btn.disabled) return;
+            undone = true;
+            btn.disabled = true;
+            const batch = _readerMutePending.slice();
+            _readerMutePending = [];
+            _readerMuteGen += 1;
+            const undoGen = _readerMuteGen;
+            readerDismissUndoBanner({ runOnDismiss: false });
+            let failed = 0;
+            for (const entry of batch) {
+                try {
+                    const resp = await fetch('/api/reader/unmute', {
+                        method: 'POST',
+                        body: new URLSearchParams({
+                            phrase: entry.phrase,
+                            feed_ids: (entry.feedIds || []).join(','),
+                        }),
+                    });
+                    if (!resp || !resp.ok) failed += 1;
+                } catch (e) {
+                    failed += 1;
+                }
             }
-        }
-        if (failed > 0 && typeof showStatus === 'function') {
-            showStatus(
-                document.querySelector('.reader') || document.body,
-                `Failed to undo ${failed} mute${failed === 1 ? '' : 's'}.`,
-                'error'
-            );
-        }
-        if (_readerMuteGen === undoGen && failed === 0) {
-            reloadPreservingScroll();
-        }
-    };
-    toast.appendChild(btn);
-    document.body.appendChild(toast);
-    _readerMuteToastEl = toast;
-    readerSyncDrawerViewport();
-    _readerMuteReloadTimer = setTimeout(() => {
-        if (_readerMuteGen !== myGen) return;
-        _readerMuteReloadTimer = null;
-        _readerMutePending = [];
-        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
-        toast.remove();
-        if (!undone) reloadPreservingScroll();
-    }, 6000);
+            if (failed > 0 && typeof showStatus === 'function') {
+                showStatus(
+                    document.querySelector('.reader') || document.body,
+                    `Failed to undo ${failed} mute${failed === 1 ? '' : 's'}.`,
+                    'error'
+                );
+            }
+            if (_readerMuteGen === undoGen && failed === 0) {
+                reloadPreservingScroll();
+            }
+        },
+        onDismiss: () => {
+            const hadPending = _readerMutePending.length > 0;
+            _readerMutePending = [];
+            _readerMuteGen += 1;
+            if (!undone && hadPending) {
+                reloadPreservingScroll();
+            }
+        },
+    });
 }
 
 async function readerUndo(ids) {
@@ -5141,6 +5246,7 @@ function readerShowNewPill(n) {
     }
     pill.textContent = `${n} new — Load`;
     readerSyncDrawerViewport();
+    announceStatus(`${n} new ${n === 1 ? 'article' : 'articles'} available`, 'polite');
 }
 
 // ── Reader keyset load-more ──────────────────────────────────────────────────
@@ -5171,9 +5277,11 @@ async function readerLoadMore(btn) {
                 ? existingSummaries[existingSummaries.length - 1]
                 : null;
             removeElementRestoringFocus(loadMoreWrap, lastSummary);
+            announceStatus('All articles loaded. No more items.', 'polite');
             return;
         }
 
+        const loadedCount = newEntries.length;
         const firstNewSummary = newEntries[0].querySelector('summary');
         list.appendChild(fragment);
 
@@ -5191,8 +5299,10 @@ async function readerLoadMore(btn) {
             if (hadFocus && firstNewSummary && firstNewSummary.isConnected && typeof firstNewSummary.focus === 'function') {
                 firstNewSummary.focus();
             }
+            announceStatus(`Loaded ${loadedCount} more ${loadedCount === 1 ? 'article' : 'articles'}.`, 'polite');
         } else {
             removeElementRestoringFocus(loadMoreWrap, firstNewSummary);
+            announceStatus(`Loaded ${loadedCount} more ${loadedCount === 1 ? 'article' : 'articles'}. All articles loaded.`, 'polite');
         }
 
         // Hydrate timestamps and trigger auto-read if active
@@ -5222,10 +5332,10 @@ async function readerLoadMore(btn) {
     if (raw) {
         try {
             const undo = JSON.parse(raw);
-            if (Date.now() - undo.at > 5000) {
-                sessionStorage.removeItem('feedecho-reader-undo');
-            } else {
+            if (Array.isArray(undo.ids) && undo.ids.length) {
                 readerUndoToast(undo.ids);
+            } else {
+                sessionStorage.removeItem('feedecho-reader-undo');
             }
         } catch (e) {
             sessionStorage.removeItem('feedecho-reader-undo');

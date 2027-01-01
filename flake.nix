@@ -17,7 +17,7 @@
         in
         python.pkgs.buildPythonApplication {
           pname = "feedecho";
-          version = "1.91.0";
+          version = "1.92.0";
           src = ./.;
           format = "pyproject";
 

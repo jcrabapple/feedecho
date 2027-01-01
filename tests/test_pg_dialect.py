@@ -112,7 +112,7 @@ class TestPostgresInit:
 @requires_pg
 class TestPostgresSessionTimezone:
     def test_connection_pins_session_timezone_to_utc(self, pg_env):
-        """_pg_connect must pin the session timezone to UTC at the handshake.
+        """_create_pg_pool must pin the session timezone to UTC at the handshake.
 
         Without this, CURRENT_TIMESTAMP/NOW() resolve in the server's
         session timezone rather than UTC, silently skewing every naive
@@ -124,7 +124,7 @@ class TestPostgresSessionTimezone:
             tz = db.execute("SELECT current_setting('TimeZone') AS tz").fetchone()["tz"]
         assert tz == "UTC"
 
-    def test_pg_connect_uses_handshake_options_not_post_connect_set(self, pg_env):
+    def test_create_pg_pool_uses_handshake_options_not_post_connect_set(self, pg_env):
         """The pin must happen at the connection handshake (options=), not
         via a post-connect SET: psycopg3 wraps SET in an implicit
         transaction, and a ROLLBACK on that connection reverts the session
@@ -134,25 +134,18 @@ class TestPostgresSessionTimezone:
         import inspect
 
         database.init_db()
-        src = inspect.getsource(database._pg_connect)
-        assert 'options="-c timezone=UTC"' in src
-        assert 'SET TIME ZONE' not in src
-        # Behavioral: fresh connection survives a rollback with the pin
+        src = inspect.getsource(database._create_pg_pool)
+        assert '"options": "-c timezone=UTC"' in src
+        assert "SET TIME ZONE" not in src
+        # Behavioral: pooled connection survives a rollback with the pin
         # intact, against a server whose default timezone is NOT UTC.
-        conn = database._pg_connect()
-        try:
-            assert conn.execute("SHOW timezone").fetchone()[
-                "TimeZone"
-            ] == "UTC"
-            conn.rollback()
-            assert conn.execute("SHOW timezone").fetchone()[
-                "TimeZone"
-            ] == "UTC", (
+        with database.get_db() as db:
+            assert db.execute("SHOW timezone").fetchone()["TimeZone"] == "UTC"
+            db.rollback()
+            assert db.execute("SHOW timezone").fetchone()["TimeZone"] == "UTC", (
                 "session timezone reverted after rollback: the pin was"
                 " applied inside a transaction instead of the handshake"
             )
-        finally:
-            conn.close()
 
 
 @requires_pg
@@ -1213,7 +1206,7 @@ class TestPostgresTimestampReads:
         would silently skew the drip window on any server not running UTC.
         This is now belt-and-suspenders: (1) posted_at is always bound
         explicitly via _now() rather than left to a CURRENT_TIMESTAMP
-        default, and (2) _pg_connect pins every new connection's session
+        default, and (2) _create_pg_pool pins every new connection's session
         time zone to UTC immediately after connect. The database default is
         flipped to a hostile non-UTC zone here to prove #2: even a
         misconfigured server default cannot leak through the per-connection
@@ -1253,7 +1246,7 @@ class TestPostgresTimestampReads:
                 # default: every fresh connection is forced back to UTC, so
                 # this reads 'UTC' rather than the 'America/New_York' just
                 # set above. If this ever reads back "America/New_York",
-                # the connect-time pin (finding #5 / database._pg_connect)
+                # the connect-time pin (finding #5 / database._create_pg_pool)
                 # regressed.
                 assert db.execute(
                     "SELECT current_setting('TimeZone') AS tz"

@@ -1291,17 +1291,16 @@ async function runAll() {
     const muteImmediateReloads = m1.getReloadCalls();
     const muteToastsAfterFirst = m1.body.querySelectorAll('.reader-undo-toast').length;
     const firstTimerCount = m1.timers.size;
-    const firstTimerMs = Array.from(m1.timers.values())[0]?.ms;
 
-    // Second mute before first timer fires batches undo and refreshes timer
+    // Second mute batches undo and replaces banner without scheduling an expiry timer
     mutePhrase.value = 'promo';
     await m1.sandbox.readerSubmitMute(muteForm);
     const muteToastsAfterSecond = m1.body.querySelectorAll('.reader-undo-toast').length;
     const timerCountAfterSecond = m1.timers.size;
 
-    // Click Undo on the active toast: cancels timer, waits for all /api/reader/unmute calls, then reloads
+    // Click Undo on the active banner: waits for all /api/reader/unmute calls, then reloads
     const activeToast = m1.body.querySelector('.reader-undo-toast');
-    const undoBtn = activeToast.querySelector('button');
+    const undoBtn = activeToast.querySelector('.reader-undo-toast-undo') || activeToast.querySelector('button');
     const undoPromise = undoBtn.onclick();
     const timersAfterUndoClick = m1.timers.size;
     const reloadsBeforeUnmuteResolves = m1.getReloadCalls();
@@ -1315,13 +1314,14 @@ async function runAll() {
     await undoPromise;
     const reloadsAfterUnmuteResolves = m1.getReloadCalls();
 
-    // Also verify natural 6s expiry triggers reload
+    // Verify persistent mute banner has no auto-expiry timer and Dismiss triggers reload
     const m2 = makeSandbox();
     m2.sandbox.readerMuteUndoToast('deal', [3]);
-    const reloadsBeforeExpiry = m2.getReloadCalls();
-    const expiryEntry = Array.from(m2.timers.values())[0];
-    expiryEntry.fn();
-    const reloadsAfterExpiry = m2.getReloadCalls();
+    const m2Timers = m2.timers.size;
+    const reloadsBeforeDismiss = m2.getReloadCalls();
+    const dismissBtn = m2.body.querySelector('.reader-undo-toast-dismiss');
+    dismissBtn.onclick();
+    const reloadsAfterDismiss = m2.getReloadCalls();
 
     // 2. Compose dual-button busy lock
     const c = makeSandbox();
@@ -1505,15 +1505,15 @@ async function runAll() {
             muteImmediateReloads,
             muteToastsAfterFirst,
             firstTimerCount,
-            firstTimerMs,
             muteToastsAfterSecond,
             timerCountAfterSecond,
             timersAfterUndoClick,
             reloadsBeforeUnmuteResolves,
             reloadsAfterUnmuteResolves,
             unmuteCalls,
-            reloadsBeforeExpiry,
-            reloadsAfterExpiry,
+            m2Timers,
+            reloadsBeforeDismiss,
+            reloadsAfterDismiss,
         },
         compose: { composeInFlight, composeAfter },
         body: { bodyAfterFail, bodyAfterRetry },
@@ -1540,10 +1540,9 @@ runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
         assert out["mute"] == {
             "muteImmediateReloads": 0,
             "muteToastsAfterFirst": 1,
-            "firstTimerCount": 1,
-            "firstTimerMs": 6000,
+            "firstTimerCount": 0,
             "muteToastsAfterSecond": 1,
-            "timerCountAfterSecond": 1,
+            "timerCountAfterSecond": 0,
             "timersAfterUndoClick": 0,
             "reloadsBeforeUnmuteResolves": 0,
             "reloadsAfterUnmuteResolves": 1,
@@ -1551,8 +1550,9 @@ runAll().then((out) => process.stdout.write(JSON.stringify(out))).catch((e) => {
                 "phrase=sponsored&feed_ids=1%2C2",
                 "phrase=promo&feed_ids=1%2C2",
             ],
-            "reloadsBeforeExpiry": 0,
-            "reloadsAfterExpiry": 1,
+            "m2Timers": 0,
+            "reloadsBeforeDismiss": 0,
+            "reloadsAfterDismiss": 1,
         }
         assert out["compose"] == {
             "composeInFlight": {

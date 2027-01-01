@@ -133,31 +133,6 @@ class _PgConnection:
         self._conn.close()
 
 
-def _pg_connect():
-    try:
-        import psycopg
-    except ImportError as exc:
-        raise RuntimeError(
-            "PostgreSQL mode requires the psycopg package: "
-            "pip install 'feedecho[postgres]'"
-        ) from exc
-    conn = psycopg.connect(
-        settings.DATABASE_URL,
-        row_factory=psycopg.rows.dict_row,
-        # Pin the session timezone to UTC at the handshake itself (not via a
-        # post-connect SET, which runs inside psycopg3's implicit transaction
-        # and reverts to the server default on any ROLLBACK, leaving later
-        # statements on the same connection skewed).
-        options="-c timezone=UTC",
-    )
-    # Postgres's CURRENT_TIMESTAMP/NOW() resolve in the session/server
-    # timezone before being cast into our naive TIMESTAMP columns (unlike
-    # sqlite's CURRENT_TIMESTAMP, which is always UTC) — without this, a
-    # non-UTC server timezone silently skews every stored timestamp
-    # relative to as_utc_naive()/timestamp_str()'s UTC assumption.
-    return conn
-
-
 _PG_KEEPALIVE_DEFAULTS = {
     "keepalives": 1,
     "keepalives_idle": 30,

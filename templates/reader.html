@@ -279,8 +279,8 @@
   </section>
 </div>
 
-<dialog id="reader-shortcuts" class="reader-shortcuts">
-  <h2>Keyboard shortcuts</h2>
+<dialog id="reader-shortcuts" class="reader-shortcuts" aria-labelledby="shortcuts-dialog-title">
+  <h2 id="shortcuts-dialog-title">Keyboard shortcuts</h2>
   <p class="reader-shortcuts-toggle">
     <label class="checkbox-label">
       <input type="checkbox" id="reader-shortcuts-enabled" checked onchange="readerToggleShortcuts(this.checked)">
@@ -376,7 +376,7 @@
       <button type="button" class="btn-sm" id="compose-queue-btn" onclick="readerSubmitCompose(document.getElementById('reader-compose-form'), true)">Add to queue</button>
       <button type="submit" class="btn-sm btn-primary" id="compose-submit-btn">Post now</button>
     </div>
-    <div id="compose-results" class="compose-results" style="display: none;"></div>
+    <div id="compose-results" class="compose-results" role="status" aria-live="polite" style="display: none;"></div>
   </form>
 </dialog>
 

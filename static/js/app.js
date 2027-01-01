@@ -3,6 +3,33 @@
 // Store original row HTML for cancelEdit; avoids XSS from inline HTML serialization
 const editState = new Map();
 
+// Shared screen-reader live announcer backed by persistent regions in base.html
+// (WCAG 2.2 SC 4.1.3, Technique ARIA22 & ARIA19). Clearing non-empty text
+// briefly before writing ensures NVDA, JAWS, and VoiceOver announce repeat
+// messages reliably without shifting focus.
+const _announceTimers = { polite: null, assertive: null };
+
+function announceStatus(message, priority = 'polite') {
+    const text = String(message == null ? '' : message).trim();
+    if (!text) return;
+    const level = priority === 'assertive' ? 'assertive' : 'polite';
+    const el = document.getElementById(level === 'assertive' ? 'fe-live-assertive' : 'fe-live-polite');
+    if (!el) return;
+    if (_announceTimers[level] !== null) {
+        clearTimeout(_announceTimers[level]);
+        _announceTimers[level] = null;
+    }
+    if (el.textContent) {
+        el.textContent = '';
+        _announceTimers[level] = setTimeout(() => {
+            _announceTimers[level] = null;
+            el.textContent = text;
+        }, 50);
+    } else {
+        el.textContent = text;
+    }
+}
+
 // Inline status feedback (replaces blocking alert() dialogs): renders the
 // outcome next to the triggering button in a polite live region so screen
 // readers announce it, and the text stays re-readable and styleable.
@@ -78,6 +105,74 @@ async function withBusy(btn, fn, options) {
             if (savedNodes) btn.replaceChildren(...savedNodes);
             else btn.textContent = originalText;
         }
+    }
+}
+
+// Shared modal <dialog> opener: tracks each dialog's triggering element in a
+// WeakMap, binds a single `close` listener per dialog, and restores focus only
+// when the opener is still connected to the DOM (WCAG 2.2 SC 2.4.3).
+const _dialogOpeners = new WeakMap();
+const _dialogCloseBound = new WeakSet();
+
+function openModalDialog(dlg, opener = null) {
+    if (!dlg) return;
+    let trigger = opener || null;
+    if (!trigger && typeof document !== 'undefined') {
+        const active = document.activeElement;
+        const insideDialog = active && typeof dlg.contains === 'function' && dlg.contains(active);
+        if (active && active !== document.body && !insideDialog) {
+            trigger = active;
+        }
+    }
+    if (trigger) {
+        _dialogOpeners.set(dlg, trigger);
+    } else if (!dlg.open) {
+        _dialogOpeners.delete(dlg);
+    }
+    if (!_dialogCloseBound.has(dlg) && typeof dlg.addEventListener === 'function') {
+        _dialogCloseBound.add(dlg);
+        dlg.addEventListener('close', () => {
+            const savedOpener = _dialogOpeners.get(dlg);
+            _dialogOpeners.delete(dlg);
+            if (savedOpener && savedOpener.isConnected && typeof savedOpener.focus === 'function') {
+                savedOpener.focus();
+            }
+        });
+    }
+    if (!dlg.open && typeof dlg.showModal === 'function') {
+        dlg.showModal();
+    }
+}
+
+// Shared DOM-removal helper: if `el` currently holds keyboard focus (or
+// contains `document.activeElement`), moves focus to `nextFocusTarget` (an
+// Element or callback returning an Element) after removing `el` so focus does
+// not fall back to `<body>` (WCAG 2.2 SC 2.4.3).
+function removeElementRestoringFocus(el, nextFocusTarget) {
+    if (!el) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocus = Boolean(
+        active && (
+            active === el
+            || (typeof el.contains === 'function' && el.contains(active))
+        )
+    );
+    if (typeof el.remove === 'function') {
+        el.remove();
+    }
+    if (!hadFocus) return;
+    const target = typeof nextFocusTarget === 'function' ? nextFocusTarget() : nextFocusTarget;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+        if (
+            typeof target.tabIndex === 'number'
+            && target.tabIndex < 0
+            && typeof target.hasAttribute === 'function'
+            && !target.hasAttribute('tabindex')
+            && typeof target.setAttribute === 'function'
+        ) {
+            target.setAttribute('tabindex', '-1');
+        }
+        target.focus();
     }
 }
 
@@ -742,7 +837,15 @@ function removeFeedMuteChip(feedId, kwToRemove, btnEl) {
     }
     if (chip) {
         const wrap = chip.parentElement;
-        chip.remove();
+        const siblings = wrap && typeof wrap.querySelectorAll === 'function'
+            ? Array.from(wrap.querySelectorAll('.mute-chip'))
+            : [];
+        const idx = siblings.indexOf(chip);
+        const adjacentChip = (idx >= 0 && (siblings[idx + 1] || siblings[idx - 1])) || null;
+        const nextFocus = (adjacentChip && typeof adjacentChip.querySelector === 'function'
+            ? adjacentChip.querySelector('.btn-chip-remove')
+            : null) || input;
+        removeElementRestoringFocus(chip, nextFocus);
         if (wrap && wrap.classList.contains('mute-chips') && !wrap.querySelector('.mute-chip')) {
             wrap.remove();
         }
@@ -2748,7 +2851,7 @@ function readerOpenSaveSearch(query) {
         nameInput.value = suggested.slice(0, 60) || 'My Search';
     }
 
-    dlg.showModal();
+    openModalDialog(dlg);
     nameInput?.focus();
 }
 
@@ -2806,7 +2909,7 @@ function readerOpenManageSearch(btn, promptDelete = false) {
     if (confirmWrap) confirmWrap.hidden = !promptDelete;
     if (confirmName) confirmName.textContent = searchName;
 
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     if (promptDelete) {
         document.getElementById('manage-search-delete-confirm-btn')?.focus();
     } else {
@@ -2946,7 +3049,7 @@ function readerOpenMute(itemId, defaultTitle = '') {
     const input = document.getElementById('mute-phrase-input');
     if (input) input.value = phrase;
 
-    dlg.showModal();
+    openModalDialog(dlg);
     input?.focus();
 }
 
@@ -3034,7 +3137,7 @@ async function readerOpenCompose(itemId) {
     } catch (e) {}
 
     readerUpdateComposeCounters();
-    dlg.showModal();
+    openModalDialog(dlg);
 
     try {
         const resp = await fetch(`/api/reader/${itemId}/compose`);
@@ -3177,6 +3280,7 @@ async function readerSubmitCompose(form, isEnqueue = false) {
 
             resultsContainer.style.display = 'flex';
             let anyFailed = false;
+            const summaryParts = [];
 
             data.results.forEach((res) => {
                 const itemDiv = document.createElement('div');
@@ -3184,12 +3288,20 @@ async function readerSubmitCompose(form, isEnqueue = false) {
                 const destLabel = res.destination;
                 if (res.success) {
                     itemDiv.textContent = `✓ ${destLabel}: posted successfully` + (res.post_url ? ' (view in History)' : '');
+                    summaryParts.push(`${destLabel}: posted successfully`);
                 } else {
                     anyFailed = true;
-                    itemDiv.textContent = `✗ ${destLabel}: ${res.error_message || 'failed'}`;
+                    itemDiv.setAttribute('role', 'alert');
+                    const errMsg = res.error_message || 'failed';
+                    itemDiv.textContent = `✗ ${destLabel}: ${errMsg}`;
+                    summaryParts.push(`${destLabel}: ${errMsg}`);
                 }
                 resultsContainer.appendChild(itemDiv);
             });
+
+            if (summaryParts.length) {
+                announceStatus(summaryParts.join('; '), anyFailed ? 'assertive' : 'polite');
+            }
 
             if (!anyFailed) {
                 setTimeout(() => {
@@ -3225,7 +3337,26 @@ async function queuePostNow(postId, btn) {
                 || (typeof document.querySelector === 'function'
                     ? document.querySelector('.queue-page .data-table-wrapper, .data-table-wrapper')
                     : null);
-            if (row) row.remove();
+            const visibleRows = tbody && typeof tbody.querySelectorAll === 'function'
+                ? Array.from(tbody.querySelectorAll('tr')).filter((r) => !r.hidden)
+                : [];
+            const rowIdx = row ? visibleRows.indexOf(row) : -1;
+            const findRowAction = (tr) => (tr && typeof tr.querySelector === 'function'
+                ? tr.querySelector('.action-cell button:not(:disabled), button:not(:disabled)')
+                : null);
+            let nextFocus = null;
+            if (rowIdx >= 0) {
+                for (let i = rowIdx + 1; i < visibleRows.length && !nextFocus; i += 1) {
+                    nextFocus = findRowAction(visibleRows[i]);
+                }
+                for (let i = rowIdx - 1; i >= 0 && !nextFocus; i -= 1) {
+                    nextFocus = findRowAction(visibleRows[i]);
+                }
+            }
+            if (!nextFocus && typeof document.querySelector === 'function') {
+                nextFocus = document.querySelector('.queue-page h1, main h1, h1');
+            }
+            if (row) removeElementRestoringFocus(row, nextFocus);
             if (tbody || tableWrapper) {
                 const remaining = tbody && typeof tbody.querySelectorAll === 'function'
                     ? tbody.querySelectorAll('tr').length
@@ -3278,8 +3409,6 @@ function showQueueBanner(message, isError = false) {
     el.textContent = message;
     el.hidden = false;
 }
-
-let _queueEditOpener = null;
 
 function _pad2(n) {
     return String(n).padStart(2, '0');
@@ -3523,26 +3652,43 @@ function updateQueueEditPreview() {
 
     const isDraft = form && form.dataset.postStatus === 'draft';
     const rawVal = (localInput.value || '').trim();
+    const invalidMsg = 'Select a valid local date and time.';
     if (!rawVal) {
         utcInput.value = '';
         if (isDraft) {
-            if (preview) preview.textContent = 'Leave blank to keep as draft';
+            if (preview) {
+                preview.removeAttribute('role');
+                preview.setAttribute('aria-live', 'polite');
+                preview.textContent = 'Leave blank to keep as draft';
+            }
             return true;
         }
-        if (preview) preview.textContent = 'Select a valid local date and time.';
+        if (preview) {
+            preview.setAttribute('role', 'alert');
+            preview.setAttribute('aria-live', 'assertive');
+            preview.textContent = invalidMsg;
+        }
+        announceStatus(invalidMsg, 'assertive');
         return false;
     }
 
     const d = _parseDatetimeLocal(rawVal);
     if (!d) {
         utcInput.value = '';
-        if (preview) preview.textContent = 'Select a valid local date and time.';
+        if (preview) {
+            preview.setAttribute('role', 'alert');
+            preview.setAttribute('aria-live', 'assertive');
+            preview.textContent = invalidMsg;
+        }
+        announceStatus(invalidMsg, 'assertive');
         return false;
     }
     const utcStr = _dateToUtcSql(d);
     utcInput.value = utcStr;
     const locales = (navigator.languages && navigator.languages.length) ? navigator.languages : undefined;
     if (preview) {
+        preview.removeAttribute('role');
+        preview.setAttribute('aria-live', 'polite');
         preview.textContent = `Local: ${d.toLocaleString(locales)} · UTC: ${utcStr} UTC`;
     }
     return true;
@@ -3553,7 +3699,6 @@ function openQueueEdit(postId, btn) {
     const dlg = document.getElementById('queue-edit-dialog');
     const form = document.getElementById('queue-edit-form');
     if (!row || !dlg || !form) return;
-    _queueEditOpener = btn || null;
 
     const status = row.dataset.status || 'queued';
     const isFailed = status === 'failed';
@@ -3619,7 +3764,7 @@ function openQueueEdit(postId, btn) {
     }
     updateQueueEditCounter();
     updateQueueEditPreview();
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     if (contentEl) contentEl.focus();
 }
 
@@ -4021,15 +4166,6 @@ function initQueuePage() {
     if (editContentEl) {
         editContentEl.addEventListener('input', updateQueueEditCounter);
     }
-    const editDlg = document.getElementById('queue-edit-dialog');
-    if (editDlg) {
-        editDlg.addEventListener('close', () => {
-            if (_queueEditOpener && typeof _queueEditOpener.focus === 'function') {
-                _queueEditOpener.focus();
-            }
-            _queueEditOpener = null;
-        });
-    }
 
     // Filter tabs & destination filter dropdown
     document.querySelectorAll('.queue-status-tab').forEach((tab) => {
@@ -4215,14 +4351,15 @@ document.addEventListener('change', (e) => {
     }
 });
 
-// Transient toast (role=status) for overlay actions whose dialog has closed.
+// Transient toast for overlay actions whose dialog has closed; announced via
+// the shared polite live region so screen readers always receive the update.
 function readerToast(text) {
     document.querySelector('.reader-toast')?.remove();
     const toast = document.createElement('div');
     toast.className = 'reader-toast';
-    toast.setAttribute('role', 'status');
     toast.textContent = text;
     document.body.appendChild(toast);
+    announceStatus(text, 'polite');
     setTimeout(() => toast.remove(), 4000);
 }
 
@@ -4279,7 +4416,7 @@ function readerShowShortcuts() {
     const d = document.getElementById('reader-shortcuts');
     if (!d) return;
     readerApplyShortcuts();
-    if (d.open) d.close(); else d.showModal();
+    if (d.open) d.close(); else openModalDialog(d);
 }
 
 document.addEventListener('keydown', (e) => {
@@ -4373,101 +4510,152 @@ function readerToggleDensity() {
     readerApplyDensity();
 }
 
-// ── Reader mark-all-read undo ────────────────────────────────────────────────
-function readerUndoToast(ids) {
-    const toast = document.createElement('div');
-    toast.className = 'reader-undo-toast';
-    toast.setAttribute('role', 'status');
-    toast.appendChild(document.createTextNode('Marked as read'));
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = 'Undo';
-    btn.onclick = () => readerUndo(ids);
-    toast.appendChild(btn);
-    document.body.appendChild(toast);
-    readerSyncDrawerViewport();
-    setTimeout(() => { toast.remove(); sessionStorage.removeItem('feedecho-reader-undo'); }, 5000);
-}
-
-let _readerMuteToastEl = null;
-let _readerMuteReloadTimer = null;
+// ── Reader persistent dismissible Undo banner (WCAG 2.2 SC 2.2.1) ────────────
+let _readerUndoBanner = null;
 let _readerMutePending = [];
 let _readerMuteGen = 0;
 
-function readerMuteUndoToast(phrase, feedIds) {
-    _readerMuteGen += 1;
-    const myGen = _readerMuteGen;
-    _readerMutePending.push({ phrase, feedIds: feedIds || [] });
-    if (_readerMuteReloadTimer !== null) {
-        clearTimeout(_readerMuteReloadTimer);
-        _readerMuteReloadTimer = null;
+function readerDismissUndoBanner(options = {}) {
+    const clearStorage = options.clearStorage !== false;
+    const runOnDismiss = options.runOnDismiss !== false;
+    if (clearStorage) {
+        try { sessionStorage.removeItem('feedecho-reader-undo'); } catch (e) {}
     }
-    if (_readerMuteToastEl) {
-        _readerMuteToastEl.remove();
-        _readerMuteToastEl = null;
+    const current = _readerUndoBanner;
+    _readerUndoBanner = null;
+    if (!current) return false;
+    current.el.remove();
+    if (runOnDismiss && typeof current.onDismiss === 'function') {
+        current.onDismiss();
     }
-    const toast = document.createElement('div');
-    toast.className = 'reader-undo-toast';
-    toast.setAttribute('role', 'status');
-    const count = _readerMutePending.length;
-    const label = count === 1 ? `Muted "${phrase}"` : `Muted ${count} phrases`;
-    toast.appendChild(document.createTextNode(label));
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = 'Undo';
-    let undone = false;
-    btn.onclick = async () => {
-        if (undone || btn.disabled) return;
-        undone = true;
-        btn.disabled = true;
-        const batch = _readerMutePending.slice();
+    return true;
+}
+
+function readerShowUndoBanner({ message, undoLabel = 'Undo', onUndo, onDismiss }) {
+    if (_readerUndoBanner) {
+        readerDismissUndoBanner({ clearStorage: false, runOnDismiss: false });
+    }
+    document.querySelectorAll('.reader-undo-toast').forEach((el) => el.remove());
+
+    const banner = document.createElement('div');
+    banner.className = 'reader-undo-toast';
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-label', 'Undo action');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'reader-undo-toast-msg';
+    msgSpan.textContent = message;
+    banner.appendChild(msgSpan);
+
+    const actions = document.createElement('div');
+    actions.className = 'reader-undo-toast-actions';
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'reader-undo-toast-undo';
+    undoBtn.textContent = undoLabel;
+    undoBtn.onclick = () => {
+        if (undoBtn.disabled) return;
+        return onUndo(undoBtn, banner);
+    };
+    actions.appendChild(undoBtn);
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'reader-undo-toast-dismiss';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss undo notification');
+    dismissBtn.onclick = () => {
+        readerDismissUndoBanner();
+    };
+    actions.appendChild(dismissBtn);
+
+    banner.appendChild(actions);
+    document.body.appendChild(banner);
+    _readerUndoBanner = { el: banner, onDismiss: onDismiss || null };
+    readerSyncDrawerViewport();
+    announceStatus(`${message}. Press Undo to revert or Dismiss to close.`, 'polite');
+    return banner;
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+    if (!_readerUndoBanner) return;
+    if (document.querySelector('dialog[open]')) return;
+    const aside = document.getElementById('reader-feeds-sidebar') || document.querySelector('.reader-feeds');
+    if (typeof readerDrawerIsMobile === 'function' && readerDrawerIsMobile() && aside && aside.classList.contains('open')) return;
+    e.preventDefault();
+    readerDismissUndoBanner();
+});
+
+function readerUndoToast(ids) {
+    if (_readerMutePending.length) {
         _readerMutePending = [];
         _readerMuteGen += 1;
-        const undoGen = _readerMuteGen;
-        if (_readerMuteReloadTimer !== null) {
-            clearTimeout(_readerMuteReloadTimer);
-            _readerMuteReloadTimer = null;
-        }
-        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
-        toast.remove();
-        let failed = 0;
-        for (const entry of batch) {
-            try {
-                const resp = await fetch('/api/reader/unmute', {
-                    method: 'POST',
-                    body: new URLSearchParams({
-                        phrase: entry.phrase,
-                        feed_ids: (entry.feedIds || []).join(','),
-                    }),
-                });
-                if (!resp || !resp.ok) failed += 1;
-            } catch (e) {
-                failed += 1;
+    }
+    return readerShowUndoBanner({
+        message: 'Marked as read',
+        onUndo: (btn) => {
+            btn.disabled = true;
+            readerDismissUndoBanner({ runOnDismiss: false });
+            return readerUndo(ids);
+        },
+    });
+}
+
+function readerMuteUndoToast(phrase, feedIds) {
+    _readerMuteGen += 1;
+    _readerMutePending.push({ phrase, feedIds: feedIds || [] });
+    try { sessionStorage.removeItem('feedecho-reader-undo'); } catch (e) {}
+    const count = _readerMutePending.length;
+    const label = count === 1 ? `Muted "${phrase}"` : `Muted ${count} phrases`;
+    let undone = false;
+    return readerShowUndoBanner({
+        message: label,
+        onUndo: async (btn) => {
+            if (undone || btn.disabled) return;
+            undone = true;
+            btn.disabled = true;
+            const batch = _readerMutePending.slice();
+            _readerMutePending = [];
+            _readerMuteGen += 1;
+            const undoGen = _readerMuteGen;
+            readerDismissUndoBanner({ runOnDismiss: false });
+            let failed = 0;
+            for (const entry of batch) {
+                try {
+                    const resp = await fetch('/api/reader/unmute', {
+                        method: 'POST',
+                        body: new URLSearchParams({
+                            phrase: entry.phrase,
+                            feed_ids: (entry.feedIds || []).join(','),
+                        }),
+                    });
+                    if (!resp || !resp.ok) failed += 1;
+                } catch (e) {
+                    failed += 1;
+                }
             }
-        }
-        if (failed > 0 && typeof showStatus === 'function') {
-            showStatus(
-                document.querySelector('.reader') || document.body,
-                `Failed to undo ${failed} mute${failed === 1 ? '' : 's'}.`,
-                'error'
-            );
-        }
-        if (_readerMuteGen === undoGen && failed === 0) {
-            reloadPreservingScroll();
-        }
-    };
-    toast.appendChild(btn);
-    document.body.appendChild(toast);
-    _readerMuteToastEl = toast;
-    readerSyncDrawerViewport();
-    _readerMuteReloadTimer = setTimeout(() => {
-        if (_readerMuteGen !== myGen) return;
-        _readerMuteReloadTimer = null;
-        _readerMutePending = [];
-        if (_readerMuteToastEl === toast) _readerMuteToastEl = null;
-        toast.remove();
-        if (!undone) reloadPreservingScroll();
-    }, 6000);
+            if (failed > 0 && typeof showStatus === 'function') {
+                showStatus(
+                    document.querySelector('.reader') || document.body,
+                    `Failed to undo ${failed} mute${failed === 1 ? '' : 's'}.`,
+                    'error'
+                );
+            }
+            if (_readerMuteGen === undoGen && failed === 0) {
+                reloadPreservingScroll();
+            }
+        },
+        onDismiss: () => {
+            const hadPending = _readerMutePending.length > 0;
+            _readerMutePending = [];
+            _readerMuteGen += 1;
+            if (!undone && hadPending) {
+                reloadPreservingScroll();
+            }
+        },
+    });
 }
 
 async function readerUndo(ids) {
@@ -4647,7 +4835,7 @@ function readerOpenAddFeed() {
     const form = document.getElementById('reader-add-feed-form');
     if (form) form.reset();
     _readerShowDialogError(document.getElementById('reader-add-feed-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg);
     document.getElementById('reader-add-feed-name')?.focus();
 }
 
@@ -4702,7 +4890,7 @@ function readerOpenAddFolder() {
     const form = document.getElementById('reader-add-folder-form');
     if (form) form.reset();
     _readerShowDialogError(document.getElementById('reader-add-folder-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg);
     document.getElementById('reader-add-folder-name')?.focus();
 }
 
@@ -4752,7 +4940,7 @@ function readerOpenRenameFolder(btn) {
     if (idInput) idInput.value = folderId;
     if (nameInput) nameInput.value = folderName;
     _readerShowDialogError(document.getElementById('reader-rename-folder-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     nameInput?.focus();
     nameInput?.select();
 }
@@ -4808,7 +4996,7 @@ function readerOpenMoveFeed(btn) {
     if (subtitle) subtitle.textContent = feedName;
     if (folderSelect) folderSelect.value = folderId;
     _readerShowDialogError(document.getElementById('reader-move-feed-error'), '');
-    dlg.showModal();
+    openModalDialog(dlg, btn);
     folderSelect?.focus();
 }
 
@@ -5061,6 +5249,7 @@ function readerShowNewPill(n) {
     }
     pill.textContent = `${n} new — Load`;
     readerSyncDrawerViewport();
+    announceStatus(`${n} new ${n === 1 ? 'article' : 'articles'} available`, 'polite');
 }
 
 // ── Reader keyset load-more ──────────────────────────────────────────────────
@@ -5084,11 +5273,19 @@ async function readerLoadMore(btn) {
         temp.innerHTML = html.trim();
         const fragment = temp.content;
         const newEntries = fragment.querySelectorAll('.reader-entry');
+        const loadMoreWrap = btn.closest('.reader-load-more-wrap');
         if (!newEntries.length) {
-            btn.closest('.reader-load-more-wrap')?.remove();
+            const existingSummaries = list.querySelectorAll('.reader-entry summary');
+            const lastSummary = existingSummaries.length
+                ? existingSummaries[existingSummaries.length - 1]
+                : null;
+            removeElementRestoringFocus(loadMoreWrap, lastSummary);
+            announceStatus('All articles loaded. No more items.', 'polite');
             return;
         }
 
+        const firstNewSummary = newEntries[0].querySelector('summary');
+        const loadedCount = newEntries.length;
         list.appendChild(fragment);
 
         // Keyset pagination next cursor from X-Next-Cursor response header
@@ -5100,8 +5297,15 @@ async function readerLoadMore(btn) {
             btn.setAttribute('href', nextUrl.pathname + nextUrl.search);
             btn.classList.remove('is-loading');
             btn.textContent = origText;
+            const active = document.activeElement;
+            const hadFocus = active === btn || (loadMoreWrap && typeof loadMoreWrap.contains === 'function' && loadMoreWrap.contains(active));
+            if (hadFocus && firstNewSummary && firstNewSummary.isConnected && typeof firstNewSummary.focus === 'function') {
+                firstNewSummary.focus();
+            }
+            announceStatus(`Loaded ${loadedCount} more ${loadedCount === 1 ? 'article' : 'articles'}.`, 'polite');
         } else {
-            btn.closest('.reader-load-more-wrap')?.remove();
+            removeElementRestoringFocus(loadMoreWrap, firstNewSummary);
+            announceStatus(`Loaded ${loadedCount} more ${loadedCount === 1 ? 'article' : 'articles'}. All articles loaded.`, 'polite');
         }
 
         // Hydrate timestamps and trigger auto-read if active
@@ -5131,10 +5335,10 @@ async function readerLoadMore(btn) {
     if (raw) {
         try {
             const undo = JSON.parse(raw);
-            if (Date.now() - undo.at > 5000) {
-                sessionStorage.removeItem('feedecho-reader-undo');
-            } else {
+            if (Array.isArray(undo.ids) && undo.ids.length) {
                 readerUndoToast(undo.ids);
+            } else {
+                sessionStorage.removeItem('feedecho-reader-undo');
             }
         } catch (e) {
             sessionStorage.removeItem('feedecho-reader-undo');
@@ -5475,7 +5679,7 @@ async function readerOpenManageModal() {
     const dlg = document.getElementById('reader-manage-dialog');
     if (!dlg) return;
     _readerManageDirty = false;
-    if (!dlg.open) dlg.showModal();
+    openModalDialog(dlg);
     const container = document.getElementById('reader-manage-feeds-body');
     if (!container) return;
     container.innerHTML = '<p class="hint mb-0">Loading feeds&hellip;</p>';

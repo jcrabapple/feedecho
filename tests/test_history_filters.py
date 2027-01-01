@@ -241,3 +241,132 @@ class TestFilterEdgeCases:
         assert "Other Tenant Feed" not in unfiltered
         targeted = client.get("/history?feed=4&account=mastodon:2").text
         assert "Other Tenant Post" not in targeted
+
+
+class TestHistoryQueryPlansAndDeduplication:
+    """Verify dropdown EXISTS deduplication and deferred destination joins."""
+
+    def test_dropdowns_dedupe_multiple_echoes_and_mask_webhooks(self, client, temp_db):
+        """Multiple echoes sharing a feed/destination appear once; webhook tokens stay masked."""
+        _seed(user_id=1)
+        with get_db() as db:
+            db.execute(
+                "INSERT INTO webhook_accounts (name, url, user_id) VALUES (?, ?, ?)",
+                ("Secret Hook", "https://hooks.example.com/notify?token=supersecret", 1),
+            )
+            # Second echo for feed 2 -> webhook 1, plus an unused echo with no posted_items.
+            db.execute(
+                "INSERT INTO echoes (feed_id, destination_type, destination_id, template, user_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (2, "webhook", 1, "{{ title }}", 1),
+            )
+            db.execute(
+                "INSERT INTO echoes (feed_id, destination_type, destination_id, template, user_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (3, "mastodon", 1, "{{ title }}", 1),
+            )
+            db.execute(
+                "INSERT INTO posted_items (echo_id, item_id, item_title, item_url, status) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (4, "item-wh-1", "Webhook Delivery", "https://example.com/wh", "failed"),
+            )
+            db.execute(
+                "INSERT INTO posted_items (echo_id, item_id, item_title, item_url, status) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (4, "item-wh-2", "Webhook Delivery 2", "https://example.com/wh2", "gave_up"),
+            )
+
+        body = client.get("/history").text
+        # Feed 1 and Feed 2 each appear once in the feed dropdown; Silent Feed (unused echo) stays out.
+        assert body.count('<option value="1">Alpha Feed</option>') == 1
+        assert body.count('<option value="2">Beta Feed</option>') == 1
+        assert "Silent Feed" not in body
+        # Mastodon 1 (shared by echoes 1 & 2) and Webhook 1 appear once each.
+        assert body.count('value="mastodon:1"') == 1
+        assert body.count('value="webhook:1"') == 1
+        # Webhook path and query-string secret must be masked to origin only.
+        assert "supersecret" not in body
+        assert "/notify" not in body
+        assert "https://hooks.example.com" in body
+
+        # Failure triage view returns both failed and gave_up rows and still populates dropdowns.
+        failed_body = client.get("/history?status=failed_all").text
+        assert "Webhook Delivery" in failed_body
+        assert "Webhook Delivery 2" in failed_body
+        assert "Alpha to Mastodon" not in failed_body
+        assert "Alpha Feed" in failed_body
+        assert 'value="webhook:1"' in failed_body
+
+    def test_sqlite_query_plans_avoid_full_history_join_fanout(self, temp_db):
+        """EXPLAIN QUERY PLAN confirms EXISTS on idx_posted_items_echo and deferred page joins."""
+        import app as app_module
+
+        _seed(user_id=1)
+        with get_db() as db:
+            feed_plan = [
+                dict(r)
+                for r in db.execute(
+                    f"EXPLAIN QUERY PLAN {app_module._HISTORY_FEED_OPTIONS_SQL}", (1,)
+                ).fetchall()
+            ]
+            dest_plan = [
+                dict(r)
+                for r in db.execute(
+                    f"EXPLAIN QUERY PLAN {app_module._HISTORY_DESTINATION_OPTIONS_SQL}", (1,)
+                ).fetchall()
+            ]
+            main_desc_sql = app_module._history_posts_sql("e.user_id = ?")
+            main_desc_plan = [
+                dict(r)
+                for r in db.execute(f"EXPLAIN QUERY PLAN {main_desc_sql}", (1, 51)).fetchall()
+            ]
+            main_asc_sql = app_module._history_posts_sql("e.user_id = ?", ascending=True)
+            main_asc_plan = [
+                dict(r)
+                for r in db.execute(f"EXPLAIN QUERY PLAN {main_asc_sql}", (1, 51)).fetchall()
+            ]
+
+        feed_details = [r["detail"] for r in feed_plan]
+        assert any("CORRELATED" in d for d in feed_details), feed_details
+        assert any("idx_posted_items_echo" in d for d in feed_details), feed_details
+
+        # destination_rows must deduplicate in active_dests using EXISTS before any LEFT-JOIN.
+        dest_cte_ids = {
+            r["id"] for r in dest_plan if "active_dests" in r["detail"]
+        }
+        assert dest_cte_ids, dest_plan
+        dest_details = [r["detail"] for r in dest_plan]
+        assert any("CORRELATED" in d for d in dest_details), dest_details
+        assert any("idx_posted_items_echo" in d for d in dest_details), dest_details
+        # No destination LEFT-JOIN may execute inside the active_dests CTE.
+        for row in dest_plan:
+            if row["parent"] in dest_cte_ids:
+                assert "LEFT-JOIN" not in row["detail"], dest_plan
+
+        # Main posts queries (DESC and ASC) must bound rows in `page` CTE via
+        # idx_posted_items_posted_at_id before any destination LEFT-JOIN.
+        for plan in (main_desc_plan, main_asc_plan):
+            page_cte_ids = {r["id"] for r in plan if "page" in r["detail"]}
+            assert page_cte_ids, plan
+            page_children = [r["detail"] for r in plan if r["parent"] in page_cte_ids]
+            assert any("idx_posted_items_posted_at_id" in d for d in page_children), plan
+            assert all("LEFT-JOIN" not in d for d in page_children), plan
+            outer_details = [r["detail"] for r in plan if r["parent"] == 0]
+            assert sum("LEFT-JOIN" in d for d in outer_details) == 10, plan
+
+    def test_rewritten_queries_translate_cleanly_for_postgres(self, monkeypatch):
+        """All rewritten SQL statements use ? placeholders compatible with database.qmark."""
+        import app as app_module
+        import database
+
+        monkeypatch.setattr(database, "dialect", lambda: "postgres")
+        for sql, expected_placeholders in (
+            (app_module._HISTORY_FEED_OPTIONS_SQL, 1),
+            (app_module._HISTORY_DESTINATION_OPTIONS_SQL, 1),
+            (app_module._history_posts_sql("e.user_id = ?"), 2),
+            (app_module._history_posts_sql("e.user_id = ?", ascending=True), 2),
+        ):
+            translated = database.qmark(sql)
+            assert "?" not in translated
+            assert translated.count("%s") == expected_placeholders
+

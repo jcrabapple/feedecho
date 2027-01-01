@@ -3804,6 +3804,64 @@ _HISTORY_DESTINATION_JOINS_SQL = """
             LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
             LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id"""
 
+_HISTORY_FEED_OPTIONS_SQL = """
+            SELECT DISTINCT f.id as id, f.name as name
+            FROM echoes e
+            JOIN feeds f ON e.feed_id = f.id
+            WHERE e.user_id = ?
+              AND EXISTS (
+                  SELECT 1 FROM posted_items pi WHERE pi.echo_id = e.id
+              )
+            ORDER BY f.name
+        """
+
+_HISTORY_DESTINATION_OPTIONS_SQL = f"""
+            WITH active_dests AS (
+                SELECT DISTINCT e.user_id, e.destination_type, e.destination_id
+                FROM echoes e
+                WHERE e.user_id = ?
+                  AND EXISTS (
+                      SELECT 1 FROM posted_items pi WHERE pi.echo_id = e.id
+                  )
+            )
+            SELECT e.destination_type as destination_type,
+                   e.destination_id as destination_id,
+                   {_HISTORY_ACCOUNT_LABEL_SQL} as account_name
+            FROM active_dests e
+            {_HISTORY_DESTINATION_JOINS_SQL}
+            ORDER BY 3
+        """
+
+
+def _history_posts_sql(where_sql: str, *, ascending: bool = False) -> str:
+    """Build the paginated /history query with destination joins deferred past LIMIT."""
+    if ascending:
+        inner_order = "pi.posted_at ASC NULLS FIRST, pi.id ASC"
+        outer_order = "e.posted_at ASC NULLS FIRST, e.id ASC"
+    else:
+        inner_order = "pi.posted_at DESC NULLS LAST, pi.id DESC"
+        outer_order = "e.posted_at DESC NULLS LAST, e.id DESC"
+    return f"""
+        WITH page AS (
+            SELECT pi.*, f.name as feed_name,
+                   e.user_id as user_id,
+                   e.destination_type as destination_type,
+                   e.destination_id as destination_id
+            FROM posted_items pi
+            JOIN echoes e ON pi.echo_id = e.id
+            JOIN feeds f ON e.feed_id = f.id
+            WHERE {where_sql}
+            ORDER BY {inner_order}
+            LIMIT ?
+        )
+        SELECT e.*,
+               {_HISTORY_ACCOUNT_LABEL_SQL} as account_name,
+               {_HISTORY_ACCOUNT_INSTANCE_SQL} as instance
+        FROM page e
+        {_HISTORY_DESTINATION_JOINS_SQL}
+        ORDER BY {outer_order}
+    """
+
 
 def _filter_int(value: str) -> int | None:
     """A query-string integer, or None when the value is not one.
@@ -4047,15 +4105,6 @@ def history_page(
             params.append(f"{date_to_filter} 23:59:59.999999")
 
     base_where_sql = " AND ".join(where)
-    base_select = f"""
-        SELECT pi.*, f.name as feed_name, e.destination_type as destination_type,
-               {_HISTORY_ACCOUNT_LABEL_SQL} as account_name,
-               {_HISTORY_ACCOUNT_INSTANCE_SQL} as instance
-        FROM posted_items pi
-        JOIN echoes e ON pi.echo_id = e.id
-        JOIN feeds f ON e.feed_id = f.id
-        {_HISTORY_DESTINATION_JOINS_SQL}
-    """
 
     with get_db() as db:
         total_count = db.execute(
@@ -4071,24 +4120,14 @@ def history_page(
         if after_cursor is not None:
             ks_sql, ks_params = _history_keyset_after(*after_cursor)
             raw_posts = db.execute(
-                f"""
-                {base_select}
-                WHERE {base_where_sql} AND {ks_sql}
-                ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
-                LIMIT ?
-                """,
+                _history_posts_sql(f"{base_where_sql} AND {ks_sql}"),
                 tuple(params + ks_params + [HISTORY_PAGE_SIZE + 1]),
             ).fetchall()
             posts = list(raw_posts[:HISTORY_PAGE_SIZE])
         elif before_cursor is not None:
             ks_sql, ks_params = _history_keyset_before(*before_cursor)
             raw_posts = db.execute(
-                f"""
-                {base_select}
-                WHERE {base_where_sql} AND {ks_sql}
-                ORDER BY pi.posted_at IS NOT NULL, pi.posted_at ASC, pi.id ASC
-                LIMIT ?
-                """,
+                _history_posts_sql(f"{base_where_sql} AND {ks_sql}", ascending=True),
                 tuple(params + ks_params + [HISTORY_PAGE_SIZE + 1]),
             ).fetchall()
             has_earlier = len(raw_posts) > HISTORY_PAGE_SIZE
@@ -4096,23 +4135,13 @@ def history_page(
             # If stepping backward landed short of a full page at the top, fall back to page 1.
             if not has_earlier and len(posts) < HISTORY_PAGE_SIZE and total_count > len(posts):
                 raw_posts = db.execute(
-                    f"""
-                    {base_select}
-                    WHERE {base_where_sql}
-                    ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
-                    LIMIT ?
-                    """,
+                    _history_posts_sql(base_where_sql),
                     tuple(params + [HISTORY_PAGE_SIZE + 1]),
                 ).fetchall()
                 posts = list(raw_posts[:HISTORY_PAGE_SIZE])
         else:
             raw_posts = db.execute(
-                f"""
-                {base_select}
-                WHERE {base_where_sql}
-                ORDER BY pi.posted_at IS NULL, pi.posted_at DESC, pi.id DESC
-                LIMIT ?
-                """,
+                _history_posts_sql(base_where_sql),
                 tuple(params + [HISTORY_PAGE_SIZE + 1]),
             ).fetchall()
             posts = list(raw_posts[:HISTORY_PAGE_SIZE])
@@ -4147,24 +4176,8 @@ def history_page(
 
         # Webhook URLs can carry a secret query token: mask before render.
         posts = _mask_webhook_urls(posts)
-        feed_options = db.execute("""
-            SELECT DISTINCT f.id as id, f.name as name
-            FROM posted_items pi
-            JOIN echoes e ON pi.echo_id = e.id
-            JOIN feeds f ON e.feed_id = f.id
-            WHERE e.user_id = ?
-            ORDER BY f.name
-        """, (uid,)).fetchall()
-        destination_rows = db.execute(f"""
-            SELECT DISTINCT e.destination_type as destination_type,
-                   e.destination_id as destination_id,
-                   {_HISTORY_ACCOUNT_LABEL_SQL} as account_name
-            FROM posted_items pi
-            JOIN echoes e ON pi.echo_id = e.id
-            {_HISTORY_DESTINATION_JOINS_SQL}
-            WHERE e.user_id = ?
-            ORDER BY 3
-        """, (uid,)).fetchall()
+        feed_options = db.execute(_HISTORY_FEED_OPTIONS_SQL, (uid,)).fetchall()
+        destination_rows = db.execute(_HISTORY_DESTINATION_OPTIONS_SQL, (uid,)).fetchall()
     # A destination that has been disconnected leaves history rows behind with
     # nothing left to join to, so label those by type and id instead of
     # dropping them — otherwise their rows become unfilterable.

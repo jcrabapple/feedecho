@@ -438,6 +438,7 @@ uvicorn.run(
                         "instance": "https://127.0.0.1",
                         "access_token": "tok",
                     },
+                    headers={"Accept": "application/json"},
                     follow_redirects=False,
                 )
             )

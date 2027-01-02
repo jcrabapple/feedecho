@@ -1725,14 +1725,51 @@ def _has_shout_destination(db, uid: int) -> bool:
     return row is not None
 
 
-def _render_accounts_error(
+def _accounts_success_response(request: Request, redirect_url: str):
+    """Return JSON redirect payload for async form submissions, else 303 redirect."""
+    if _wants_json(request):
+        return JSONResponse({"ok": True, "redirect": redirect_url})
+    return RedirectResponse(url=redirect_url, status_code=303)
+
+
+def _destination_health_map(db, uid: int) -> dict[tuple[str, int], dict]:
+    """Aggregate failed/gave_up delivery counts and latest error per destination."""
+    rows = db.execute(
+        """
+        SELECT e.destination_type,
+               e.destination_id,
+               pi.error_message,
+               pi.posted_at
+          FROM posted_items pi
+          JOIN echoes e ON pi.echo_id = e.id
+         WHERE e.user_id = ?
+           AND pi.status IN ('failed', 'gave_up')
+         ORDER BY pi.posted_at DESC NULLS LAST, pi.id DESC
+        """,
+        (uid,),
+    ).fetchall()
+    health: dict[tuple[str, int], dict] = {}
+    for row in rows:
+        key = (row["destination_type"], row["destination_id"])
+        entry = health.get(key)
+        if entry is None:
+            health[key] = {
+                "failed_count": 1,
+                "latest_error": (row["error_message"] or "").strip() or "Delivery failed.",
+                "latest_failed_at": row["posted_at"],
+            }
+        else:
+            entry["failed_count"] += 1
+    return health
+
+
+def _accounts_page_context(
     request: Request,
-    message: str,
-    status_code: int = 200,
-    show_upgrade: bool = False,
-) -> HTMLResponse:
-    """Render the accounts page with an error banner."""
-    uid = current_user_id(request)
+    uid: int,
+    *,
+    health_filter: str = "all",
+) -> dict:
+    """Build template context shared by GET /accounts and error re-renders."""
     (
         mastodon_accounts,
         email_accounts,
@@ -1747,33 +1784,97 @@ def _render_accounts_error(
     ) = _get_all_accounts(uid)
     smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
     gh_session = _load_github_oauth_session(request, uid)
+    with get_db() as db:
+        feed_count = db.execute(
+            "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
+            (uid,),
+        ).fetchone()["c"]
+        destination_health = _destination_health_map(db, uid)
+
+    grouped = (
+        ("mastodon", mastodon_accounts),
+        ("email", email_accounts),
+        ("bluesky", bluesky_accounts),
+        ("microblog", microblog_accounts),
+        ("matrix", matrix_accounts),
+        ("discord", discord_accounts),
+        ("telegram", telegram_accounts),
+        ("webhook", webhook_accounts),
+        ("github", github_accounts),
+        ("tumblr", tumblr_accounts),
+    )
+    total_destination_count = sum(len(accts) for _, accts in grouped)
+    failing_destination_count = sum(
+        1
+        for dtype, accts in grouped
+        for acct in accts
+        if (dtype, acct["id"]) in destination_health
+    )
+
+    if health_filter == "error":
+        mastodon_accounts = [a for a in mastodon_accounts if ("mastodon", a["id"]) in destination_health]
+        email_accounts = [a for a in email_accounts if ("email", a["id"]) in destination_health]
+        bluesky_accounts = [a for a in bluesky_accounts if ("bluesky", a["id"]) in destination_health]
+        microblog_accounts = [a for a in microblog_accounts if ("microblog", a["id"]) in destination_health]
+        matrix_accounts = [a for a in matrix_accounts if ("matrix", a["id"]) in destination_health]
+        discord_accounts = [a for a in discord_accounts if ("discord", a["id"]) in destination_health]
+        telegram_accounts = [a for a in telegram_accounts if ("telegram", a["id"]) in destination_health]
+        webhook_accounts = [a for a in webhook_accounts if ("webhook", a["id"]) in destination_health]
+        github_accounts = [a for a in github_accounts if ("github", a["id"]) in destination_health]
+        tumblr_accounts = [a for a in tumblr_accounts if ("tumblr", a["id"]) in destination_health]
+
+    return {
+        "mastodon_accounts": mastodon_accounts,
+        "email_accounts": email_accounts,
+        "bluesky_accounts": bluesky_accounts,
+        "microblog_accounts": microblog_accounts,
+        "matrix_accounts": matrix_accounts,
+        "discord_accounts": discord_accounts,
+        "telegram_accounts": telegram_accounts,
+        "webhook_accounts": webhook_accounts,
+        "github_accounts": github_accounts,
+        "tumblr_accounts": tumblr_accounts,
+        "bluesky_oauth_configured": settings.bluesky_oauth_configured(),
+        "bluesky_callback_url": settings.bluesky_callback_url(),
+        "github_oauth_configured": settings.github_oauth_configured(),
+        "github_callback_url": _github_callback_url(request),
+        "github_oauth_pending": gh_session is not None,
+        "github_oauth_login": gh_session["github_login"] if gh_session else "",
+        "tumblr_oauth_configured": settings.tumblr_oauth_configured(),
+        "tumblr_callback_url": _tumblr_callback_url(request),
+        "smtp_configured": bool(smtp_settings.get("smtp_host")),
+        "smtp_settings": smtp_settings,
+        "has_feeds": feed_count > 0,
+        "booster_configured": bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
+        "destination_health": destination_health,
+        "health_filter": health_filter,
+        "total_destination_count": total_destination_count,
+        "failing_destination_count": failing_destination_count,
+    }
+
+
+def _render_accounts_error(
+    request: Request,
+    message: str,
+    status_code: int = 200,
+    show_upgrade: bool = False,
+):
+    """Render the accounts page with an error banner, or JSON for async forms."""
+    if _wants_json(request):
+        json_status = status_code if status_code >= 400 else 400
+        return JSONResponse(
+            {"detail": message, "show_upgrade": bool(show_upgrade)},
+            status_code=json_status,
+        )
+    uid = current_user_id(request)
+    ctx = _accounts_page_context(request, uid)
     return render(
         "accounts.html",
         request,
         status_code=status_code,
-        mastodon_accounts=mastodon_accounts,
-        email_accounts=email_accounts,
-        bluesky_accounts=bluesky_accounts,
-        microblog_accounts=microblog_accounts,
-        matrix_accounts=matrix_accounts,
-        discord_accounts=discord_accounts,
-        telegram_accounts=telegram_accounts,
-        webhook_accounts=webhook_accounts,
-        github_accounts=github_accounts,
-        tumblr_accounts=tumblr_accounts,
-        bluesky_oauth_configured=settings.bluesky_oauth_configured(),
-        bluesky_callback_url=settings.bluesky_callback_url(),
-        github_oauth_configured=settings.github_oauth_configured(),
-        github_callback_url=_github_callback_url(request),
-        github_oauth_pending=gh_session is not None,
-        github_oauth_login=gh_session["github_login"] if gh_session else "",
-        tumblr_oauth_configured=settings.tumblr_oauth_configured(),
-        tumblr_callback_url=_tumblr_callback_url(request),
-        smtp_configured=bool(smtp_settings.get("smtp_host")),
-        smtp_settings=smtp_settings,
-        booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN),
         error=message,
         show_upgrade=show_upgrade,
+        **ctx,
     )
 
 
@@ -3444,51 +3545,11 @@ def save_queue_settings(
 
 
 @app.get("/accounts", response_class=HTMLResponse)
-def accounts_page(request: Request):
+def accounts_page(request: Request, health: str = ""):
     uid = current_user_id(request)
-    (
-        mastodon_accounts,
-        email_accounts,
-        bluesky_accounts,
-        microblog_accounts,
-        matrix_accounts,
-        discord_accounts,
-        telegram_accounts,
-        webhook_accounts,
-        github_accounts,
-        tumblr_accounts,
-    ) = _get_all_accounts(uid)
-    smtp_settings = _get_smtp_settings(mask_password=True, user_id=uid)
-    smtp_configured = bool(smtp_settings.get("smtp_host"))
-    gh_session = _load_github_oauth_session(request, uid)
-    with get_db() as db:
-        feed_count = db.execute(
-            "SELECT COUNT(*) AS c FROM feeds WHERE deleted_at IS NULL AND user_id = ?",
-            (uid,),
-        ).fetchone()["c"]
-    return render("accounts.html", request,
-                  mastodon_accounts=mastodon_accounts,
-                  email_accounts=email_accounts,
-                  bluesky_accounts=bluesky_accounts,
-                  microblog_accounts=microblog_accounts,
-                  matrix_accounts=matrix_accounts,
-                  discord_accounts=discord_accounts,
-                  telegram_accounts=telegram_accounts,
-                  webhook_accounts=webhook_accounts,
-                  github_accounts=github_accounts,
-                  tumblr_accounts=tumblr_accounts,
-                  bluesky_oauth_configured=settings.bluesky_oauth_configured(),
-                  bluesky_callback_url=settings.bluesky_callback_url(),
-                  github_oauth_configured=settings.github_oauth_configured(),
-                  github_callback_url=_github_callback_url(request),
-                  github_oauth_pending=gh_session is not None,
-                  github_oauth_login=gh_session["github_login"] if gh_session else "",
-                  tumblr_oauth_configured=settings.tumblr_oauth_configured(),
-                  tumblr_callback_url=_tumblr_callback_url(request),
-                  smtp_configured=smtp_configured,
-                  smtp_settings=smtp_settings,
-                  has_feeds=feed_count > 0,
-                  booster_configured=bool(settings.BOOSTER_URL and settings.BOOSTER_TOKEN))
+    health_filter = "error" if (health or "").strip().lower() == "error" else "all"
+    ctx = _accounts_page_context(request, uid, health_filter=health_filter)
+    return render("accounts.html", request, **ctx)
 
 
 def _echoes_page_context(db, uid: int) -> dict:
@@ -5515,7 +5576,18 @@ def add_account(
     access_token: str = Form(...),
 ):
     uid = current_user_id(request)
-    instance = validate_url(instance)
+    instance = instance.strip().rstrip("/")
+    if instance and "://" not in instance:
+        instance = f"https://{instance}"
+    try:
+        instance = validate_url(instance)
+    except HTTPException:
+        return _render_accounts_error(
+            request,
+            f"{_display_instance(instance)} isn't a usable Mastodon instance. "
+            "Check the URL (for example https://dmv.community) and try again.",
+            status_code=400,
+        )
     with get_db() as db:
         # Cap NEW rows only: re-adding an existing account is an upsert that
         # changes nothing the cap measures.
@@ -5539,7 +5611,7 @@ def add_account(
             """,
             (name, username or name, instance, security.encrypt_secret(access_token), uid),
         )
-    return RedirectResponse(url="/accounts", status_code=303)
+    return _accounts_success_response(request, "/accounts")
 
 
 @app.post("/api/accounts/{account_id}/test")
@@ -5626,7 +5698,30 @@ def add_email_account(
             " ON CONFLICT(user_id, email) DO UPDATE SET name = excluded.name",
             (name, email, uid),
         )
-    return RedirectResponse(url="/accounts?status=email_added", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=email_added")
+
+
+@app.post("/api/email-accounts/{account_id}/test")
+def test_email_account(request: Request, account_id: int):
+    uid = current_user_id(request)
+    with get_db() as db:
+        account = db.execute(
+            "SELECT * FROM email_accounts WHERE id = ? AND user_id = ?",
+            (account_id, uid),
+        ).fetchone()
+    if not account:
+        raise HTTPException(status_code=404, detail="Email account not found")
+    if settings.MULTI:
+        if _check_and_record_smtp_test(auth._client_ip(request)):
+            return {
+                "success": False,
+                "message": "Too many test attempts. Please wait before trying again.",
+            }
+    success, message = test_smtp_connection(account["email"], user_id=uid)
+    if not success and settings.MULTI:
+        logger.info("SMTP test failed for user %s email account %s: %s", uid, account_id, message)
+        message = "SMTP connection failed. Check the server settings and try again."
+    return {"success": success, "message": message}
 
 
 @app.post("/api/email-accounts/{account_id}/delete")
@@ -5723,7 +5818,7 @@ def add_bluesky_account(
                 uid,
             ),
         )
-    return RedirectResponse(url="/accounts?status=bluesky_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=bluesky_connected")
 
 
 @app.post("/api/bluesky-accounts/{account_id}/test")
@@ -5894,7 +5989,7 @@ def add_microblog_account(
                 """,
                 (blog["name"], blog["uid"], security.encrypt_secret(token), uid),
             )
-    return RedirectResponse(url="/accounts?status=microblog_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=microblog_connected")
 
 
 @app.post("/api/microblog-accounts/{account_id}/test")
@@ -6014,7 +6109,7 @@ def add_matrix_account(
                 uid,
             ),
         )
-    return RedirectResponse(url="/accounts?status=matrix_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=matrix_connected")
 
 
 @app.post("/api/matrix-accounts/{account_id}/test")
@@ -6120,7 +6215,7 @@ def add_discord_account(
             (display_name, security.encrypt_secret(info["webhook_url"]),
              webhook_url_hash, info["channel_id"], uid),
         )
-    return RedirectResponse(url="/accounts?status=discord_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=discord_connected")
 
 
 @app.post("/api/discord-accounts/{account_id}/test")
@@ -6209,7 +6304,7 @@ def add_telegram_account(
             (display_name, security.encrypt_secret(info["bot_token"]),
              info["chat_id"], uid),
         )
-    return RedirectResponse(url="/accounts?status=telegram_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=telegram_connected")
 
 
 @app.post("/api/telegram-accounts/{account_id}/test")
@@ -6345,7 +6440,7 @@ def add_webhook_account(
             """,
             (display_name, url, dump_headers(headers), body_for_sql, uid),
         )
-    return RedirectResponse(url="/accounts?status=webhook_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=webhook_connected")
 
 
 @app.post("/api/webhook-accounts/{account_id}/test")
@@ -6502,7 +6597,7 @@ def add_github_account(
                 committer_name.strip()[:100], committer_email.strip()[:200], uid,
             ),
         )
-    return RedirectResponse(url="/accounts?status=github_connected", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=github_connected")
 
 
 @app.post("/api/github-accounts/{account_id}/test")
@@ -6840,7 +6935,7 @@ def rotate_account_credentials(
                 (final_url, final_headers, account_id, uid),
             )
 
-    return RedirectResponse(url="/accounts?status=updated", status_code=303)
+    return _accounts_success_response(request, "/accounts?status=updated")
 
 
 # ── API: Settings ───────────────────────────────────────────────────────────

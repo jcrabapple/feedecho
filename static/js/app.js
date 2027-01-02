@@ -3963,6 +3963,13 @@ function queueRefreshCountsAndFilters(updateUrl = false) {
         history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
     }
 
+    document.querySelectorAll('form.queue-cadence-form').forEach((form) => {
+        const retFilter = form.querySelector('input[name="return_filter"]');
+        if (retFilter) retFilter.value = filterStatus && filterStatus !== 'all' ? filterStatus : '';
+        const retDest = form.querySelector('input[name="return_dest"]');
+        if (retDest) retDest.value = filterDest || '';
+    });
+
     queueSyncSelectionUI();
 }
 
@@ -4152,6 +4159,7 @@ function initQueuePage() {
         const url = new URL(window.location.href);
         if (url.searchParams.get('status') === 'saved') {
             url.searchParams.delete('status');
+            url.searchParams.delete('saved_dest');
             history.replaceState(null, '', url.pathname + (url.search || '') + (url.hash || ''));
         }
     }
@@ -4216,9 +4224,10 @@ function initQueuePage() {
         });
     });
 
-    // Cadence forms (IANA timezone + weekdays + active hours)
+    // Cadence forms (IANA timezone + weekdays + active hours + async save)
     const detectedBrowserTz = _detectBrowserTimeZone();
     document.querySelectorAll('form.queue-cadence-form').forEach((form) => {
+        const intervalInput = form.querySelector('input[name="queue_interval_minutes"]');
         const tzInput = form.querySelector('input[name="tz_offset_minutes"]');
         const tzSelect = form.querySelector('select[name="timezone"]');
         const tzDetectedEl = form.querySelector('.queue-cadence-tz-detected');
@@ -4226,9 +4235,17 @@ function initQueuePage() {
         const startInput = form.querySelector('input[name="active_start"]');
         const endInput = form.querySelector('input[name="active_end"]');
         const previewEl = form.querySelector('.queue-cadence-preview');
+        const dirtyBadge = form.querySelector('.queue-cadence-dirty-badge');
+        const statusEl = form.querySelector('.queue-cadence-status');
+        const errorEl = form.querySelector('.queue-cadence-error');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const saveLabelEl = form.querySelector('.queue-cadence-save-label');
+        const destLabel = (form.dataset.destLabel || form.querySelector('.queue-cadence-dest strong')?.textContent || 'destination').trim();
         const utcWindow = (form.dataset.utcWindow || '').trim();
         const savedTz = (form.dataset.timezone || '').trim();
         const tzOffset = new Date().getTimezoneOffset();
+
+        form.noValidate = true;
 
         if (tzInput) tzInput.value = String(tzOffset);
         let usedDetectedTz = false;
@@ -4267,6 +4284,63 @@ function initQueuePage() {
 
         const dayCheckboxes = Array.from(form.querySelectorAll('input[name="active_days"]'));
 
+        const getSnapshot = () => {
+            const on = enabledBox ? Boolean(enabledBox.checked) : false;
+            return JSON.stringify({
+                interval: intervalInput ? intervalInput.value.trim() : '',
+                timezone: tzSelect ? tzSelect.value : '',
+                enabled: on,
+                start: on && startInput ? startInput.value.trim() : '',
+                end: on && endInput ? endInput.value.trim() : '',
+                days: dayCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value).sort().join(','),
+            });
+        };
+
+        const clearFieldErrors = () => {
+            form.querySelectorAll('[aria-invalid="true"]').forEach((el) => {
+                el.removeAttribute('aria-invalid');
+            });
+        };
+
+        const showRowError = (message) => {
+            if (statusEl) {
+                statusEl.hidden = true;
+                statusEl.textContent = '';
+            }
+            if (errorEl) {
+                errorEl.textContent = message;
+                errorEl.hidden = false;
+            }
+            clearFieldErrors();
+            const lower = (message || '').toLowerCase();
+            let focusTarget = errorEl;
+            if (lower.includes('interval') && intervalInput) {
+                intervalInput.setAttribute('aria-invalid', 'true');
+                focusTarget = intervalInput;
+            } else if (lower.includes('timezone') && tzSelect) {
+                tzSelect.setAttribute('aria-invalid', 'true');
+                focusTarget = tzSelect;
+            } else if (lower.includes('active hours')) {
+                const hhmmRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+                const startBad = startInput && !startInput.disabled && !hhmmRe.test((startInput.value || '').trim());
+                const endBad = endInput && !endInput.disabled && !hhmmRe.test((endInput.value || '').trim());
+                if (startBad) startInput.setAttribute('aria-invalid', 'true');
+                if (endBad) endInput.setAttribute('aria-invalid', 'true');
+                if (!startBad && !endBad) {
+                    if (startInput && !startInput.disabled) startInput.setAttribute('aria-invalid', 'true');
+                    if (endInput && !endInput.disabled) endInput.setAttribute('aria-invalid', 'true');
+                }
+                focusTarget = (startBad ? startInput : (endBad ? endInput : (startInput && !startInput.disabled ? startInput : errorEl)));
+            } else if ((lower.includes('weekday') || lower.includes('active_days')) && dayCheckboxes.length > 0) {
+                const group = form.querySelector('.queue-weekday-group');
+                if (group) group.setAttribute('aria-invalid', 'true');
+                focusTarget = dayCheckboxes[0];
+            }
+            if (focusTarget && typeof focusTarget.focus === 'function') {
+                focusTarget.focus();
+            }
+        };
+
         const syncState = () => {
             const curOffset = new Date().getTimezoneOffset();
             if (tzInput) tzInput.value = String(curOffset);
@@ -4304,15 +4378,44 @@ function initQueuePage() {
         };
 
         syncState();
-        if (enabledBox) enabledBox.addEventListener('change', syncState);
-        if (tzSelect) tzSelect.addEventListener('change', syncState);
+        form._feSavedSnapshot = getSnapshot();
+
+        const updateDirtyState = () => {
+            const isDirty = getSnapshot() !== form._feSavedSnapshot;
+            form.classList.toggle('is-dirty', isDirty);
+            if (dirtyBadge) dirtyBadge.hidden = !isDirty;
+            if (isDirty && statusEl) {
+                statusEl.hidden = true;
+                statusEl.textContent = '';
+            }
+        };
+
+        updateDirtyState();
+
+        if (form.dataset.cadenceBound === '1') return;
+        form.dataset.cadenceBound = '1';
+
+        const onFieldChange = (e) => {
+            if (e && e.target && e.target.getAttribute && e.target.getAttribute('aria-invalid') === 'true') {
+                e.target.removeAttribute('aria-invalid');
+            }
+            syncState();
+            updateDirtyState();
+        };
+
+        if (intervalInput) {
+            intervalInput.addEventListener('input', onFieldChange);
+            intervalInput.addEventListener('change', onFieldChange);
+        }
+        if (enabledBox) enabledBox.addEventListener('change', onFieldChange);
+        if (tzSelect) tzSelect.addEventListener('change', onFieldChange);
         if (startInput) {
-            startInput.addEventListener('input', syncState);
-            startInput.addEventListener('change', syncState);
+            startInput.addEventListener('input', onFieldChange);
+            startInput.addEventListener('change', onFieldChange);
         }
         if (endInput) {
-            endInput.addEventListener('input', syncState);
-            endInput.addEventListener('change', syncState);
+            endInput.addEventListener('input', onFieldChange);
+            endInput.addEventListener('change', onFieldChange);
         }
         dayCheckboxes.forEach((cb) => {
             cb.addEventListener('change', () => {
@@ -4320,11 +4423,124 @@ function initQueuePage() {
                 if (!dayCheckboxes.some((other) => other.checked)) {
                     cb.checked = true;
                 }
+                const group = form.querySelector('.queue-weekday-group');
+                if (group) group.removeAttribute('aria-invalid');
                 syncState();
+                updateDirtyState();
             });
         });
-        form.addEventListener('submit', syncState);
+
+        let inFlight = false;
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (inFlight) return;
+            syncState();
+            inFlight = true;
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.setAttribute('aria-busy', 'true');
+            }
+            if (saveLabelEl) saveLabelEl.textContent = 'Saving…';
+
+            try {
+                const resp = await fetch(form.action, {
+                    method: 'POST',
+                    body: new FormData(form),
+                    headers: { Accept: 'application/json' },
+                });
+                const data = await parseActionResponse(resp);
+                if (!resp.ok || !data || !data.success) {
+                    showRowError(getActionErrorMessage(resp, data, 'Failed to save cadence settings'));
+                    return;
+                }
+
+                // Update form attributes and inputs from persisted backend JSON payload.
+                const nextWindow = (data.queue_active_hours || '').trim();
+                const nextTz = (data.timezone || '').trim();
+                const nextDaysCsv = (data.active_days || '1,2,3,4,5,6,7').trim();
+                form.dataset.utcWindow = nextWindow;
+                form.dataset.timezone = nextTz;
+                form.dataset.activeDays = nextDaysCsv;
+
+                if (intervalInput && data.queue_interval_minutes !== undefined && data.queue_interval_minutes !== null) {
+                    intervalInput.value = String(data.queue_interval_minutes);
+                }
+                if (nextTz) {
+                    usedDetectedTz = false;
+                    if (tzDetectedEl) tzDetectedEl.hidden = true;
+                    if (tzSelect) tzSelect.value = nextTz;
+                }
+                const savedWinMatch = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(nextWindow);
+                if (savedWinMatch) {
+                    if (enabledBox) enabledBox.checked = true;
+                    if (nextTz) {
+                        if (startInput) startInput.value = savedWinMatch[1];
+                        if (endInput) endInput.value = savedWinMatch[2];
+                    } else {
+                        const curOff = new Date().getTimezoneOffset();
+                        if (startInput) startInput.value = _utcHmToLocal(savedWinMatch[1], curOff);
+                        if (endInput) endInput.value = _utcHmToLocal(savedWinMatch[2], curOff);
+                    }
+                } else {
+                    if (enabledBox) enabledBox.checked = false;
+                }
+                const savedDaySet = new Set(nextDaysCsv.split(',').map((s) => s.trim()).filter(Boolean));
+                if (savedDaySet.size > 0) {
+                    dayCheckboxes.forEach((cb) => {
+                        cb.checked = savedDaySet.has(cb.value);
+                    });
+                }
+
+                clearFieldErrors();
+                if (errorEl) {
+                    errorEl.hidden = true;
+                    errorEl.textContent = '';
+                }
+                syncState();
+                form._feSavedSnapshot = getSnapshot();
+                updateDirtyState();
+
+                if (statusEl) {
+                    statusEl.textContent = '';
+                    const icon = document.createElement('span');
+                    icon.className = 'queue-cadence-saved-icon';
+                    icon.setAttribute('aria-hidden', 'true');
+                    icon.textContent = '✓';
+                    statusEl.appendChild(icon);
+                    statusEl.appendChild(document.createTextNode(' Saved just now'));
+                    const sr = document.createElement('span');
+                    sr.className = 'sr-only';
+                    sr.textContent = ` for ${destLabel}`;
+                    statusEl.appendChild(sr);
+                    statusEl.hidden = false;
+                }
+                showQueueBanner(`Saved cadence for ${destLabel}.`);
+            } catch (e) {
+                showRowError('Request failed: ' + (e && e.message ? e.message : 'Network error'));
+            } finally {
+                inFlight = false;
+                if (submitBtn) {
+                    submitBtn.disabled = false;
+                    submitBtn.removeAttribute('aria-busy');
+                }
+                if (saveLabelEl) saveLabelEl.textContent = 'Save';
+                const panel = document.getElementById('cadence');
+                if (submitBtn && panel && (!document.activeElement || !panel.contains(document.activeElement))) {
+                    submitBtn.focus();
+                }
+            }
+        });
     });
+
+    if (!window.__feQueueBeforeUnloadBound) {
+        window.__feQueueBeforeUnloadBound = true;
+        window.addEventListener('beforeunload', (event) => {
+            if (document.querySelector('form.queue-cadence-form.is-dirty')) {
+                event.preventDefault();
+                event.returnValue = '';
+            }
+        });
+    }
 
     const openCadenceFromHash = () => {
         if (window.location.hash !== '#cadence') return;

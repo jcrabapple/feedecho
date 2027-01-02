@@ -2893,6 +2893,8 @@ def queue_page(request: Request):
     raw_dest = (request.query_params.get("dest") or "").strip()
     filter_dest = raw_dest if raw_dest in filter_dest_map else ""
     filter_destinations = [{"value": k, "label": v} for k, v in filter_dest_map.items()]
+    raw_saved_dest = (request.query_params.get("saved_dest") or "").strip()
+    saved_dest_label = dest_labels.get(raw_saved_dest, "")
 
     return render(
         "queue.html",
@@ -2904,6 +2906,7 @@ def queue_page(request: Request):
         filter_destinations=filter_destinations,
         filter_status=filter_status,
         filter_dest=filter_dest,
+        saved_dest_label=saved_dest_label,
         common_timezones=_COMMON_TIMEZONES,
         all_timezones=_ALL_SORTED_TIMEZONES,
         weekday_choices=_WEEKDAY_CHOICES,
@@ -3340,6 +3343,8 @@ def save_queue_settings(
     active_days: list[str] = Form(default=[]),
     active_days_present: str = Form(""),
     form_mode: str = Form(""),
+    return_filter: str = Form(""),
+    return_dest: str = Form(""),
 ):
     uid = current_user_id(request)
     dest_key = destination_key.strip()
@@ -3440,7 +3445,14 @@ def save_queue_settings(
             "timezone": stored_tz,
             "active_days": stored_active_days,
         }
-    return RedirectResponse(url="/queue?status=saved", status_code=303)
+    redirect_params: list[tuple[str, str]] = [("status", "saved"), ("saved_dest", dest_key)]
+    clean_filter = return_filter.strip().lower()
+    if clean_filter in ("draft", "queued", "failed", "sending"):
+        redirect_params.append(("filter", clean_filter))
+    clean_dest = return_dest.strip()
+    if clean_dest and clean_dest in valid_dests:
+        redirect_params.append(("dest", clean_dest))
+    return RedirectResponse(url=f"/queue?{urlencode(redirect_params)}#cadence", status_code=303)
 
 
 @app.get("/accounts", response_class=HTMLResponse)

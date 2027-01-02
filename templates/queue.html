@@ -23,12 +23,12 @@
 </div>
 
 {% if request.query_params.get('status') == 'saved' %}
-<div class="flash flash-ok" role="status">Queue cadence settings saved.</div>
+<div class="flash flash-ok" role="status">{% if saved_dest_label %}Saved cadence for {{ saved_dest_label }}.{% else %}Queue cadence settings saved.{% endif %}</div>
 {% endif %}
 <div id="queue-inline-banner" class="flash flash-ok" role="status" hidden></div>
 
 {% if cadence_destinations %}
-<details class="queue-cadence-panel" id="cadence">
+<details class="queue-cadence-panel" id="cadence"{% if request.query_params.get('status') == 'saved' %} open{% endif %}>
     <summary class="queue-cadence-summary">
         <span>Queue Cadence &amp; Active Hours</span>
         <span class="queue-cadence-count">{{ cadence_destinations | length }} active destination{{ '' if (cadence_destinations | length) == 1 else 's' }}</span>
@@ -39,6 +39,7 @@
         {% set _dest_tz = dest.timezone|default('') %}
         {% set _dest_days = dest.active_days|default([1,2,3,4,5,6,7]) %}
         <form method="post" action="/api/queue/settings" class="queue-cadence-form"
+              data-dest-label="{{ dest.label }}"
               data-utc-window="{{ dest.queue_active_hours }}"
               data-timezone="{{ _dest_tz }}"
               data-active-days="{{ dest.active_days_csv|default('1,2,3,4,5,6,7') }}">
@@ -46,8 +47,13 @@
             <input type="hidden" name="tz_offset_minutes" value="0">
             <input type="hidden" name="active_days_present" value="1">
             <input type="hidden" name="form_mode" value="1">
+            <input type="hidden" name="return_filter" value="{{ _filter_status if _filter_status != 'all' else '' }}">
+            <input type="hidden" name="return_dest" value="{{ _filter_dest }}">
             <div class="queue-cadence-dest">
-                <strong>{{ dest.label }}</strong>
+                <div class="queue-cadence-dest-title">
+                    <strong>{{ dest.label }}</strong>
+                    <span class="queue-cadence-dirty-badge" hidden>Unsaved changes</span>
+                </div>
                 <span class="queue-cadence-preview">{% if dest.queue_active_hours %}{% if _dest_tz %}{{ dest.queue_active_hours }} ({{ _dest_tz }}){% else %}UTC window: {{ dest.queue_active_hours }}{% endif %}{% else %}24h (posts any hour){% endif %}</span>
             </div>
             <label class="queue-cadence-field">
@@ -97,7 +103,11 @@
                     {% endfor %}
                 </div>
             </fieldset>
-            <button class="btn-sm btn-primary" type="submit">Save{{ sr_context('cadence for ' ~ dest.label) }}</button>
+            <div class="queue-cadence-actions">
+                <span class="queue-cadence-status" role="status" aria-live="polite" hidden></span>
+                <button class="btn-sm btn-primary queue-cadence-save-btn" type="submit"><span class="queue-cadence-save-label">Save</span>{{ sr_context('cadence for ' ~ dest.label) }}</button>
+            </div>
+            <div class="queue-cadence-error" role="alert" tabindex="-1" hidden></div>
         </form>
         {% endfor %}
     </div>

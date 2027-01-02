@@ -474,11 +474,11 @@ class TestQueueStateControlsAndTimezoneBrowser:
         while time.monotonic() < deadline:
             ready = page.eval(
                 """(() => ({
-                    banner: document.querySelector('.flash.flash-ok[role="status"]')?.textContent || '',
+                    banner: document.getElementById('queue-inline-banner')?.textContent || '',
                     complete: document.readyState === 'complete' && typeof initQueuePage === 'function',
                 }))()"""
             )
-            if "Queue cadence settings saved." in ready["banner"] and ready["complete"]:
+            if "Saved cadence for " in ready["banner"] and ready["complete"]:
                 break
             time.sleep(0.05)
         else:

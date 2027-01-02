@@ -276,7 +276,7 @@ class TestQueueSettingsApi:
             follow_redirects=False,
         )
         assert r_low.status_code == 303
-        assert r_low.headers["location"] == "/queue?status=saved"
+        assert r_low.headers["location"] == "/queue?status=saved&saved_dest=mastodon%3A1#cadence"
         with database.get_db() as db:
             row = db.execute(
                 "SELECT queue_interval_minutes, queue_active_hours FROM queue_settings"
@@ -870,20 +870,20 @@ class TestQueueBrowserPr2a:
         while time.monotonic() < deadline:
             ready_banner = page.eval(
                 "document.readyState === 'complete' && "
-                "(document.querySelector('.flash.flash-ok[role=\"status\"]')?.textContent || '')"
-                ".includes('Queue cadence settings saved.')"
+                "(document.getElementById('queue-inline-banner')?.textContent || '')"
+                ".includes('Saved cadence for ')"
             )
             if ready_banner:
                 break
             time.sleep(0.05)
         else:
-            raise AssertionError("Timed out waiting for saved flash banner after cadence submit")
+            raise AssertionError("Timed out waiting for saved inline banner after cadence submit")
 
         post_save = page.eval(
             """({
                 search: window.location.search,
                 pathname: window.location.pathname,
-                bannerText: document.querySelector('.flash.flash-ok[role="status"]')?.textContent?.trim(),
+                bannerText: document.getElementById('queue-inline-banner')?.textContent?.trim(),
                 bskyInterval: document.querySelector('form.queue-cadence-form input[value="bluesky:1"]').closest('form').querySelector('input[name="queue_interval_minutes"]').value,
                 bskyStart: document.querySelector('form.queue-cadence-form input[value="bluesky:1"]').closest('form').querySelector('input[name="active_start"]').value,
                 bskyEnd: document.querySelector('form.queue-cadence-form input[value="bluesky:1"]').closest('form').querySelector('input[name="active_end"]').value,
@@ -891,7 +891,8 @@ class TestQueueBrowserPr2a:
         )
         assert post_save["pathname"] == "/queue"
         assert post_save["search"] == "", f"status param not stripped from URL: {post_save}"
-        assert post_save["bannerText"] == "Queue cadence settings saved."
+        assert post_save["bannerText"].startswith("Saved cadence for ")
+        assert "Curator Bsky" in post_save["bannerText"]
         assert post_save["bskyInterval"] == "95"
         assert post_save["bskyStart"] == "08:30"
         assert post_save["bskyEnd"] == "20:15"

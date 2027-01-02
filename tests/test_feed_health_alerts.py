@@ -308,3 +308,89 @@ class TestHealthBannersUI:
         assert 'title="Last fetch failed:' not in reader_html
         assert "IndieWeb Weekly is failing to fetch:" in reader_html
         assert 'href="/feeds?health=error"' in reader_html
+
+
+class TestAlertLifecycleEdgeCases:
+    def test_record_feed_failure_falls_back_to_feeds_row_when_count_omitted(
+        self, env, monkeypatch
+    ):
+        database, _, notify, _ = env
+        _seed_feed_and_echo(database)
+        sent = _configure_smtp(database, notify, monkeypatch, threshold=3)
+
+        # Below threshold in feeds table -> no alert
+        with database.get_db() as db:
+            db.execute(
+                "UPDATE feeds SET consecutive_errors = 2, last_error = 'HTTP 502' WHERE id = 1"
+            )
+        notify.record_feed_failure(1)
+        assert sent == []
+
+        # At threshold in feeds table -> reads consecutive_errors and sanitizes last_error
+        with database.get_db() as db:
+            db.execute(
+                """UPDATE feeds
+                      SET consecutive_errors = 3,
+                          last_error = 'HTTP 503 from https://user:secret@indieweb.example/feed.xml'
+                    WHERE id = 1"""
+            )
+        notify.record_feed_failure(1)
+        assert len(sent) == 1
+        assert "3 consecutive checks" in sent[0]["body"]
+        assert "user:secret" not in sent[0]["body"]
+        assert "https://***@indieweb.example/feed.xml" in sent[0]["body"]
+        assert 1 in notify.alerted_feed_ids(1)
+
+    def test_recovery_clears_alert_state_even_when_smtp_unconfigured(
+        self, env, monkeypatch
+    ):
+        database, _, notify, _ = env
+        _seed_feed_and_echo(database)
+        sent = []
+        monkeypatch.setattr(notify, "send_email", lambda **kw: sent.append(kw))
+        monkeypatch.setattr(notify, "get_smtp_settings", lambda user_id=1: None)
+
+        with database.get_db() as db:
+            db.execute(
+                "INSERT INTO settings (user_id, key, value) VALUES (1, 'notify_alerted_echo_1', '2026-12-27 10:00:00')"
+            )
+            db.execute(
+                "INSERT INTO settings (user_id, key, value) VALUES (1, 'notify_alerted_feed_1', '2026-12-27 10:00:00')"
+            )
+
+        notify.record_success(1)
+        notify.record_feed_success(1)
+
+        assert sent == []
+        with database.get_db() as db:
+            rows = db.execute(
+                "SELECT key FROM settings WHERE key IN ('notify_alerted_echo_1', 'notify_alerted_feed_1')"
+            ).fetchall()
+        assert rows == []
+        assert notify.alerted_feed_ids(1) == set()
+
+    def test_missing_owner_handling_for_echoes_and_feeds(
+        self, env, monkeypatch, caplog
+    ):
+        database, _, notify, _ = env
+        sent = _configure_smtp(database, notify, monkeypatch, threshold=1)
+
+        with caplog.at_level("WARNING", logger="feedecho.notify"):
+            notify.record_failure(999, permanent=True, error="boom")
+            notify.record_success(999)
+            notify.record_feed_failure(999, consecutive_errors=5, error="boom")
+            notify.record_feed_success(999)
+
+        assert sent == []
+        with database.get_db() as db:
+            rows = db.execute(
+                "SELECT key FROM settings WHERE key LIKE 'notify_alerted_%'"
+            ).fetchall()
+        assert rows == []
+
+        messages = [rec.getMessage() for rec in caplog.records]
+        assert any("record_failure: echo 999 no longer exists" in m for m in messages)
+        assert any("record_success: echo 999 no longer exists" in m for m in messages)
+        assert any("record_feed_failure: feed 999 no longer exists" in m for m in messages)
+        assert not any("record_feed_success" in m for m in messages)
+

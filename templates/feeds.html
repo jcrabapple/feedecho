@@ -322,12 +322,15 @@
 <section class="utilities-section" aria-label="Feed tools and organization">
     <h2>Tools &amp; Organization</h2>
 
-    <details class="account-section">
+    <details class="account-section"{% if folder_error %} open{% endif %}>
         <summary>
             <span class="account-section-title">Folders</span>
             <span class="account-count{% if folders %} count-active{% endif %}">{{ folders | length if folders else 0 }} folder{{ '' if folders | length == 1 else 's' }}</span>
         </summary>
         <div class="utility-body">
+            {% if folder_error %}
+            <div class="flash flash-error" role="alert">{{ folder_error }}</div>
+            {% endif %}
             <form method="post" action="/api/folders" class="inline-form inline-form--narrow">
                 <label for="new-folder-name" class="sr-only">New folder</label>
                 <input type="text" name="name" id="new-folder-name" placeholder="New folder name…" maxlength="60" required>

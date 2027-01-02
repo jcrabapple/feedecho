@@ -379,3 +379,169 @@ def test_add_feed_and_folder_endpoints_support_json_and_reader_redirect(
     assert r_move.status_code == 303
     assert r_move.headers["location"] == "/reader"
 
+
+_BROWSER_HTML_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+}
+
+
+def test_folder_html_form_errors_redirect_with_inline_alerts(folder_env):
+    with database.get_db() as db:
+        db.execute("INSERT INTO folders (user_id, name, position) VALUES (1, 'News', 1)")
+        db.execute("INSERT INTO folders (user_id, name, position) VALUES (1, 'Tech', 2)")
+        news_id = db.execute("SELECT id FROM folders WHERE name = 'News'").fetchone()["id"]
+
+    client = TestClient(app)
+
+    # 1. Blank create from /feeds redirects to /feeds?folder_error=invalid_name
+    r_blank = client.post(
+        "/api/folders",
+        data={"name": "   "},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_blank.status_code == 303
+    assert r_blank.headers["location"] == "/feeds?folder_error=invalid_name"
+    feeds_page = client.get(r_blank.headers["location"], headers=_BROWSER_HTML_HEADERS)
+    assert feeds_page.status_code == 200
+    assert '<details class="account-section" open>' in feeds_page.text
+    assert 'role="alert">Folder name must be between 1 and 60 characters</div>' in feeds_page.text
+
+    # 2. Duplicate create from /feeds redirects to /feeds?folder_error=duplicate
+    r_dup = client.post(
+        "/api/folders",
+        data={"name": "news"},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_dup.status_code == 303
+    assert r_dup.headers["location"] == "/feeds?folder_error=duplicate"
+    feeds_dup = client.get(r_dup.headers["location"], headers=_BROWSER_HTML_HEADERS)
+    assert feeds_dup.status_code == 200
+    assert 'role="alert">Folder already exists</div>' in feeds_dup.text
+
+    # 3. Duplicate create from /reader?manage=1 redirects back to modal with error
+    r_reader_dup = client.post(
+        "/api/folders",
+        data={"name": "NEWS", "return_to": "/reader?manage=1"},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_reader_dup.status_code == 303
+    assert r_reader_dup.headers["location"] == "/reader?manage=1&folder_error=duplicate"
+    reader_dup = client.get(r_reader_dup.headers["location"], headers=_BROWSER_HTML_HEADERS)
+    assert reader_dup.status_code == 200
+    assert 'role="alert">Folder already exists</div>' in reader_dup.text
+
+    # 4. Empty return_to with next=reader redirects to /reader?manage=1&folder_error=...
+    r_next_reader = client.post(
+        "/api/folders",
+        data={"name": "   ", "next": "reader"},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_next_reader.status_code == 303
+    assert r_next_reader.headers["location"] == "/reader?manage=1&folder_error=invalid_name"
+
+    # 5. Untrusted return_to falls back to /feeds
+    r_evil = client.post(
+        "/api/folders",
+        data={"name": "   ", "return_to": "https://evil.example/phish"},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_evil.status_code == 303
+    assert r_evil.headers["location"] == "/feeds?folder_error=invalid_name"
+
+    # 6. Blank rename from /feeds
+    r_ren_blank = client.post(
+        f"/api/folders/{news_id}/rename",
+        data={"name": "   "},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_ren_blank.status_code == 303
+    assert r_ren_blank.headers["location"] == "/feeds?folder_error=invalid_name"
+
+    # 7. Duplicate rename from /reader?manage=1
+    r_ren_dup = client.post(
+        f"/api/folders/{news_id}/rename",
+        data={"name": "tech", "return_to": "/reader?manage=1"},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_ren_dup.status_code == 303
+    assert r_ren_dup.headers["location"] == "/reader?manage=1&folder_error=duplicate"
+    reader_ren_dup = client.get(r_ren_dup.headers["location"], headers=_BROWSER_HTML_HEADERS)
+    assert reader_ren_dup.status_code == 200
+    assert 'role="alert">Folder already exists</div>' in reader_ren_dup.text
+
+    # 8. Missing folder rename from /reader?manage=1
+    r_ren_missing = client.post(
+        "/api/folders/999999/rename",
+        data={"name": "Valid Name", "return_to": "/reader?manage=1"},
+        headers=_BROWSER_HTML_HEADERS,
+        follow_redirects=False,
+    )
+    assert r_ren_missing.status_code == 303
+    assert r_ren_missing.headers["location"] == "/reader?manage=1&folder_error=not_found"
+    reader_missing = client.get(r_ren_missing.headers["location"], headers=_BROWSER_HTML_HEADERS)
+    assert reader_missing.status_code == 200
+    assert 'role="alert">Folder not found</div>' in reader_missing.text
+
+
+def test_folder_error_query_param_ignores_unknown_values(folder_env):
+    client = TestClient(app)
+
+    r_feeds = client.get(
+        "/feeds?folder_error=<script>alert(1)</script>",
+        headers=_BROWSER_HTML_HEADERS,
+    )
+    assert r_feeds.status_code == 200
+    assert "<script>alert(1)</script>" not in r_feeds.text
+    assert '<details class="account-section" open>' not in r_feeds.text
+
+    r_reader = client.get(
+        "/reader?manage=1&folder_error=untrusted_error_code",
+        headers=_BROWSER_HTML_HEADERS,
+    )
+    assert r_reader.status_code == 200
+    assert "untrusted_error_code" not in r_reader.text
+
+
+@pytest.mark.parametrize("headers", [{"Accept": "application/json"}, {}])
+def test_folder_api_and_default_requests_still_return_http_error_statuses(folder_env, headers):
+    with database.get_db() as db:
+        db.execute("INSERT INTO folders (user_id, name, position) VALUES (1, 'News', 1)")
+        db.execute("INSERT INTO folders (user_id, name, position) VALUES (1, 'Tech', 2)")
+        news_id = db.execute("SELECT id FROM folders WHERE name = 'News'").fetchone()["id"]
+
+    client = TestClient(app)
+
+    r_create_blank = client.post("/api/folders", data={"name": "   "}, headers=headers)
+    assert r_create_blank.status_code == 400
+    assert "detail" in r_create_blank.json()
+
+    r_create_dup = client.post("/api/folders", data={"name": "news"}, headers=headers)
+    assert r_create_dup.status_code == 409
+    assert "detail" in r_create_dup.json()
+
+    r_rename_blank = client.post(
+        f"/api/folders/{news_id}/rename", data={"name": "   "}, headers=headers
+    )
+    assert r_rename_blank.status_code == 400
+    assert "detail" in r_rename_blank.json()
+
+    r_rename_missing = client.post(
+        "/api/folders/999999/rename", data={"name": "Valid"}, headers=headers
+    )
+    assert r_rename_missing.status_code == 404
+    assert "detail" in r_rename_missing.json()
+
+    r_rename_dup = client.post(
+        f"/api/folders/{news_id}/rename", data={"name": "tech"}, headers=headers
+    )
+    assert r_rename_dup.status_code == 409
+    assert "detail" in r_rename_dup.json()
+
+

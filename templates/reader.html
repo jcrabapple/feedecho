@@ -468,6 +468,9 @@
 
   <div class="compose-section">
     <span class="compose-label">Folders</span>
+    {% if folder_error %}
+    <div class="action-status action-status-error" role="alert">{{ folder_error }}</div>
+    {% endif %}
     <form method="post" action="/api/folders" class="inline-form reader-manage-folder-create">
       <input type="hidden" name="return_to" value="/reader?manage=1">
       <label for="reader-new-folder-name" class="sr-only">New folder</label>

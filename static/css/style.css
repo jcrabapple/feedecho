@@ -3394,11 +3394,13 @@ details.account-section > summary:hover { background: var(--surface-light); }
 }
 .reader-feeds-actions {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.35rem;
-    flex-shrink: 0;
+    max-width: 100%;
+    min-width: 0;
 }
-.reader-sidebar-action-btn {
+.reader-feeds-actions .btn-sm {
     padding: 0.2rem 0.5rem;
     font-size: 0.75rem;
     line-height: 1.25;
@@ -3870,7 +3872,14 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     border-radius: var(--radius-sm); box-sizing: border-box;
     color: var(--text); font-weight: 700; font-size: 0.8rem;
     text-transform: uppercase; letter-spacing: 0.04em; text-decoration: none;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    overflow: hidden; white-space: nowrap;
+}
+.reader-folder-label {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .reader-folder-link:hover { background: var(--surface-light); color: var(--primary); text-decoration: none; }
 .reader-folder-link.active { background: var(--primary-wash); color: var(--primary); }
@@ -3896,6 +3905,11 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 }
 .reader-feed-move:hover { color: var(--primary); border-color: var(--primary); background: var(--primary-wash); }
 @media (max-width: 720px) {
+    .reader-feeds-actions .btn-sm {
+        min-height: 44px;
+        min-width: 44px;
+        padding: 0.4rem 0.75rem;
+    }
     .reader-folder-toggle,
     .reader-folder-rename,
     .reader-folder-mark-read,

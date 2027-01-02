@@ -77,7 +77,7 @@
             <button type="button" class="reader-folder-toggle" aria-expanded="true" aria-controls="reader-folder-feeds-{{ fol.id }}" aria-label="Toggle {{ fol.name }} feeds" onclick="readerToggleFolderCollapse({{ fol.id }}, this)">
               <span class="reader-folder-arrow" aria-hidden="true">▾</span>
             </button>
-            <a class="reader-folder-link{% if current_folder == (fol.id | string) %} active{% endif %}" href="/reader?folder={{ fol.id }}&view={{ view }}{% if fulltext %}&fulltext=1{% endif %}"{% if current_folder == (fol.id | string) %} aria-current="page"{% endif %}>{{ fol.name }}</a>
+            <a class="reader-folder-link{% if current_folder == (fol.id | string) %} active{% endif %}" href="/reader?folder={{ fol.id }}&view={{ view }}{% if fulltext %}&fulltext=1{% endif %}"{% if current_folder == (fol.id | string) %} aria-current="page"{% endif %} title="{{ fol.name }}"><span class="reader-folder-label">{{ fol.name }}</span></a>
             <div class="reader-folder-meta">
               {% if fol_unread %}<span class="reader-feed-unread">{{ fol_unread }}</span>{% endif %}
               <button type="button" class="reader-folder-rename"

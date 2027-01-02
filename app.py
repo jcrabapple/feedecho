@@ -4445,24 +4445,33 @@ def _escape_like(term: str) -> str:
     return term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
-def _build_mute_clauses(db, uid: int) -> tuple[list[str], list]:
-    """Load per-feed keyword mutes once and return SQL WHERE clauses + params."""
+def _load_user_mutes(db, uid: int) -> tuple[list[str], list, int]:
+    """Load per-feed keyword mutes once, returning SQL WHERE clauses, params, and unique phrase count."""
     mutes = db.execute(
-        "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1"
+        "SELECT id, read_enabled, mute_keywords FROM feeds WHERE user_id = ? AND deleted_at IS NULL"
         " AND mute_keywords IS NOT NULL AND mute_keywords != ''",
         (uid,),
     ).fetchall()
     clauses: list[str] = []
     params: list = []
+    seen_phrases: set[str] = set()
     for mf in mutes:
         for kw in [k.strip() for k in (mf["mute_keywords"] or "").split(",") if k.strip()]:
-            like = f"%{_escape_like(kw.lower())}%"
-            clauses.append(
-                "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
-                " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
-                " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
-            )
-            params.extend([mf["id"], like, like, like])
+            seen_phrases.add(kw.casefold())
+            if mf["read_enabled"]:
+                like = f"%{_escape_like(kw.lower())}%"
+                clauses.append(
+                    "NOT (i.feed_id = ? AND (LOWER(COALESCE(i.title, '')) LIKE ? ESCAPE '!'"
+                    " OR LOWER(COALESCE(i.content, '')) LIKE ? ESCAPE '!'"
+                    " OR LOWER(COALESCE(i.summary, '')) LIKE ? ESCAPE '!'))"
+                )
+                params.extend([mf["id"], like, like, like])
+    return clauses, params, len(seen_phrases)
+
+
+def _build_mute_clauses(db, uid: int) -> tuple[list[str], list]:
+    """Load per-feed keyword mutes once and return SQL WHERE clauses + params."""
+    clauses, params, _ = _load_user_mutes(db, uid)
     return clauses, params
 
 
@@ -4738,6 +4747,7 @@ def reader_page(
     feeds = []
     total_feeds = 0
     max_item_id = 0
+    muted_phrase_count = 0
     saved_search_counts: dict[int, int] = {}
     has_shout_destinations = False
 
@@ -4824,7 +4834,7 @@ def reader_page(
 
         # Per-feed keyword mutes (NewsBlur "training-lite"): hide items whose
         # title/body match any muted keyword on their feed, at query time.
-        mute_clauses, mute_params = _build_mute_clauses(db, uid)
+        mute_clauses, mute_params, muted_phrase_count = _load_user_mutes(db, uid)
         where.extend(mute_clauses)
         params.extend(mute_params)
 
@@ -5014,11 +5024,24 @@ def reader_page(
         if feed_id is not None
         else None
     )
+    selected_folder = (
+        next((fol for fol in folders if fol["id"] == folder_id), None)
+        if folder_id is not None
+        else None
+    )
+    selected_folder_feed_count = (
+        sum(1 for f in feeds if f["folder_id"] == folder_id)
+        if selected_folder is not None
+        else 0
+    )
     return render(
         "reader.html",
         request,
         feeds=feeds,
         selected_feed=selected_feed,
+        selected_folder=selected_folder,
+        selected_folder_feed_count=selected_folder_feed_count,
+        muted_phrase_count=muted_phrase_count,
         total_feeds=total_feeds,
         folders=folders,
         items=items,
@@ -7175,6 +7198,50 @@ def rename_saved_search(request: Request, search_id: int, name: str = Form(...))
     _saved_search_counts_cache.invalidate(uid)
     if request.headers.get("accept", "").startswith("application/json"):
         return {"success": True, "name": name}
+    return RedirectResponse(url=f"/reader?saved={search_id}", status_code=303)
+
+
+@app.post("/api/saved-searches/{search_id}/update")
+def update_saved_search(
+    request: Request,
+    search_id: int,
+    name: str = Form(...),
+    query: str = Form(...),
+):
+    uid = current_user_id(request)
+    name = " ".join(name.strip().split())
+    query = query.strip()
+    if not (1 <= len(name) <= 60):
+        raise HTTPException(status_code=400, detail="Name must be between 1 and 60 characters")
+    if not query:
+        raise HTTPException(status_code=400, detail="Query cannot be empty")
+    if len(query) > 500:
+        raise HTTPException(status_code=400, detail="Query is too long (max 500 characters)")
+
+    with get_db() as db:
+        _require_reader(db, uid)
+        row = db.execute(
+            "SELECT id FROM saved_searches WHERE id = ? AND user_id = ?",
+            (search_id, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Saved search not found")
+
+        dup = db.execute(
+            "SELECT id FROM saved_searches WHERE user_id = ? AND LOWER(name) = ? AND id != ?",
+            (uid, name.lower(), search_id),
+        ).fetchone()
+        if dup:
+            raise HTTPException(status_code=409, detail="Saved search with this name already exists")
+
+        db.execute(
+            "UPDATE saved_searches SET name = ?, query = ? WHERE id = ? AND user_id = ?",
+            (name, query, search_id, uid),
+        )
+
+    _saved_search_counts_cache.invalidate(uid)
+    if request.headers.get("accept", "").startswith("application/json"):
+        return {"success": True, "id": search_id, "name": name, "query": query}
     return RedirectResponse(url=f"/reader?saved={search_id}", status_code=303)
 
 
@@ -9357,6 +9424,102 @@ def reader_unmute(
     # Saved-search counts apply mute keywords, so an unmute changes them
     _saved_search_counts_cache.invalidate(uid)
     return {"success": True, "phrase": phrase, "count": count}
+
+
+@app.get("/api/reader/mutes")
+def reader_list_mutes(request: Request):
+    """Aggregate active mute_keywords across the user's non-deleted feeds."""
+    uid = current_user_id(request)
+    with get_db() as db:
+        _require_reader(db, uid)
+        rows = db.execute(
+            "SELECT id, name, read_enabled, mute_keywords FROM feeds"
+            " WHERE user_id = ? AND deleted_at IS NULL"
+            " ORDER BY name",
+            (uid,),
+        ).fetchall()
+
+    phrase_map: dict[str, dict] = {}
+    read_feeds = []
+    for f in rows:
+        if f["read_enabled"]:
+            read_feeds.append({"id": f["id"], "name": f["name"]})
+        raw = f["mute_keywords"] or ""
+        seen_in_feed: set[str] = set()
+        for part in raw.split(","):
+            kw = part.strip()
+            if not kw:
+                continue
+            key = kw.casefold()
+            if key in seen_in_feed:
+                continue
+            seen_in_feed.add(key)
+            entry = phrase_map.get(key)
+            if entry is None:
+                entry = {"phrase": kw, "feeds": [], "feed_ids": []}
+                phrase_map[key] = entry
+            entry["feeds"].append({"id": f["id"], "name": f["name"]})
+            entry["feed_ids"].append(f["id"])
+
+    mutes = sorted(phrase_map.values(), key=lambda m: m["phrase"].casefold())
+    return {"mutes": mutes, "read_feeds": read_feeds}
+
+
+@app.post("/api/reader/mutes")
+def reader_add_mute(
+    request: Request,
+    phrase: str = Form(...),
+    scope: str = Form("all"),
+    feed_id: str = Form(""),
+):
+    """Add a muted phrase across all read-enabled feeds or a specific feed."""
+    uid = current_user_id(request)
+    phrase = phrase.strip()
+    if not phrase or len(phrase) > 60:
+        raise HTTPException(status_code=400, detail="Phrase must be between 1 and 60 characters")
+    if "," in phrase:
+        raise HTTPException(status_code=400, detail="Phrase cannot contain commas")
+    if scope not in ("feed", "all"):
+        raise HTTPException(status_code=400, detail="Invalid scope (must be 'feed' or 'all')")
+
+    target_feed_id = _filter_int(feed_id) if scope == "feed" else None
+    if scope == "feed" and target_feed_id is None:
+        raise HTTPException(status_code=400, detail="Please select a feed")
+
+    with get_db() as db:
+        _require_reader(db, uid)
+        if scope == "feed":
+            target_feeds = db.execute(
+                "SELECT id, mute_keywords FROM feeds WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+                (target_feed_id, uid),
+            ).fetchall()
+            if not target_feeds:
+                raise HTTPException(status_code=404, detail="Feed not found")
+        else:
+            target_feeds = db.execute(
+                "SELECT id, mute_keywords FROM feeds WHERE user_id = ? AND read_enabled = 1 AND deleted_at IS NULL",
+                (uid,),
+            ).fetchall()
+
+        affected_feed_ids = []
+        for tf in target_feeds:
+            existing = [k.strip() for k in (tf["mute_keywords"] or "").split(",") if k.strip()]
+            if not any(k.casefold() == phrase.casefold() for k in existing):
+                existing.append(phrase)
+                new_kw_str = ", ".join(existing)
+                db.execute(
+                    "UPDATE feeds SET mute_keywords = ? WHERE id = ? AND user_id = ?",
+                    (new_kw_str, tf["id"], uid),
+                )
+                affected_feed_ids.append(tf["id"])
+
+    _saved_search_counts_cache.invalidate(uid)
+    return {
+        "success": True,
+        "phrase": phrase,
+        "scope": scope,
+        "affected_feed_ids": affected_feed_ids,
+    }
 
 
 @app.get("/api/reader/new-count")

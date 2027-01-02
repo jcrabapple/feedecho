@@ -2951,6 +2951,9 @@ async function readerSubmitRenameSearch(form) {
     if (isButtonBusy(btn)) return false;
     const searchId = document.getElementById('manage-search-id-input')?.value || '';
     const name = (document.getElementById('manage-search-name-input')?.value || '').trim();
+    const queryEl = document.getElementById('manage-search-query-display');
+    const hasQueryField = Boolean(queryEl);
+    const query = hasQueryField ? (queryEl.value || '').trim() : '';
 
     if (!searchId) return false;
     if (errBox) {
@@ -2964,18 +2967,41 @@ async function readerSubmitRenameSearch(form) {
         }
         return false;
     }
+    if (hasQueryField) {
+        if (!query) {
+            if (errBox) {
+                errBox.textContent = 'Query cannot be empty';
+                errBox.hidden = false;
+            }
+            return false;
+        }
+        if (query.length > 500) {
+            if (errBox) {
+                errBox.textContent = 'Query is too long (max 500 characters)';
+                errBox.hidden = false;
+            }
+            return false;
+        }
+    }
+
+    const endpoint = hasQueryField
+        ? `/api/saved-searches/${encodeURIComponent(searchId)}/update`
+        : `/api/saved-searches/${encodeURIComponent(searchId)}/rename`;
+    const body = hasQueryField
+        ? new URLSearchParams({ name, query })
+        : new URLSearchParams({ name });
 
     await withBusy(btn, async () => {
         try {
-            const resp = await fetch(`/api/saved-searches/${encodeURIComponent(searchId)}/rename`, {
+            const resp = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Accept': 'application/json' },
-                body: new URLSearchParams({ name }),
+                body,
             });
             const data = await resp.json();
             if (!resp.ok) {
                 if (errBox) {
-                    errBox.textContent = readerExtractErrorDetail(data, 'Failed to rename saved search');
+                    errBox.textContent = readerExtractErrorDetail(data, 'Failed to update saved search');
                     errBox.hidden = false;
                 }
                 return;
@@ -4531,7 +4557,7 @@ function readerDismissUndoBanner(options = {}) {
     return true;
 }
 
-function readerShowUndoBanner({ message, undoLabel = 'Undo', onUndo, onDismiss }) {
+function readerShowUndoBanner({ message, undoLabel = 'Undo', extraAction = null, onUndo, onDismiss }) {
     if (_readerUndoBanner) {
         readerDismissUndoBanner({ clearStorage: false, runOnDismiss: false });
     }
@@ -4559,6 +4585,15 @@ function readerShowUndoBanner({ message, undoLabel = 'Undo', onUndo, onDismiss }
         return onUndo(undoBtn, banner);
     };
     actions.appendChild(undoBtn);
+
+    if (extraAction && extraAction.label && typeof extraAction.onClick === 'function') {
+        const extraBtn = document.createElement('button');
+        extraBtn.type = 'button';
+        extraBtn.className = extraAction.className || 'reader-undo-toast-extra';
+        extraBtn.textContent = extraAction.label;
+        extraBtn.onclick = () => extraAction.onClick(extraBtn, banner);
+        actions.appendChild(extraBtn);
+    }
 
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
@@ -4612,6 +4647,18 @@ function readerMuteUndoToast(phrase, feedIds) {
     let undone = false;
     return readerShowUndoBanner({
         message: label,
+        extraAction: {
+            label: 'Manage mutes',
+            className: 'reader-undo-toast-manage',
+            onClick: () => {
+                _readerMutePending = [];
+                _readerMuteGen += 1;
+                readerDismissUndoBanner({ runOnDismiss: false });
+                if (typeof readerOpenMutesModal === 'function') {
+                    readerOpenMutesModal();
+                }
+            },
+        },
         onUndo: async (btn) => {
             if (undone || btn.disabled) return;
             undone = true;
@@ -4829,13 +4876,17 @@ function _readerShowDialogError(errBox, msg) {
     errBox.hidden = !msg;
 }
 
-function readerOpenAddFeed() {
+function readerOpenAddFeed(preselectFolderId = '', trigger = null) {
     const dlg = document.getElementById('reader-add-feed-dialog');
     if (!dlg) return;
     const form = document.getElementById('reader-add-feed-form');
     if (form) form.reset();
+    const folderSelect = document.getElementById('reader-add-feed-folder');
+    if (folderSelect && preselectFolderId !== undefined && preselectFolderId !== null && String(preselectFolderId) !== '') {
+        folderSelect.value = String(preselectFolderId);
+    }
     _readerShowDialogError(document.getElementById('reader-add-feed-error'), '');
-    openModalDialog(dlg);
+    openModalDialog(dlg, trigger);
     document.getElementById('reader-add-feed-name')?.focus();
 }
 
@@ -4981,6 +5032,40 @@ async function readerSubmitRenameFolder(form) {
         btn.textContent = origText;
     }
     return false;
+}
+
+async function readerDeleteEmptyFolder(btn) {
+    if (!btn || btn.disabled) return;
+    const folderId = btn.dataset.folderId || '';
+    const folderName = btn.dataset.folderName || 'this folder';
+    if (!folderId) return;
+    if (typeof confirm === 'function' && !confirm(`Delete empty folder "${folderName}"?`)) {
+        return;
+    }
+    btn.disabled = true;
+    try {
+        const resp = await fetch(`/api/folders/${encodeURIComponent(folderId)}/delete`, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body: new URLSearchParams({ next: 'reader' }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            showStatus(btn, readerExtractErrorDetail(data, 'Failed to delete folder'), 'error');
+            return;
+        }
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('folder') === String(folderId)) {
+            url.searchParams.delete('folder');
+            window.location = url.pathname + url.search;
+        } else {
+            reloadPreservingScroll();
+        }
+    } catch (e) {
+        showStatus(btn, 'Request failed: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 function readerOpenMoveFeed(btn) {
@@ -5675,11 +5760,33 @@ function folderConfirmDelete(form) {
 // ── Reader Manage Feeds & Folders Modal ────────────────────────────────────
 let _readerManageDirty = false;
 
-async function readerOpenManageModal() {
+async function readerOpenManageModal(focusFolderId = null, trigger = null) {
     const dlg = document.getElementById('reader-manage-dialog');
     if (!dlg) return;
     _readerManageDirty = false;
-    openModalDialog(dlg);
+    const focusBanner = document.getElementById('reader-manage-focus-banner');
+    dlg.querySelectorAll('.reader-manage-folder-list .folder-list-item.is-focused').forEach((el) => {
+        el.classList.remove('is-focused');
+    });
+    if (focusBanner) {
+        focusBanner.textContent = '';
+        focusBanner.hidden = true;
+    }
+    const targetFolderStr = (focusFolderId !== null && focusFolderId !== undefined && String(focusFolderId) !== '')
+        ? String(focusFolderId)
+        : '';
+    if (targetFolderStr) {
+        const targetLi = dlg.querySelector(`.reader-manage-folder-list .folder-list-item[data-folder-id="${CSS.escape(targetFolderStr)}"]`);
+        if (targetLi) {
+            targetLi.classList.add('is-focused');
+            const targetName = targetLi.dataset.folderName || targetLi.textContent.trim();
+            if (focusBanner) {
+                focusBanner.textContent = `Assign feeds to "${targetName}" by choosing it from any feed dropdown below.`;
+                focusBanner.hidden = false;
+            }
+        }
+    }
+    openModalDialog(dlg, trigger);
     const container = document.getElementById('reader-manage-feeds-body');
     if (!container) return;
     container.innerHTML = '<p class="hint mb-0">Loading feeds&hellip;</p>';
@@ -5701,8 +5808,16 @@ async function readerOpenManageModal() {
             return;
         }
         const folders = Array.isArray(data.folders) ? data.folders : [];
+        if (targetFolderStr && focusBanner && focusBanner.hidden) {
+            const matched = folders.find((fol) => String(fol.id) === targetFolderStr);
+            if (matched) {
+                focusBanner.textContent = `Assign feeds to "${matched.name}" by choosing it from any feed dropdown below.`;
+                focusBanner.hidden = false;
+            }
+        }
         const ul = document.createElement('ul');
         ul.className = 'reader-manage-feed-list';
+        let firstSelect = null;
         data.feeds.forEach((f) => {
             const li = document.createElement('li');
             li.className = 'reader-manage-feed-item';
@@ -5736,12 +5851,16 @@ async function readerOpenManageModal() {
                 sel.appendChild(opt);
             });
             sel.addEventListener('change', () => readerModalChangeFolder(f.id, sel));
+            if (!firstSelect) firstSelect = sel;
 
             li.appendChild(label);
             li.appendChild(sel);
             ul.appendChild(li);
         });
         container.appendChild(ul);
+        if (targetFolderStr && firstSelect) {
+            firstSelect.focus();
+        }
     } catch (e) {
         container.innerHTML = '';
         const errP = document.createElement('p');
@@ -5816,6 +5935,236 @@ async function readerModalChangeFolder(feedId, selectEl) {
             history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
         }
     }
+})();
+
+// ── Reader Muted Phrases Modal ─────────────────────────────────────────────
+let _readerMutesDirty = false;
+
+function readerSyncMutesCountBadge(count) {
+    const badge = document.getElementById('reader-mutes-count');
+    if (!badge) return;
+    if (count > 0) {
+        badge.textContent = `(${count})`;
+        badge.hidden = false;
+    } else {
+        badge.textContent = '';
+        badge.hidden = true;
+    }
+}
+
+async function readerOpenMutesModal(trigger = null) {
+    const dlg = document.getElementById('reader-mutes-dialog');
+    if (!dlg) return;
+    _readerMutesDirty = false;
+    const form = document.getElementById('reader-mutes-add-form');
+    if (form) form.reset();
+    _readerShowDialogError(document.getElementById('reader-mutes-error'), '');
+    openModalDialog(dlg, trigger);
+    await readerRefreshMutesList();
+    document.getElementById('reader-mutes-phrase-input')?.focus();
+}
+
+function readerCloseMutesModal() {
+    const dlg = document.getElementById('reader-mutes-dialog');
+    if (dlg && dlg.open) dlg.close();
+}
+
+async function readerRefreshMutesList() {
+    const container = document.getElementById('reader-mutes-list-body');
+    const scopeSelect = document.getElementById('reader-mutes-scope-select');
+    if (!container) return;
+    container.innerHTML = '<p class="hint mb-0">Loading muted phrases&hellip;</p>';
+    try {
+        const resp = await fetch('/api/reader/mutes', {
+            headers: { 'Accept': 'application/json' },
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok || !data || !Array.isArray(data.mutes)) {
+            container.innerHTML = '';
+            const errP = document.createElement('p');
+            errP.className = 'hint mb-0';
+            errP.textContent = getActionErrorMessage(resp, data, 'Could not load muted phrases.');
+            container.appendChild(errP);
+            return;
+        }
+
+        if (scopeSelect && Array.isArray(data.read_feeds)) {
+            const prev = scopeSelect.value || 'all';
+            scopeSelect.innerHTML = '';
+            const allOpt = document.createElement('option');
+            allOpt.value = 'all';
+            allOpt.textContent = 'All read-enabled feeds';
+            scopeSelect.appendChild(allOpt);
+            data.read_feeds.forEach((f) => {
+                const opt = document.createElement('option');
+                opt.value = `feed:${f.id}`;
+                opt.textContent = f.name || '';
+                scopeSelect.appendChild(opt);
+            });
+            if (Array.from(scopeSelect.options).some((o) => o.value === prev)) {
+                scopeSelect.value = prev;
+            }
+        }
+
+        readerSyncMutesCountBadge(data.mutes.length);
+        container.innerHTML = '';
+        if (!data.mutes.length) {
+            const emptyP = document.createElement('p');
+            emptyP.className = 'hint mb-0';
+            emptyP.textContent = 'No muted phrases yet. Add one above or mute a phrase from any article.';
+            container.appendChild(emptyP);
+            return;
+        }
+
+        const ul = document.createElement('ul');
+        ul.className = 'reader-mutes-list';
+        data.mutes.forEach((entry) => {
+            const li = document.createElement('li');
+            li.className = 'reader-mutes-item';
+            li.dataset.phrase = entry.phrase;
+
+            const info = document.createElement('div');
+            info.className = 'reader-mutes-info';
+
+            const phraseEl = document.createElement('span');
+            phraseEl.className = 'reader-mutes-phrase';
+            phraseEl.textContent = entry.phrase;
+            info.appendChild(phraseEl);
+
+            const chips = document.createElement('div');
+            chips.className = 'reader-mutes-feed-chips';
+            const feedsList = Array.isArray(entry.feeds) ? entry.feeds : [];
+            feedsList.forEach((feed) => {
+                const chip = document.createElement('span');
+                chip.className = 'reader-mutes-feed-chip';
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = feed.name || '';
+                chip.appendChild(nameSpan);
+
+                if (feedsList.length > 1) {
+                    const rmBtn = document.createElement('button');
+                    rmBtn.type = 'button';
+                    rmBtn.className = 'reader-mutes-chip-remove';
+                    rmBtn.textContent = '×';
+                    rmBtn.title = `Unmute "${entry.phrase}" from ${feed.name}`;
+                    rmBtn.setAttribute('aria-label', `Unmute ${entry.phrase} from ${feed.name}`);
+                    rmBtn.addEventListener('click', () => readerUnmuteFromDialog(entry.phrase, [feed.id], rmBtn));
+                    chip.appendChild(rmBtn);
+                }
+                chips.appendChild(chip);
+            });
+            info.appendChild(chips);
+
+            const unmuteBtn = document.createElement('button');
+            unmuteBtn.type = 'button';
+            unmuteBtn.className = 'btn-sm reader-mutes-unmute-btn';
+            unmuteBtn.textContent = feedsList.length > 1 ? 'Unmute all' : 'Unmute';
+            unmuteBtn.setAttribute('aria-label', `Unmute ${entry.phrase}`);
+            unmuteBtn.addEventListener('click', () => readerUnmuteFromDialog(entry.phrase, entry.feed_ids || [], unmuteBtn));
+
+            li.appendChild(info);
+            li.appendChild(unmuteBtn);
+            ul.appendChild(li);
+        });
+        container.appendChild(ul);
+    } catch (e) {
+        container.innerHTML = '';
+        const errP = document.createElement('p');
+        errP.className = 'hint mb-0';
+        errP.textContent = 'Request failed: ' + e.message;
+        container.appendChild(errP);
+    }
+}
+
+async function readerSubmitAddMutePhrase(form) {
+    const btn = document.getElementById('reader-mutes-add-btn');
+    const errBox = document.getElementById('reader-mutes-error');
+    const phraseInput = document.getElementById('reader-mutes-phrase-input');
+    const scopeSelect = document.getElementById('reader-mutes-scope-select');
+    if (isButtonBusy(btn)) return false;
+
+    const phrase = (phraseInput?.value || '').trim();
+    const rawScope = scopeSelect?.value || 'all';
+    _readerShowDialogError(errBox, '');
+
+    if (!phrase || phrase.length > 60) {
+        _readerShowDialogError(errBox, 'Phrase must be between 1 and 60 characters');
+        return false;
+    }
+    if (phrase.includes(',')) {
+        _readerShowDialogError(errBox, 'Phrase cannot contain commas');
+        return false;
+    }
+
+    const params = new URLSearchParams({ phrase });
+    if (rawScope.startsWith('feed:')) {
+        params.set('scope', 'feed');
+        params.set('feed_id', rawScope.slice(5));
+    } else {
+        params.set('scope', 'all');
+    }
+
+    await withBusy(btn, async () => {
+        try {
+            const resp = await fetch('/api/reader/mutes', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body: params,
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok) {
+                _readerShowDialogError(errBox, readerExtractErrorDetail(data, 'Failed to mute phrase'));
+                return;
+            }
+            if (phraseInput) phraseInput.value = '';
+            _readerMutesDirty = true;
+            await readerRefreshMutesList();
+            announceStatus(`Muted "${phrase}".`, 'polite');
+        } catch (e) {
+            _readerShowDialogError(errBox, 'Request failed: ' + e.message);
+        }
+    }, { label: 'Muting...' });
+    return false;
+}
+
+async function readerUnmuteFromDialog(phrase, feedIds, btn) {
+    if (!phrase || !Array.isArray(feedIds) || !feedIds.length) return;
+    const errBox = document.getElementById('reader-mutes-error');
+    _readerShowDialogError(errBox, '');
+    if (btn) btn.disabled = true;
+    try {
+        const resp = await fetch('/api/reader/unmute', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body: new URLSearchParams({
+                phrase,
+                feed_ids: feedIds.join(','),
+            }),
+        });
+        const data = await parseActionResponse(resp);
+        if (!resp.ok) {
+            _readerShowDialogError(errBox, readerExtractErrorDetail(data, 'Failed to unmute phrase'));
+            return;
+        }
+        _readerMutesDirty = true;
+        await readerRefreshMutesList();
+        announceStatus(`Unmuted "${phrase}".`, 'polite');
+    } catch (e) {
+        _readerShowDialogError(errBox, 'Request failed: ' + e.message);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+(function initReaderMutesModal() {
+    const dlg = document.getElementById('reader-mutes-dialog');
+    if (!dlg) return;
+    dlg.addEventListener('close', () => {
+        if (_readerMutesDirty) {
+            _readerMutesDirty = false;
+            reloadPreservingScroll();
+        }
+    });
 })();
 
 // ── Feed discovery (F4): resolve a pasted site URL to its feed URL ─────────

@@ -60,26 +60,30 @@
     <div class="reader-feeds-header">
       <h2>Feeds</h2>
       <div class="reader-feeds-actions">
-        <button type="button" class="btn-sm reader-sidebar-action-btn" id="reader-add-feed-btn" onclick="readerOpenAddFeed()">+ Feed</button>
+        <button type="button" class="btn-sm reader-sidebar-action-btn" id="reader-add-feed-btn" onclick="readerOpenAddFeed('', this)">+ Feed</button>
         <button type="button" class="btn-sm reader-sidebar-action-btn" id="reader-add-folder-btn" onclick="readerOpenAddFolder()">+ Folder</button>
-        <button type="button" class="btn-sm reader-manage-btn" onclick="readerOpenManageModal()">Manage feeds &amp; folders</button>
+        <button type="button" class="btn-sm reader-sidebar-action-btn reader-manage-btn" onclick="readerOpenManageModal(null, this)">Manage<span class="sr-only"> feeds &amp; folders</span></button>
+        <button type="button" class="btn-sm reader-sidebar-action-btn reader-mutes-btn" id="reader-mutes-btn" onclick="readerOpenMutesModal(this)">Muted phrases{% if muted_phrase_count %} <span class="reader-muted-count" id="reader-mutes-count">({{ muted_phrase_count }})</span>{% else %}<span class="reader-muted-count" id="reader-mutes-count" hidden></span>{% endif %}</button>
       </div>
     </div>
-    {% if feeds %}
+    {% if feeds or folders %}
     <div class="reader-feed-groups">
       {% for fol in folders %}
         {% set fol_feeds = [] %}
         {% for f in feeds %}{% if f.folder_id == fol.id %}{% set _ = fol_feeds.append(f) %}{% endif %}{% endfor %}
-        {% if fol_feeds %}
         {% set fol_unread = fol_feeds | sum(attribute='unread') %}
-        <div class="reader-folder-group" data-folder-id="{{ fol.id }}">
+        <div class="reader-folder-group{% if not fol_feeds %} reader-folder-empty{% endif %}" data-folder-id="{{ fol.id }}">
           <div class="reader-folder-header">
             <button type="button" class="reader-folder-toggle" aria-expanded="true" aria-controls="reader-folder-feeds-{{ fol.id }}" aria-label="Toggle {{ fol.name }} feeds" onclick="readerToggleFolderCollapse({{ fol.id }}, this)">
               <span class="reader-folder-arrow" aria-hidden="true">▾</span>
             </button>
             <a class="reader-folder-link{% if current_folder == (fol.id | string) %} active{% endif %}" href="/reader?folder={{ fol.id }}&view={{ view }}{% if fulltext %}&fulltext=1{% endif %}"{% if current_folder == (fol.id | string) %} aria-current="page"{% endif %}>{{ fol.name }}</a>
             <div class="reader-folder-meta">
+              {% if fol_feeds %}
               {% if fol_unread %}<span class="reader-feed-unread">{{ fol_unread }}</span>{% endif %}
+              {% else %}
+              <span class="reader-folder-empty-count" title="0 feeds">0</span>
+              {% endif %}
               <button type="button" class="reader-folder-rename"
                       data-folder-id="{{ fol.id }}"
                       data-folder-name="{{ fol.name }}"
@@ -88,9 +92,21 @@
                       aria-label="Rename {{ fol.name }} folder">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </button>
+              {% if fol_feeds %}
               <button type="button" class="reader-folder-mark-read" onclick="readerMarkFolderRead({{ fol.id }}, this)" title="Mark folder {{ fol.name }} read" aria-label="Mark folder {{ fol.name }} read"><span aria-hidden="true">✓</span></button>
+              {% else %}
+              <button type="button" class="reader-folder-delete"
+                      data-folder-id="{{ fol.id }}"
+                      data-folder-name="{{ fol.name }}"
+                      onclick="readerDeleteEmptyFolder(this)"
+                      title="Delete empty folder {{ fol.name }}"
+                      aria-label="Delete {{ fol.name }} folder">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+              </button>
+              {% endif %}
             </div>
           </div>
+          {% if fol_feeds %}
           <ul class="reader-feed-list" id="reader-folder-feeds-{{ fol.id }}">
             {% for f in fol_feeds %}
             <li class="reader-feed reader-feed-item {% if current_feed == f.id | string %}active{% endif %}" data-feed-id="{{ f.id }}">
@@ -115,8 +131,13 @@
             </li>
             {% endfor %}
           </ul>
+          {% else %}
+          <div class="reader-folder-empty-hint" id="reader-folder-feeds-{{ fol.id }}">
+            <span>No feeds yet</span> &middot;
+            <button type="button" class="reader-folder-assign-link" onclick="readerOpenManageModal({{ fol.id }}, this)">Assign feeds</button>
+          </div>
+          {% endif %}
         </div>
-        {% endif %}
       {% endfor %}
 
       {% set uncat_feeds = [] %}
@@ -228,7 +249,7 @@
                 data-search-name="{{ active_saved_search.name }}"
                 data-search-query="{{ active_saved_search.query }}"
                 onclick="readerOpenManageSearch(this)"
-                aria-label="Rename saved search {{ active_saved_search.name }}">Rename</button>
+                aria-label="Edit saved search {{ active_saved_search.name }}">Edit</button>
         <button type="button" class="btn-sm btn-danger reader-saved-banner-delete"
                 data-search-id="{{ active_saved_search.id }}"
                 data-search-name="{{ active_saved_search.name }}"
@@ -249,7 +270,16 @@
     </div>
     {% endif %}
     {% else %}
-    {% if not q and not feeds %}
+    {% if selected_folder and selected_folder_feed_count == 0 and not q %}
+    <div class="empty-state reader-empty-state reader-folder-empty-state">
+      <p class="reader-empty-title">No feeds in "{{ selected_folder.name }}" yet</p>
+      <p class="reader-empty-body">Assign existing feeds to this folder or add a new feed directly into it.</p>
+      <div class="reader-empty-actions">
+        <button type="button" class="btn-sm btn-primary" onclick="readerOpenManageModal({{ selected_folder.id }}, this)">Assign feeds</button>
+        <button type="button" class="btn-sm" onclick="readerOpenAddFeed({{ selected_folder.id }}, this)">+ Add feed to folder</button>
+      </div>
+    </div>
+    {% elif not q and not feeds %}
     <div class="empty-state reader-empty-state">
       <p class="reader-empty-title">No feeds enabled for reading yet</p>
       <p class="reader-empty-body">
@@ -428,20 +458,21 @@
   <form id="reader-manage-search-form" onsubmit="readerSubmitRenameSearch(this); return false;">
     <input type="hidden" name="search_id" id="manage-search-id-input" value="">
     <h2 id="manage-search-dialog-title" class="compose-title">Manage saved search</h2>
-    <p class="hint">Rename this saved search or remove it from your sidebar.</p>
-    <div class="form-row">
+    <p class="hint">Edit the name or query, or remove this saved search from your sidebar.</p>
+    <div class="manage-search-fields">
       <label>Name
         <input type="text" name="name" id="manage-search-name-input" maxlength="60" required>
       </label>
       <label>Query
-        <input type="text" id="manage-search-query-display" class="manage-search-readonly" readonly>
+        <input type="text" name="query" id="manage-search-query-display" maxlength="500" required aria-describedby="manage-search-query-hint">
+        <small id="manage-search-query-hint" class="hint manage-search-query-hint">Supports is:starred, is:unread, feed:NAME, in:title, in:body</small>
       </label>
     </div>
     <div id="manage-search-error" class="action-status action-status-error" role="alert" hidden></div>
     <div class="compose-actions mt-lg">
       <button type="button" class="btn-sm btn-danger manage-search-delete-btn" id="manage-search-delete-btn" onclick="readerPromptDeleteSearch()">Delete…</button>
       <button type="button" class="btn-sm" onclick="document.getElementById('reader-manage-search-dialog').close()">Cancel</button>
-      <button type="submit" class="btn-sm btn-primary" id="manage-search-rename-btn">Rename</button>
+      <button type="submit" class="btn-sm btn-primary" id="manage-search-rename-btn">Save changes</button>
     </div>
     <div id="manage-search-delete-confirm" class="manage-search-confirm" hidden>
       <p class="manage-search-confirm-text">Delete saved search <strong id="manage-search-confirm-name"></strong>?</p>
@@ -458,6 +489,8 @@
     <h2 id="reader-manage-title" class="compose-title">Manage feeds &amp; folders</h2>
     <p class="compose-subtitle">Enable reading per feed, assign folders, or organize Reader folders without leaving this page.</p>
   </div>
+
+  <div id="reader-manage-focus-banner" class="reader-manage-focus-banner" role="status" hidden></div>
 
   <div class="compose-section">
     <span class="compose-label">Feeds</span>
@@ -477,7 +510,7 @@
     {% if folders %}
     <ul class="folder-list reader-manage-folder-list">
       {% for folder in folders %}
-      <li class="folder-list-item">
+      <li class="folder-list-item" data-folder-id="{{ folder.id }}" data-folder-name="{{ folder.name }}">
         <span class="folder-list-name"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> {{ folder.name }}</span>
         <span class="folder-list-actions">
           <form method="post" action="/api/folders/{{ folder.id }}/rename" class="inline"
@@ -598,5 +631,43 @@
       <button type="submit" class="btn-sm btn-primary" id="reader-move-feed-submit-btn">Move</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="reader-mutes-dialog" class="reader-compose reader-mutes-dialog" aria-labelledby="reader-mutes-title">
+  <div class="compose-header">
+    <h2 id="reader-mutes-title" class="compose-title">Muted phrases</h2>
+    <p class="compose-subtitle">Articles matching these phrases are hidden from Reader. Add a phrase or unmute existing rules below.</p>
+  </div>
+
+  <form id="reader-mutes-add-form" class="reader-mutes-add-form" onsubmit="return readerSubmitAddMutePhrase(this)">
+    <div class="reader-mutes-add-row">
+      <label class="reader-mutes-field">
+        <span>Phrase</span>
+        <input type="text" name="phrase" id="reader-mutes-phrase-input" maxlength="60" required placeholder="e.g. sponsored, giveaway">
+      </label>
+      <label class="reader-mutes-field">
+        <span>Scope</span>
+        <select name="scope" id="reader-mutes-scope-select">
+          <option value="all">All read-enabled feeds</option>
+          {% for f in feeds %}
+          <option value="feed:{{ f.id }}">{{ f.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="btn-sm btn-primary reader-mutes-add-btn" id="reader-mutes-add-btn">Mute</button>
+    </div>
+    <div id="reader-mutes-error" class="action-status action-status-error" role="alert" hidden></div>
+  </form>
+
+  <div class="compose-section mt-sm">
+    <span class="compose-label">Active muted phrases</span>
+    <div id="reader-mutes-list-body">
+      <p class="hint mb-0">Loading muted phrases…</p>
+    </div>
+  </div>
+
+  <div class="compose-actions mt-lg">
+    <button type="button" class="btn-sm btn-primary" onclick="readerCloseMutesModal()">Done</button>
+  </div>
 </dialog>
 {% endblock %}

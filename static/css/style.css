@@ -4490,6 +4490,15 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     outline-offset: 1px;
 }
 .account-rotate-form button { align-self: flex-start; min-height: 40px; margin: 0.15rem 0 0; }
+.account-inline-error {
+    margin: 0.25rem 0 0.15rem;
+    padding: 0.5rem 0.7rem;
+    font-size: 0.84rem;
+    line-height: 1.4;
+}
+.account-rotate-form .account-inline-error {
+    font-size: 0.8rem;
+}
 
 .cell-stack {
     display: inline-block;

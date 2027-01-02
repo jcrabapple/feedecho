@@ -262,6 +262,16 @@ function toggleFeedErrorRow(feedId, btn) {
     }
 }
 
+function toggleDestinationErrorRow(provider, accountId, btn) {
+    const detailRow = document.getElementById(`dest-error-row-${provider}-${accountId}`);
+    if (!detailRow) return;
+    const isNowHidden = !detailRow.hidden;
+    detailRow.hidden = isNowHidden;
+    if (btn) {
+        btn.setAttribute('aria-expanded', isNowHidden ? 'false' : 'true');
+    }
+}
+
 async function retryFeedNow(feedId, btn) {
     try {
         const resp = await fetch(`/api/feeds/${feedId}/fetch`, { method: 'POST' });
@@ -752,6 +762,65 @@ function _showInlineFormError(errBox, message) {
         errBox.textContent = '';
         errBox.hidden = true;
     }
+}
+
+function _showAccountInlineError(errBox, message, showUpgrade) {
+    if (!errBox) return;
+    errBox.textContent = '';
+    errBox.classList.remove('alert-next-step');
+    if (!message) {
+        errBox.hidden = true;
+        return;
+    }
+    if (showUpgrade) {
+        errBox.classList.add('alert-next-step');
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = message;
+        errBox.appendChild(msgSpan);
+        const panel = document.getElementById('connect-destination-panel');
+        const upgradeUrl = (panel && panel.dataset.upgradeUrl) || '/pricing';
+        const link = document.createElement('a');
+        link.href = upgradeUrl;
+        link.className = 'alert-action-link';
+        link.textContent = 'Upgrade plan';
+        errBox.appendChild(link);
+    } else {
+        errBox.textContent = message;
+    }
+    errBox.hidden = false;
+}
+
+async function submitAccountForm(form, event) {
+    if (event) event.preventDefault();
+    const btn = form.querySelector('button[type="submit"]');
+    const errBox = form.querySelector('.account-inline-error') || form.querySelector('[role="alert"]');
+    if (isButtonBusy(btn)) return false;
+    _showAccountInlineError(errBox, '', false);
+
+    await withBusy(btn, async () => {
+        try {
+            const body = new URLSearchParams(new FormData(form));
+            const resp = await fetch(form.getAttribute('action'), {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body,
+            });
+            const data = await parseActionResponse(resp);
+            if (!resp.ok) {
+                const msg = readerExtractErrorDetail(
+                    data,
+                    getActionErrorMessage(resp, data, 'Failed to save destination')
+                );
+                _showAccountInlineError(errBox, msg, Boolean(data && data.show_upgrade));
+                return;
+            }
+            const redirectUrl = (data && data.redirect) || '/accounts';
+            window.location.href = redirectUrl;
+        } catch (e) {
+            _showAccountInlineError(errBox, 'Request failed: ' + e.message, false);
+        }
+    }, { label: 'Saving…' });
+    return false;
 }
 
 async function submitAddFeedForm(form, event) {

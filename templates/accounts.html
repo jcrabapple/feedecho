@@ -2,7 +2,11 @@
 {% from "_a11y_macros.html" import scrollable_table, sr_context %}
 {% block title %}FeedEcho — Destinations{% endblock %}
 {% block content %}
-{% set total_accounts = (mastodon_accounts | length) + (email_accounts | length) + (bluesky_accounts | length) + (microblog_accounts | length) + (matrix_accounts | length) + (discord_accounts | length) + (telegram_accounts | length) + (webhook_accounts | length) + (github_accounts | length) + (tumblr_accounts | length) %}
+{% set visible_accounts = (mastodon_accounts | length) + (email_accounts | length) + (bluesky_accounts | length) + (microblog_accounts | length) + (matrix_accounts | length) + (discord_accounts | length) + (telegram_accounts | length) + (webhook_accounts | length) + (github_accounts | length) + (tumblr_accounts | length) %}
+{% set total_accounts = total_destination_count if total_destination_count is defined else visible_accounts %}
+{% set dest_health = destination_health if destination_health is defined else {} %}
+{% set failing_dest_count = failing_destination_count if failing_destination_count is defined else 0 %}
+{% set current_health_filter = health_filter if health_filter is defined else 'all' %}
 <div class="page-header">
     <div class="page-header-text">
         <div class="page-header-title">
@@ -107,7 +111,7 @@
 <div class="alert alert-success" role="status">Account credentials updated.</div>
 {% endif %}
 
-<section id="connect-destination-panel" class="card connect-picker-panel" aria-labelledby="connect-picker-heading"{% if not github_oauth_pending %} hidden{% endif %}>
+<section id="connect-destination-panel" class="card connect-picker-panel" aria-labelledby="connect-picker-heading" data-upgrade-url="{{ '/settings#billing' if billing_enabled else '/pricing' }}"{% if not github_oauth_pending %} hidden{% endif %}>
     <div class="connect-picker-header">
         <div>
             <h2 id="connect-picker-heading">Connect a destination</h2>
@@ -142,7 +146,7 @@
         <div class="manual-section">
             <details>
                 <summary>Or add Mastodon manually with a token</summary>
-                <form method="post" action="/api/accounts" class="inline-form stacked">
+                <form method="post" action="/api/accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
                     <label for="masto-name">Display name</label>
                     <input type="text" name="name" id="masto-name" placeholder="Display name" required>
                     <label for="masto-username">Username</label>
@@ -151,6 +155,7 @@
                     <input type="url" name="instance" id="masto-instance" placeholder="https://dmv.community" required>
                     <label for="masto-token">Access token</label>
                     <input type="password" name="access_token" id="masto-token" placeholder="Access token" required>
+                    <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                     <button type="submit">Add Account</button>
                 </form>
             </details>
@@ -165,11 +170,12 @@
         {% else %}
         <div class="alert alert-warning" role="status">SMTP is not configured yet. <a href="/settings?tab=smtp">Configure SMTP in Settings</a> before sending email echoes.</div>
         {% endif %}
-        <form method="post" action="/api/email-accounts" class="inline-form stacked">
+        <form method="post" action="/api/email-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="email-acct-name">Name</label>
             <input type="text" name="name" id="email-acct-name" placeholder="Name" autocomplete="name" required>
             <label for="email-acct-address">Email address</label>
             <input type="email" name="email" id="email-acct-address" placeholder="user@example.com" autocomplete="email" required>
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Add Email Address</button>
         </form>
     </section>
@@ -198,13 +204,14 @@
             <details{% if not bluesky_oauth_configured %} open{% endif %}>
                 <summary>Or connect Bluesky manually with an App Password</summary>
                 <p class="hint mt-sm">Create an <strong>App Password</strong> in Bluesky (Settings &rarr; Privacy &amp; Security &rarr; App Passwords) and enter it here. It is stored {% if MULTI %}encrypted at rest and used only to post on your behalf{% else %}only in FeedEcho's local database{% endif %}. App passwords can post on your behalf but cannot change account settings or log in to the Bluesky app.</p>
-                <form method="post" action="/api/bluesky-accounts" class="inline-form stacked">
+                <form method="post" action="/api/bluesky-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
                     <label for="bsky-name">Display name</label>
                     <input type="text" name="name" id="bsky-name" placeholder="Display name">
                     <label for="bsky-handle">Bluesky handle</label>
                     <input type="text" name="handle" id="bsky-handle" placeholder="username.bsky.social" required>
                     <label for="bsky-app-password">App password</label>
                     <input type="password" name="app_password" id="bsky-app-password" placeholder="App password (xxxx-xxxx-xxxx-xxxx)" required>
+                    <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                     <button type="submit">Connect Account</button>
                 </form>
             </details>
@@ -214,9 +221,10 @@
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-microblog" aria-labelledby="provider-tab-microblog" data-provider-panel="microblog" hidden>
         <h3>Connect Micro.blog</h3>
         <p class="hint">Create an <strong>App Token</strong> at micro.blog (Account &rarr; Edit Apps &rarr; Add Token, or <a href="https://micro.blog/account/apps" rel="noopener noreferrer">micro.blog/account/apps</a>) and paste it here. FeedEcho discovers every blog the token can post to and connects each one. Tokens can post on your behalf but cannot change account settings.</p>
-        <form method="post" action="/api/microblog-accounts" class="inline-form stacked">
+        <form method="post" action="/api/microblog-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="microblog-token">Micro.blog app token</label>
             <input type="password" name="token" id="microblog-token" placeholder="Micro.blog app token" required autocomplete="off">
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Connect Blogs</button>
         </form>
     </section>
@@ -224,7 +232,7 @@
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-matrix" aria-labelledby="provider-tab-matrix" data-provider-panel="matrix" hidden>
         <h3>Connect Matrix</h3>
         <p class="hint">Post feed items into a Matrix room. Log the account you want to post as into any client, copy its <strong>access token</strong> (Element: Settings &rarr; Help &amp; About &rarr; Access Token), and give the room's ID or alias. That account must already be in the room — FeedEcho posts as it, it never joins rooms for you. Connect one room per form submission.</p>
-        <form method="post" action="/api/matrix-accounts" class="inline-form stacked">
+        <form method="post" action="/api/matrix-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="matrix-homeserver">Homeserver</label>
             <input type="text" name="homeserver" id="matrix-homeserver" placeholder="https://matrix.org" required>
             <label for="matrix-token">Access token</label>
@@ -233,6 +241,7 @@
             <input type="text" name="room" id="matrix-room" placeholder="#feeds:example.org" required>
             <label for="matrix-name">Display name (optional)</label>
             <input type="text" name="name" id="matrix-name" placeholder="Feeds room">
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Connect Room</button>
         </form>
     </section>
@@ -240,11 +249,12 @@
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-discord" aria-labelledby="provider-tab-discord" data-provider-panel="discord" hidden>
         <h3>Connect Discord</h3>
         <p class="hint">Post feed items into a Discord channel via a webhook. In Discord, open the channel you want FeedEcho to post to, then Server Settings (or channel settings) &rarr; Integrations &rarr; Webhooks &rarr; New Webhook &rarr; Copy Webhook URL, and paste it here. The webhook URL is a secret — anyone who has it can post to that channel, so treat it like a token.</p>
-        <form method="post" action="/api/discord-accounts" class="inline-form stacked">
+        <form method="post" action="/api/discord-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="discord-webhook-url">Webhook URL</label>
             <input type="password" name="webhook_url" id="discord-webhook-url" placeholder="https://discord.com/api/webhooks/…" required autocomplete="off">
             <label for="discord-name">Display name (optional)</label>
             <input type="text" name="name" id="discord-name" placeholder="Announcements channel">
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Connect Discord Webhook</button>
         </form>
     </section>
@@ -252,7 +262,7 @@
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-webhook" aria-labelledby="provider-tab-webhook" data-provider-panel="webhook" hidden>
         <h3>Connect Webhook</h3>
         <p class="hint">Post feed items as JSON to any HTTP endpoint. Works with Slack and Mattermost incoming webhooks, ntfy and Gotify notifications, Zapier or n8n, or anything you run yourself. Each item arrives as one JSON object: <code>text</code> (your template output) plus <code>title</code>, <code>link</code>, <code>summary</code>, <code>content</code>, <code>content_link</code>, <code>author</code>, <code>published</code>, <code>tags</code>, <code>image_url</code>, <code>image_alt</code>, <code>id</code>, and <code>feed_name</code>. Custom headers are optional and go in one per line, like <code>Authorization: Bearer &lt;token&gt;</code> — header values are stored like credentials and are never shown again.</p>
-        <form method="post" action="/api/webhook-accounts" class="inline-form stacked">
+        <form method="post" action="/api/webhook-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="webhook-url">Webhook URL</label>
             <input type="password" name="url" id="webhook-url" placeholder="https://hooks.example.com/feedecho" required autocomplete="off">
             <label for="webhook-name">Display name (optional)</label>
@@ -262,6 +272,7 @@
             <label for="webhook-body-template">Custom JSON body (optional)</label>
             {% raw %}<textarea name="body_template" id="webhook-body-template" rows="5" aria-describedby="webhook-body-template-hint" placeholder='{"title": {{ title | tojson }}, "message": {{ (summary or title) | tojson }}, "open_url": {{ link | tojson }}, "thread_id": {{ feed_name | tojson }}}'></textarea>{% endraw %}
             {% raw %}<p class="hint" id="webhook-body-template-hint">Give the endpoint a different body shape than the default payload. It uses the same variables as echo templates, must render to a JSON object, and is checked when you connect. Important: embed text with the <code>tojson</code> filter and no surrounding quotes — <code>{{ title | tojson }}</code>, not <code>"{{ title }}"</code> — so titles containing quotes or newlines stay valid JSON. Handy for push services: the placeholder above is the shape brrr (brrr.now) expects.</p>{% endraw %}
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Connect Webhook</button>
         </form>
     </section>
@@ -335,7 +346,7 @@
             <details{% if not github_oauth_configured %} open{% endif %}>
                 <summary>Or connect manually with a personal access token</summary>
                 <p class="hint mt-sm">Write each echoed feed item as a markdown file into a GitHub repository — a static-site content folder, a backup, or a link log. Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained personal access token</a> with access to the repository and the <code>Contents: Read and write</code> permission, then paste it here with the repository (<code>owner/repo</code>) and branch. The token is a secret — treat it like a password. It is checked against the repository when you connect. Each echo then picks a file path template (for example <code>{% raw %}content/blog/{{ title | slug }}.md{% endraw %}</code>) and its template becomes the file body.</p>
-                <form method="post" action="/api/github-accounts" class="inline-form stacked">
+                <form method="post" action="/api/github-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="github-repo">Repository</label>
             <input type="text" name="repo" id="github-repo" placeholder="owner/repo" required autocomplete="off">
             <label for="github-branch">Branch</label>
@@ -349,6 +360,7 @@
             <label for="github-committer-email">Committer email (optional)</label>
             <input type="email" name="committer_email" id="github-committer-email" placeholder="feedecho@example.com" autocomplete="email" aria-describedby="github-committer-hint">
             <p class="hint" id="github-committer-hint">The committer fields control the author line on the commits FeedEcho creates. Leave both blank to commit as the token's own GitHub user; filling only one falls back to the token identity (GitHub requires both).</p>
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Connect GitHub</button>
         </form>
             </details>
@@ -358,13 +370,14 @@
     <section class="provider-setup-panel" role="tabpanel" id="provider-panel-telegram" aria-labelledby="provider-tab-telegram" data-provider-panel="telegram" hidden>
         <h3>Connect Telegram</h3>
         <p class="hint">Post feed items into a Telegram chat or channel via a bot. Create a bot with @BotFather (use /newbot and copy the API token), add the bot to the chat you want FeedEcho to post to (for channels, make it an admin), then paste the token and the chat ID here. The token is a secret — treat it like a password.</p>
-        <form method="post" action="/api/telegram-accounts" class="inline-form stacked">
+        <form method="post" action="/api/telegram-accounts" class="inline-form stacked" onsubmit="return submitAccountForm(this, event)">
             <label for="telegram-bot-token">Bot token</label>
             <input type="password" name="bot_token" id="telegram-bot-token" placeholder="123456789:AAE…" required autocomplete="off">
             <label for="telegram-chat-id">Chat ID or @channelname</label>
             <input type="text" name="chat_id" id="telegram-chat-id" placeholder="@mychannel or -1001234567890" required autocomplete="off">
             <label for="telegram-name">Display name (optional)</label>
             <input type="text" name="name" id="telegram-name" placeholder="Announcements channel">
+            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
             <button type="submit">Connect Telegram Bot</button>
         </form>
     </section>
@@ -388,12 +401,67 @@
     </section>
 </section>
 
+{% macro dest_health_cell(provider, account_id, acct_label, acct_health, is_expanded) %}
+<td data-label="Health">
+    {% if acct_health %}
+    <button type="button"
+            class="badge badge-warning badge-error-toggle"
+            aria-expanded="{{ 'true' if is_expanded else 'false' }}"
+            aria-controls="dest-error-row-{{ provider }}-{{ account_id }}"
+            onclick="toggleDestinationErrorRow('{{ provider }}', {{ account_id }}, this)">
+        <span>{{ acct_health.failed_count }} failed</span>{{ sr_context('for ' ~ acct_label) }}
+        <svg class="icon badge-error-caret" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 6l4 4 4-4H4z"/></svg>
+    </button>
+    {% else %}
+    <span class="badge badge-success">Healthy</span>
+    {% endif %}
+</td>
+{% endmacro %}
+
+{% macro dest_error_detail_row(provider, account_id, acct_health, is_expanded) %}
+{% if acct_health %}
+<tr id="dest-error-row-{{ provider }}-{{ account_id }}" class="feed-error-detail-row dest-error-detail-row"{% if not is_expanded %} hidden{% endif %}>
+    <td colspan="6">
+        <div class="feed-error-detail">
+            <div class="feed-error-detail-text">
+                <p class="feed-error-message"><strong>Latest delivery error:</strong> {{ acct_health.latest_error | truncate(240, True) }}</p>
+                {% if acct_health.latest_failed_at %}
+                <p class="feed-error-meta">
+                    {{ acct_health.failed_count }} failed deliver{{ 'y' if acct_health.failed_count == 1 else 'ies' }} &middot; Last failed <time class="local-time" datetime="{{ acct_health.latest_failed_at | iso_utc }}">{{ acct_health.latest_failed_at | utc_text }} UTC</time>
+                </p>
+                {% endif %}
+            </div>
+            <div class="feed-error-detail-actions">
+                <a href="/history?status=failed_all" class="inline-action-link">View failed history &rarr;</a>
+            </div>
+        </div>
+    </td>
+</tr>
+{% endif %}
+{% endmacro %}
+
+{% if failing_dest_count > 0 %}
+<div class="feed-health-banner" role="status">
+    <div class="feed-health-banner-text">
+        <svg class="icon feed-health-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>
+            <strong>{{ failing_dest_count }} destination{{ '' if failing_dest_count == 1 else 's' }} need{{ 's' if failing_dest_count == 1 else '' }} attention</strong> — recent deliveries failed.
+        </span>
+    </div>
+    <div class="health-filter-group" role="group" aria-label="Filter destinations">
+        <a href="/accounts" class="health-filter-btn{% if current_health_filter != 'error' %} is-active{% endif %}"{% if current_health_filter != 'error' %} aria-current="true"{% endif %}>All destinations ({{ total_accounts }})</a>
+        <a href="/accounts?health=error" class="health-filter-btn{% if current_health_filter == 'error' %} is-active{% endif %}"{% if current_health_filter == 'error' %} aria-current="true"{% endif %}>Needs attention ({{ failing_dest_count }})</a>
+    </div>
+</div>
+{% endif %}
+
 {% if total_accounts > 0 %}
 <section class="destinations-section" aria-labelledby="destinations-heading">
     <div class="destinations-header">
         <h2 id="destinations-heading">Destinations</h2>
         <span class="account-count count-active">{{ total_accounts }} connected</span>
     </div>
+    {% if visible_accounts > 0 %}
     {% call scrollable_table('Connected destinations') %}
     <table class="data-table destinations-table">
         <thead>
@@ -401,26 +469,33 @@
                 <th scope="col">Provider</th>
                 <th scope="col">Destination</th>
                 <th scope="col">Target</th>
+                <th scope="col">Health</th>
                 <th scope="col">Added</th>
                 <th scope="col">Actions</th>
             </tr>
         </thead>
         <tbody>
+            {% set ns = namespace(shown_first_error=false) %}
             {% for account in mastodon_accounts %}
             {% set acct_label = account.name or ('@' ~ account.username ~ '@' ~ (account.instance | replace('https://', ''))) %}
+            {% set acct_health = dest_health.get(('mastodon', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="mastodon">
                 <td data-label="Provider"><span class="badge badge-muted">Mastodon</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><code>@{{ account.username }}@{{ account.instance | replace('https://', '') }}</code></td>
+                {{ dest_health_cell('mastodon', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('mastodon', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <a href="/oauth/connect?instance={{ account.instance | urlencode }}" class="btn-sm">Reconnect{{ sr_context(acct_label) }}</a>
                     <details class="account-rotate">
                         <summary class="btn-sm">Update token{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/mastodon/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/mastodon/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-mastodon-{{ account.id }}">New access token</label>
                             <input type="password" name="access_token" id="rotate-mastodon-{{ account.id }}" value="" placeholder="Mastodon access token" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('token for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -437,29 +512,40 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('mastodon', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in email_accounts %}
             {% set acct_label = account.name or account.email %}
+            {% set acct_health = dest_health.get(('email', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="email">
                 <td data-label="Provider"><span class="badge badge-muted">Email</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target">{{ account.email }}</td>
+                {{ dest_health_cell('email', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
+                    <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('email', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <form method="post" action="/api/email-accounts/{{ account.id }}/delete" class="inline" data-confirm="Any echo that delivers to it will stop working until you point it somewhere else." data-confirm-title="Delete this email address?" data-confirm-label="Delete" data-confirm-danger="1">
                         <button type="submit" class="btn-sm btn-danger">Delete{{ sr_context(acct_label) }}</button>
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('email', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in bluesky_accounts %}
             {% set acct_label = account.name or ('@' ~ account.handle) %}
+            {% set acct_health = dest_health.get(('bluesky', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="bluesky">
                 <td data-label="Provider"><span class="badge badge-muted">Bluesky</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><code>@{{ account.handle }}</code>{% if account.auth_type == 'oauth' %} <span class="badge badge-info">OAuth</span>{% endif %}</td>
+                {{ dest_health_cell('bluesky', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('bluesky', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
@@ -470,9 +556,10 @@
                     {% else %}
                     <details class="account-rotate">
                         <summary class="btn-sm">Update credentials{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/bluesky/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/bluesky/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-bluesky-{{ account.id }}">New app password</label>
                             <input type="password" name="app_password" id="rotate-bluesky-{{ account.id }}" value="" placeholder="xxxx-xxxx-xxxx-xxxx" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('credentials for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -482,22 +569,28 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('bluesky', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in microblog_accounts %}
             {% set acct_label = account.name or account.uid %}
+            {% set acct_health = dest_health.get(('microblog', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="microblog">
                 <td data-label="Provider"><span class="badge badge-muted">Micro.blog</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><code>{{ account.uid }}</code></td>
+                {{ dest_health_cell('microblog', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('microblog', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <details class="account-rotate">
                         <summary class="btn-sm">Update token{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/microblog/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/microblog/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-microblog-{{ account.id }}">New app token</label>
                             <input type="password" name="token" id="rotate-microblog-{{ account.id }}" value="" placeholder="Micro.blog app token" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('token for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -506,22 +599,28 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('microblog', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in matrix_accounts %}
             {% set acct_label = account.name or account.room_id %}
+            {% set acct_health = dest_health.get(('matrix', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="matrix">
                 <td data-label="Provider"><span class="badge badge-muted">Matrix</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><span class="cell-stack"><code>{{ account.room_id }}</code>{% if account.matrix_user_id %}<br><small><code>{{ account.matrix_user_id }}</code> · {{ account.homeserver }}</small>{% else %}<br><small>{{ account.homeserver }}</small>{% endif %}</span></td>
+                {{ dest_health_cell('matrix', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('matrix', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <details class="account-rotate">
                         <summary class="btn-sm">Update token{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/matrix/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/matrix/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-matrix-{{ account.id }}">New access token</label>
                             <input type="password" name="access_token" id="rotate-matrix-{{ account.id }}" value="" placeholder="Matrix access token" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('token for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -530,22 +629,28 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('matrix', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in discord_accounts %}
             {% set acct_label = account.name or account.channel_id or ('Discord #' ~ account.id) %}
+            {% set acct_health = dest_health.get(('discord', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="discord">
                 <td data-label="Provider"><span class="badge badge-muted">Discord</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target">{% if account.channel_id %}<code>{{ account.channel_id }}</code>{% else %}—{% endif %}</td>
+                {{ dest_health_cell('discord', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('discord', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <details class="account-rotate">
                         <summary class="btn-sm">Update URL{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/discord/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/discord/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-discord-{{ account.id }}">New webhook URL</label>
                             <input type="password" name="webhook_url" id="rotate-discord-{{ account.id }}" value="" placeholder="https://discord.com/api/webhooks/…" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('URL for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -554,20 +659,25 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('discord', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in webhook_accounts %}
             {% set acct_label = account.name or account.url_display %}
+            {% set acct_health = dest_health.get(('webhook', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="webhook">
                 <td data-label="Provider"><span class="badge badge-muted">Webhook</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><span class="cell-stack"><code>{{ account.url_display }}</code>{% if account.header_names or account.has_body %}<br><small>{% if account.header_names %}Headers: {{ account.header_names }}{% endif %}{% if account.header_names and account.has_body %} · {% endif %}{% if account.has_body %}Custom body{% endif %}</small>{% endif %}</span></td>
+                {{ dest_health_cell('webhook', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('webhook', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <details class="account-rotate">
                         <summary class="btn-sm">Update credentials{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/webhook/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/webhook/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-webhook-url-{{ account.id }}">New webhook URL (optional)</label>
                             <input type="password" name="url" id="rotate-webhook-url-{{ account.id }}" value="" placeholder="https://hooks.example.com/feedecho" autocomplete="off">
                             <label for="rotate-webhook-headers-{{ account.id }}">New headers (optional)</label>
@@ -576,6 +686,7 @@
                                 <input type="checkbox" name="clear_headers" id="rotate-webhook-clear-headers-{{ account.id }}" value="1">
                                 <span>Clear stored headers</span>
                             </label>
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('credentials for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -584,14 +695,19 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('webhook', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in github_accounts %}
             {% set acct_label = account.name or account.repo %}
+            {% set acct_health = dest_health.get(('github', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="github">
                 <td data-label="Provider"><span class="badge badge-muted">GitHub</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><code>{{ account.repo }}</code> <small>(<code>{{ account.branch }}</code>)</small>{% if account.auth_type == 'oauth' %} <span class="badge badge-info">OAuth</span>{% endif %}</td>
+                {{ dest_health_cell('github', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('github', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
@@ -602,9 +718,10 @@
                     {% else %}
                     <details class="account-rotate">
                         <summary class="btn-sm">Update token{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/github/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/github/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-github-{{ account.id }}">New personal access token</label>
                             <input type="password" name="token" id="rotate-github-{{ account.id }}" value="" placeholder="github_pat_…" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('token for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -614,22 +731,28 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('github', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in telegram_accounts %}
             {% set acct_label = account.name or account.chat_id %}
+            {% set acct_health = dest_health.get(('telegram', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="telegram">
                 <td data-label="Provider"><span class="badge badge-muted">Telegram</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target"><code>{{ account.chat_id }}</code></td>
+                {{ dest_health_cell('telegram', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('telegram', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
                     <details class="account-rotate">
                         <summary class="btn-sm">Update token{{ sr_context('for ' ~ acct_label) }}</summary>
-                        <form method="post" action="/api/accounts/telegram/{{ account.id }}/credentials" class="account-rotate-form">
+                        <form method="post" action="/api/accounts/telegram/{{ account.id }}/credentials" class="account-rotate-form" onsubmit="return submitAccountForm(this, event)">
                             <label for="rotate-telegram-{{ account.id }}">New bot token</label>
                             <input type="password" name="bot_token" id="rotate-telegram-{{ account.id }}" value="" placeholder="123456789:AAE…" required autocomplete="off">
+                            <div class="alert alert-error account-inline-error" role="alert" hidden></div>
                             <button type="submit" class="btn-sm btn-primary">Save{{ sr_context('token for ' ~ acct_label) }}</button>
                         </form>
                     </details>
@@ -638,14 +761,19 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('telegram', account.id, acct_health, is_expanded) }}
             {% endfor %}
 
             {% for account in tumblr_accounts %}
             {% set acct_label = account.name or account.blog_name %}
+            {% set acct_health = dest_health.get(('tumblr', account.id)) %}
+            {% set is_expanded = acct_health and ((current_health_filter == 'error') or (not ns.shown_first_error)) %}
+            {% if acct_health %}{% set ns.shown_first_error = true %}{% endif %}
             <tr data-provider="tumblr">
                 <td data-label="Provider"><span class="badge badge-muted">Tumblr</span></td>
                 <td data-label="Destination">{{ account.name }}</td>
                 <td data-label="Target">{% if account.blog_url %}<a href="{{ account.blog_url | safe_url }}" target="_blank" rel="noopener noreferrer"><code>{{ account.blog_name }}</code></a>{% else %}<code>{{ account.blog_name }}</code>{% endif %}</td>
+                {{ dest_health_cell('tumblr', account.id, acct_label, acct_health, is_expanded) }}
                 <td data-label="Added"><small>{% if account.created_at %}<time class="local-time" datetime="{{ account.created_at | iso_utc }}">{{ account.created_at | utc_text }} UTC</time>{% else %}—{% endif %}</small></td>
                 <td data-label="Actions" class="action-cell">
                     <button type="button" class="btn-sm" onclick="withBusy(this, (btn) => testDestinationAccount('tumblr', {{ account.id }}, btn))">Test{{ sr_context(acct_label) }}</button>
@@ -657,10 +785,14 @@
                     </form>
                 </td>
             </tr>
+            {{ dest_error_detail_row('tumblr', account.id, acct_health, is_expanded) }}
             {% endfor %}
         </tbody>
     </table>
     {% endcall %}
+    {% elif current_health_filter == 'error' %}
+    <p class="empty-state">All destinations are healthy. <a href="/accounts">View all destinations</a>.</p>
+    {% endif %}
 </section>
 {% else %}
 <section class="card destinations-empty-state" aria-labelledby="destinations-empty-heading">

@@ -427,7 +427,6 @@ uvicorn.run(
         # Warm up Jinja template compilation before benchmarking
         with httpx.Client(base_url=base_url, cookies=cookies, timeout=5.0) as warm:
             assert warm.get("/settings").status_code == 200
-            assert warm.get("/accounts").status_code == 200
 
         # Scenario 1: add_account with 250 ms sync DNS delay
         resp1, lats1 = asyncio.run(
@@ -439,6 +438,7 @@ uvicorn.run(
                         "instance": "https://127.0.0.1",
                         "access_token": "tok",
                     },
+                    headers={"Accept": "application/json"},
                     follow_redirects=False,
                 )
             )

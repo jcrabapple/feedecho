@@ -148,3 +148,51 @@ class TestDashboardStatusRendering:
         _add_post("success", "s-1", posted_at="2026-08-24 06:46:00")
         page = client.get("/").text
         assert 'datetime="2026-08-24T06:46:00Z"' in page
+
+
+def _seed_email_destination(name: str = "Daily Digest", email: str = "digest@example.com"):
+    with get_db() as db:
+        db.execute(
+            "INSERT INTO feeds (name, url) VALUES (?, ?)",
+            ("Test Feed", "https://example.com/feed.xml"),
+        )
+        db.execute(
+            "INSERT INTO email_accounts (name, email) VALUES (?, ?)",
+            (name, email),
+        )
+        db.execute(
+            "INSERT INTO echoes (feed_id, destination_type, destination_id, template) "
+            "VALUES (?, ?, ?, ?)",
+            (1, "email", 1, "{{ title }}"),
+        )
+        db.execute(
+            "INSERT INTO posted_items (echo_id, item_id, item_title, item_url,"
+            " status, posted_at, attempt_count) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (1, "email-1", "Email Item", "https://example.com/email-item",
+             "success", "2026-08-24 06:46:00", 0),
+        )
+
+
+class TestEmailDestinationLabelFormatting:
+    def test_dashboard_shows_email_name_and_address(self, client, temp_db):
+        _seed_email_destination()
+        resp = client.get("/")
+        assert resp.status_code == 200
+        # Both the echoes table and the recent posts table render name (email)
+        assert "<code>Daily Digest (digest@example.com)</code>" in resp.text
+        assert '<td data-label="Destination">Daily Digest (digest@example.com)</td>' in resp.text
+
+    def test_echoes_shows_email_name_and_address(self, client, temp_db):
+        _seed_email_destination()
+        resp = client.get("/echoes")
+        assert resp.status_code == 200
+        assert '<code class="dest-name">Daily Digest (digest@example.com)</code>' in resp.text
+
+    def test_history_shows_email_name_and_separate_instance_cell(self, client, temp_db):
+        _seed_email_destination()
+        resp = client.get("/history")
+        assert resp.status_code == 200
+        assert "Daily Digest<br><small>digest@example.com</small>" in resp.text
+        assert "Daily Digest (digest@example.com)" not in resp.text
+

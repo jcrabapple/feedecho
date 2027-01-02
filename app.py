@@ -1821,74 +1821,23 @@ def dashboard(request: Request):
             "SELECT * FROM feeds WHERE deleted_at IS NULL AND user_id = ? ORDER BY name",
             (uid,),
         ).fetchall()
-        echoes = db.execute("""
+        echoes = db.execute(f"""
             SELECT e.*, f.name as feed_name,
-                   CASE
-                     WHEN e.destination_type = 'mastodon' THEN '@' || a.username || '@' || REPLACE(a.instance, 'https://', '')
-                     WHEN e.destination_type = 'email' THEN ea.name || ' (' || ea.email || ')'
-                     WHEN e.destination_type = 'bluesky' THEN '@' || b.handle
-                     WHEN e.destination_type = 'microblog' THEN mb.name
-                     WHEN e.destination_type = 'matrix' THEN mx.name
-                     WHEN e.destination_type = 'discord' THEN dc.name
-                     WHEN e.destination_type = 'telegram' THEN tg.name
-                     WHEN e.destination_type = 'webhook' THEN wh.name
-                     WHEN e.destination_type = 'github' THEN gh.name
-                     WHEN e.destination_type = 'tumblr' THEN tb.name
-                   END as destination_name
+                   {_DESTINATION_LABEL_SQL} as destination_name
             FROM echoes e
             JOIN feeds f ON e.feed_id = f.id
-            LEFT JOIN accounts a ON e.destination_type = 'mastodon' AND e.destination_id = a.id AND a.user_id = e.user_id
-            LEFT JOIN email_accounts ea ON e.destination_type = 'email' AND e.destination_id = ea.id AND ea.user_id = e.user_id
-            LEFT JOIN bluesky_accounts b ON e.destination_type = 'bluesky' AND e.destination_id = b.id AND b.user_id = e.user_id
-            LEFT JOIN microblog_accounts mb ON e.destination_type = 'microblog' AND e.destination_id = mb.id AND mb.user_id = e.user_id
-            LEFT JOIN matrix_accounts mx ON e.destination_type = 'matrix' AND e.destination_id = mx.id AND mx.user_id = e.user_id
-            LEFT JOIN discord_accounts dc ON e.destination_type = 'discord' AND e.destination_id = dc.id AND dc.user_id = e.user_id
-            LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
-            LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
-            LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
-            LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id
+            {_DESTINATION_JOINS_SQL}
             WHERE e.deleted_at IS NULL AND e.user_id = ?
             ORDER BY e.created_at DESC
         """, (uid,)).fetchall()
-        recent_posts = db.execute("""
+        recent_posts = db.execute(f"""
             SELECT pi.*, f.name as feed_name, e.destination_type as destination_type,
-                   CASE
-                     WHEN e.destination_type = 'mastodon' THEN '@' || a.username || '@' || REPLACE(a.instance, 'https://', '')
-                     WHEN e.destination_type = 'email' THEN ea.name || ' (' || ea.email || ')'
-                     WHEN e.destination_type = 'bluesky' THEN '@' || b.handle
-                     WHEN e.destination_type = 'microblog' THEN mb.name
-                     WHEN e.destination_type = 'matrix' THEN mx.name
-                     WHEN e.destination_type = 'discord' THEN dc.name
-                     WHEN e.destination_type = 'telegram' THEN tg.name
-                     WHEN e.destination_type = 'webhook' THEN wh.name
-                     WHEN e.destination_type = 'github' THEN gh.name
-                     WHEN e.destination_type = 'tumblr' THEN tb.name
-                   END as account_name,
-                   CASE
-                     WHEN e.destination_type = 'mastodon' THEN a.instance
-                     WHEN e.destination_type = 'email' THEN ea.email
-                     WHEN e.destination_type = 'bluesky' THEN b.pds
-                     WHEN e.destination_type = 'microblog' THEN mb.uid
-                     WHEN e.destination_type = 'matrix' THEN mx.homeserver
-                     WHEN e.destination_type = 'discord' THEN dc.channel_id
-                     WHEN e.destination_type = 'telegram' THEN tg.chat_id
-                     WHEN e.destination_type = 'webhook' THEN wh.url
-                     WHEN e.destination_type = 'github' THEN gh.repo
-                     WHEN e.destination_type = 'tumblr' THEN tb.blog_url
-                   END as instance
+                   {_DESTINATION_LABEL_SQL} as account_name,
+                   {_DESTINATION_INSTANCE_SQL} as instance
             FROM posted_items pi
             JOIN echoes e ON pi.echo_id = e.id
             JOIN feeds f ON e.feed_id = f.id
-            LEFT JOIN accounts a ON e.destination_type = 'mastodon' AND e.destination_id = a.id AND a.user_id = e.user_id
-            LEFT JOIN email_accounts ea ON e.destination_type = 'email' AND e.destination_id = ea.id AND ea.user_id = e.user_id
-            LEFT JOIN bluesky_accounts b ON e.destination_type = 'bluesky' AND e.destination_id = b.id AND b.user_id = e.user_id
-            LEFT JOIN microblog_accounts mb ON e.destination_type = 'microblog' AND e.destination_id = mb.id AND mb.user_id = e.user_id
-            LEFT JOIN matrix_accounts mx ON e.destination_type = 'matrix' AND e.destination_id = mx.id AND mx.user_id = e.user_id
-            LEFT JOIN discord_accounts dc ON e.destination_type = 'discord' AND e.destination_id = dc.id AND dc.user_id = e.user_id
-            LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
-            LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
-            LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
-            LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id
+            {_DESTINATION_JOINS_SQL}
             WHERE e.user_id = ?
             ORDER BY pi.posted_at DESC
             LIMIT 20
@@ -3498,33 +3447,13 @@ def _echoes_page_context(db, uid: int) -> dict:
     refusal — the page's queries must not drift between the two entry
     points.
     """
-    echoes = db.execute("""
+    echoes = db.execute(f"""
         SELECT e.*, f.name as feed_name,
-               CASE
-                 WHEN e.destination_type = 'mastodon' THEN '@' || a.username || '@' || REPLACE(a.instance, 'https://', '')
-                 WHEN e.destination_type = 'email' THEN ea.name || ' (' || ea.email || ')'
-                 WHEN e.destination_type = 'bluesky' THEN '@' || b.handle
-                 WHEN e.destination_type = 'microblog' THEN mb.name
-                 WHEN e.destination_type = 'matrix' THEN mx.name
-                 WHEN e.destination_type = 'discord' THEN dc.name
-                 WHEN e.destination_type = 'telegram' THEN tg.name
-                 WHEN e.destination_type = 'webhook' THEN wh.name
-                 WHEN e.destination_type = 'github' THEN gh.name
-                 WHEN e.destination_type = 'tumblr' THEN tb.name
-               END as destination_name,
+               {_DESTINATION_LABEL_SQL} as destination_name,
                a.booster_enabled as dest_booster_enabled
         FROM echoes e
         JOIN feeds f ON e.feed_id = f.id
-        LEFT JOIN accounts a ON e.destination_type = 'mastodon' AND e.destination_id = a.id AND a.user_id = e.user_id
-        LEFT JOIN email_accounts ea ON e.destination_type = 'email' AND e.destination_id = ea.id AND ea.user_id = e.user_id
-        LEFT JOIN bluesky_accounts b ON e.destination_type = 'bluesky' AND e.destination_id = b.id AND b.user_id = e.user_id
-        LEFT JOIN microblog_accounts mb ON e.destination_type = 'microblog' AND e.destination_id = mb.id AND mb.user_id = e.user_id
-        LEFT JOIN matrix_accounts mx ON e.destination_type = 'matrix' AND e.destination_id = mx.id AND mx.user_id = e.user_id
-        LEFT JOIN discord_accounts dc ON e.destination_type = 'discord' AND e.destination_id = dc.id AND dc.user_id = e.user_id
-        LEFT JOIN telegram_accounts tg ON e.destination_type = 'telegram' AND e.destination_id = tg.id AND tg.user_id = e.user_id
-        LEFT JOIN webhook_accounts wh ON e.destination_type = 'webhook' AND e.destination_id = wh.id AND wh.user_id = e.user_id
-        LEFT JOIN github_accounts gh ON e.destination_type = 'github' AND e.destination_id = gh.id AND gh.user_id = e.user_id
-        LEFT JOIN tumblr_accounts tb ON e.destination_type = 'tumblr' AND e.destination_id = tb.id AND tb.user_id = e.user_id
+        {_DESTINATION_JOINS_SQL}
         WHERE e.deleted_at IS NULL AND e.user_id = ?
         ORDER BY e.created_at DESC
     """, (uid,)).fetchall()
@@ -3761,14 +3690,17 @@ def echoes_new_page(request: Request, feed: str = ""):
     )
 
 
-# Post history: one label per destination type, the instance/handle detail
-# behind it, and the joins that resolve both across the five destination
-# tables. Held as constants because /history renders them AND its filter
-# dropdowns are built from them — inlining the SQL twice let the page and its
-# filter options drift apart.
-_HISTORY_ACCOUNT_LABEL_SQL = """CASE
+# Shared destination SQL fragments across /, /echoes, and /history: one label
+# per destination type, the instance/handle detail behind it, and the LEFT JOIN
+# chain across all 10 destination tables. Dashboard and /echoes include the
+# email address in the label because they do not render a separate instance
+# cell; /history keeps ea.name because its template renders post.instance
+# directly below post.account_name.
+def _destination_label_sql(include_email: bool) -> str:
+    email_expr = "ea.name || ' (' || ea.email || ')'" if include_email else "ea.name"
+    return f"""CASE
                      WHEN e.destination_type = 'mastodon' THEN '@' || a.username || '@' || REPLACE(a.instance, 'https://', '')
-                     WHEN e.destination_type = 'email' THEN ea.name
+                     WHEN e.destination_type = 'email' THEN {email_expr}
                      WHEN e.destination_type = 'bluesky' THEN '@' || b.handle
                      WHEN e.destination_type = 'microblog' THEN mb.name
                      WHEN e.destination_type = 'matrix' THEN mx.name
@@ -3779,7 +3711,11 @@ _HISTORY_ACCOUNT_LABEL_SQL = """CASE
                      WHEN e.destination_type = 'tumblr' THEN tb.name
                    END"""
 
-_HISTORY_ACCOUNT_INSTANCE_SQL = """CASE
+
+_DESTINATION_LABEL_SQL = _destination_label_sql(include_email=True)
+_HISTORY_ACCOUNT_LABEL_SQL = _destination_label_sql(include_email=False)
+
+_DESTINATION_INSTANCE_SQL = """CASE
                      WHEN e.destination_type = 'mastodon' THEN a.instance
                      WHEN e.destination_type = 'email' THEN ea.email
                      WHEN e.destination_type = 'bluesky' THEN b.pds
@@ -3792,7 +3728,7 @@ _HISTORY_ACCOUNT_INSTANCE_SQL = """CASE
                      WHEN e.destination_type = 'tumblr' THEN tb.blog_url
                    END"""
 
-_HISTORY_DESTINATION_JOINS_SQL = """
+_DESTINATION_JOINS_SQL = """
             LEFT JOIN accounts a ON e.destination_type = 'mastodon' AND e.destination_id = a.id AND a.user_id = e.user_id
             LEFT JOIN email_accounts ea ON e.destination_type = 'email' AND e.destination_id = ea.id AND ea.user_id = e.user_id
             LEFT JOIN bluesky_accounts b ON e.destination_type = 'bluesky' AND e.destination_id = b.id AND b.user_id = e.user_id
@@ -3828,7 +3764,7 @@ _HISTORY_DESTINATION_OPTIONS_SQL = f"""
                    e.destination_id as destination_id,
                    {_HISTORY_ACCOUNT_LABEL_SQL} as account_name
             FROM active_dests e
-            {_HISTORY_DESTINATION_JOINS_SQL}
+            {_DESTINATION_JOINS_SQL}
             ORDER BY 3
         """
 
@@ -3856,9 +3792,9 @@ def _history_posts_sql(where_sql: str, *, ascending: bool = False) -> str:
         )
         SELECT e.*,
                {_HISTORY_ACCOUNT_LABEL_SQL} as account_name,
-               {_HISTORY_ACCOUNT_INSTANCE_SQL} as instance
+               {_DESTINATION_INSTANCE_SQL} as instance
         FROM page e
-        {_HISTORY_DESTINATION_JOINS_SQL}
+        {_DESTINATION_JOINS_SQL}
         ORDER BY {outer_order}
     """
 

@@ -222,7 +222,10 @@ class TestReaderPr2bApiAndPins:
         assert 'aria-label="Manage saved search Solo Search"' in html
         assert 'class="reader-saved-banner"' in html
         assert "<p>Para A</p><p>Para B</p>" in html
-        assert 'href="/reader?folder=3&view=unread&fulltext=1">Solo Folder</a>' in html
+        assert (
+            'href="/reader?folder=3&view=unread&fulltext=1" title="Solo Folder">'
+            '<span class="reader-folder-label">Solo Folder</span></a>'
+        ) in html
 
         r_ren = client.post("/api/saved-searches/7/rename", data={"name": "Solo Renamed"}, follow_redirects=False)
         assert r_ren.status_code == 303
@@ -1353,4 +1356,114 @@ class TestReaderBrowserPr2b:
                 f"{width}px .reader-feeds-close overlaps .reader-saved-searches: {metrics}"
             )
             assert metrics["scrollW"] <= width, f"{width}px horizontal overflow: {metrics['scrollW']}"
+
+    def test_sidebar_actions_wrap_and_folder_label_ellipsis(self, pr2b_browser):
+        page = pr2b_browser["page"]
+        base = pr2b_browser["base_url"]
+        db_path = pr2b_browser["db_path"]
+        page.set_cookie(base, "feedecho_session", pr2b_browser["cookies"]["reader"])
+
+        long_name = "SuperLongUnbrokenFolderNameForEllipsisOverflowVerification2027"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO folders (id, user_id, name, position) VALUES (99, 201, ?, 99)",
+                (long_name,),
+            )
+            conn.execute(
+                "INSERT INTO feeds (id, name, url, poll_interval, read_enabled, folder_id, user_id)"
+                " VALUES (99, 'Long Folder Feed', 'https://example.com/long.xml', 15, 1, 99, 201)"
+            )
+            conn.commit()
+
+        try:
+            for width, height in ((1280, 800), (390, 844), (320, 568)):
+                page.goto(f"{base}/reader?view=all", width, height, theme="dark")
+                is_mobile = width <= 720
+                metrics = page.eval(
+                    f"""(() => {{
+                        if ({'true' if is_mobile else 'false'}) {{
+                            document.querySelector('.reader-feeds-toggle').click();
+                        }}
+                        const aside = document.getElementById('reader-feeds-sidebar');
+                        const main = document.querySelector('.reader-main');
+                        const asideRect = aside.getBoundingClientRect();
+                        const mainRect = main.getBoundingClientRect();
+                        const actionBtns = Array.from(aside.querySelectorAll('.reader-feeds-actions .btn-sm')).map((b) => {{
+                            const r = b.getBoundingClientRect();
+                            return {{
+                                text: b.textContent.trim(),
+                                left: r.left,
+                                right: r.right,
+                                top: r.top,
+                                bottom: r.bottom,
+                                width: r.width,
+                                height: r.height,
+                            }};
+                        }});
+                        const group = aside.querySelector('.reader-folder-group[data-folder-id="99"]');
+                        const link = group.querySelector('.reader-folder-link');
+                        const label = group.querySelector('.reader-folder-label');
+                        const meta = group.querySelector('.reader-folder-meta');
+                        const linkRect = link.getBoundingClientRect();
+                        const metaRect = meta.getBoundingClientRect();
+                        const labelStyle = getComputedStyle(label);
+                        return {{
+                            asideRect: {{ left: asideRect.left, right: asideRect.right, width: asideRect.width }},
+                            mainLeft: mainRect.left,
+                            actionBtns,
+                            linkTitle: link.getAttribute('title'),
+                            linkHeight: linkRect.height,
+                            linkRight: linkRect.right,
+                            metaRight: metaRect.right,
+                            labelDisplay: labelStyle.display,
+                            labelTextOverflow: labelStyle.textOverflow,
+                            labelOverflowX: labelStyle.overflowX,
+                            labelWhiteSpace: labelStyle.whiteSpace,
+                            labelScrollW: label.scrollWidth,
+                            labelClientW: label.clientWidth,
+                            scrollW: document.documentElement.scrollWidth,
+                        }};
+                    }})()"""
+                )
+
+                assert len(metrics["actionBtns"]) == 3, f"{width}px expected 3 action buttons: {metrics}"
+                heights = [b["height"] for b in metrics["actionBtns"]]
+                assert max(heights) - min(heights) <= 1.0, (
+                    f"{width}px action button heights misaligned: {metrics['actionBtns']}"
+                )
+                for btn in metrics["actionBtns"]:
+                    assert btn["left"] >= metrics["asideRect"]["left"] - 0.5, (
+                        f"{width}px button overflows sidebar left: {btn} vs {metrics['asideRect']}"
+                    )
+                    assert btn["right"] <= metrics["asideRect"]["right"] + 0.5, (
+                        f"{width}px button overflows sidebar right: {btn} vs {metrics['asideRect']}"
+                    )
+                    if is_mobile:
+                        assert btn["height"] >= 44 and btn["width"] >= 44, (
+                            f"{width}px mobile action button < 44x44: {btn}"
+                        )
+                    else:
+                        assert btn["right"] <= metrics["mainLeft"] + 0.5, (
+                            f"{width}px desktop button overlaps .reader-main: {btn} vs mainLeft={metrics['mainLeft']}"
+                        )
+
+                assert metrics["linkTitle"] == long_name, f"{width}px missing title tooltip: {metrics}"
+                assert metrics["linkHeight"] >= 44, f"{width}px folder link height < 44: {metrics}"
+                assert metrics["labelDisplay"] == "block", f"{width}px label display != block: {metrics}"
+                assert metrics["labelTextOverflow"] == "ellipsis", f"{width}px label textOverflow != ellipsis: {metrics}"
+                assert metrics["labelOverflowX"] == "hidden", f"{width}px label overflowX != hidden: {metrics}"
+                assert metrics["labelWhiteSpace"] == "nowrap", f"{width}px label whiteSpace != nowrap: {metrics}"
+                assert metrics["labelScrollW"] > metrics["labelClientW"], (
+                    f"{width}px long folder label did not truncate: {metrics}"
+                )
+                assert metrics["metaRight"] <= metrics["asideRect"]["right"] + 0.5, (
+                    f"{width}px .reader-folder-meta pushed outside sidebar: {metrics}"
+                )
+                assert metrics["scrollW"] <= width, f"{width}px horizontal overflow: {metrics['scrollW']}"
+        finally:
+            with sqlite3.connect(db_path) as conn:
+                conn.execute("DELETE FROM feeds WHERE id = 99")
+                conn.execute("DELETE FROM folders WHERE id = 99")
+                conn.commit()
+
 

@@ -2712,11 +2712,15 @@ def feeds_page(
         if f["next_check_after"]
     }
     added_feed = next((f for f in all_feeds if f["id"] == added_feed_id), None) if added_feed_id else None
+    folder_error = _FOLDER_ERROR_MESSAGES.get(
+        (request.query_params.get("folder_error") or "").strip(), ""
+    )
     return render(
         "feeds.html",
         request,
         feeds=feeds,
         folders=folders,
+        folder_error=folder_error,
         feed_echoes=feed_echoes,
         add_url=add or "",
         add_name=name or "",
@@ -5014,6 +5018,9 @@ def reader_page(
         if feed_id is not None
         else None
     )
+    folder_error = _FOLDER_ERROR_MESSAGES.get(
+        (request.query_params.get("folder_error") or "").strip(), ""
+    )
     return render(
         "reader.html",
         request,
@@ -5021,6 +5028,7 @@ def reader_page(
         selected_feed=selected_feed,
         total_feeds=total_feeds,
         folders=folders,
+        folder_error=folder_error,
         items=items,
         next_cursor=next_cursor,
         max_item_id=max_item_id,
@@ -7203,10 +7211,32 @@ def delete_saved_search(request: Request, search_id: int):
 
 # ── Folders API ─────────────────────────────────────────────────────────────
 
+_FOLDER_ERROR_MESSAGES: dict[str, str] = {
+    "invalid_name": "Folder name must be between 1 and 60 characters",
+    "duplicate": "Folder already exists",
+    "not_found": "Folder not found",
+}
+
+
 def _safe_folder_return_to(return_to: str) -> str:
     if return_to in ("/feeds", "/reader", "/reader?manage=1"):
         return return_to
     return "/feeds"
+
+
+def _folder_error_redirect(
+    error_code: str, return_to: str = "", next: str = ""
+) -> RedirectResponse:
+    if return_to:
+        target = _safe_folder_return_to(return_to)
+        if target == "/reader":
+            target = "/reader?manage=1"
+    elif next == "reader":
+        target = "/reader?manage=1"
+    else:
+        target = "/feeds"
+    sep = "&" if "?" in target else "?"
+    return RedirectResponse(url=f"{target}{sep}folder_error={error_code}", status_code=303)
 
 
 @app.post("/api/folders")
@@ -7214,14 +7244,18 @@ def create_folder(request: Request, name: str = Form(...), return_to: str = Form
     uid = current_user_id(request)
     name = " ".join(name.strip().split())
     if not (1 <= len(name) <= 60):
-        raise HTTPException(status_code=400, detail="Folder name must be between 1 and 60 characters")
+        if _prefers_html(request):
+            return _folder_error_redirect("invalid_name", return_to, next)
+        raise HTTPException(status_code=400, detail=_FOLDER_ERROR_MESSAGES["invalid_name"])
     with get_db() as db:
         existing = db.execute(
             "SELECT id FROM folders WHERE user_id = ? AND LOWER(name) = ?",
             (uid, name.lower()),
         ).fetchone()
         if existing:
-            raise HTTPException(status_code=409, detail="Folder already exists")
+            if _prefers_html(request):
+                return _folder_error_redirect("duplicate", return_to, next)
+            raise HTTPException(status_code=409, detail=_FOLDER_ERROR_MESSAGES["duplicate"])
         max_pos = db.execute(
             "SELECT COALESCE(MAX(position), 0) AS m FROM folders WHERE user_id = ?",
             (uid,),
@@ -7244,20 +7278,26 @@ def rename_folder(request: Request, folder_id: int, name: str = Form(...), retur
     uid = current_user_id(request)
     name = " ".join(name.strip().split())
     if not (1 <= len(name) <= 60):
-        raise HTTPException(status_code=400, detail="Folder name must be between 1 and 60 characters")
+        if _prefers_html(request):
+            return _folder_error_redirect("invalid_name", return_to, next)
+        raise HTTPException(status_code=400, detail=_FOLDER_ERROR_MESSAGES["invalid_name"])
     with get_db() as db:
         folder = db.execute(
             "SELECT id FROM folders WHERE id = ? AND user_id = ?",
             (folder_id, uid),
         ).fetchone()
         if not folder:
-            raise HTTPException(status_code=404, detail="Folder not found")
+            if _prefers_html(request):
+                return _folder_error_redirect("not_found", return_to, next)
+            raise HTTPException(status_code=404, detail=_FOLDER_ERROR_MESSAGES["not_found"])
         dup = db.execute(
             "SELECT id FROM folders WHERE user_id = ? AND LOWER(name) = ? AND id != ?",
             (uid, name.lower(), folder_id),
         ).fetchone()
         if dup:
-            raise HTTPException(status_code=409, detail="Folder already exists")
+            if _prefers_html(request):
+                return _folder_error_redirect("duplicate", return_to, next)
+            raise HTTPException(status_code=409, detail=_FOLDER_ERROR_MESSAGES["duplicate"])
         db.execute(
             "UPDATE folders SET name = ? WHERE id = ? AND user_id = ?",
             (name, folder_id, uid),

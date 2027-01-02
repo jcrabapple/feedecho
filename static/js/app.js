@@ -5812,6 +5812,7 @@ async function readerModalChangeFolder(feedId, selectEl) {
         readerOpenManageModal();
         if (window.history && history.replaceState) {
             params.delete('manage');
+            params.delete('folder_error');
             const qs = params.toString();
             history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
         }

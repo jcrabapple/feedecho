@@ -5039,7 +5039,13 @@ async function readerDeleteEmptyFolder(btn) {
     const folderId = btn.dataset.folderId || '';
     const folderName = btn.dataset.folderName || 'this folder';
     if (!folderId) return;
-    if (typeof confirm === 'function' && !confirm(`Delete empty folder "${folderName}"?`)) {
+    const confirmed = await feConfirm({
+        title: `Delete folder '${folderName}'?`,
+        message: 'This empty folder will be removed from your sidebar.',
+        confirmLabel: 'Delete folder',
+        danger: true,
+    });
+    if (!confirmed) {
         return;
     }
     btn.disabled = true;

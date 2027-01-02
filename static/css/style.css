@@ -3505,7 +3505,7 @@ details.account-section > summary:hover { background: var(--surface-light); }
 .reader-item:hover { border-color: var(--border); }
 .reader-item summary { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.85rem 1.05rem; cursor: pointer; list-style: none; }
 .reader-item summary::-webkit-details-marker { display: none; }
-.reader-item-title { font-family: var(--font-serif); font-size: 1.15rem; font-weight: 500; line-height: 1.32; }
+.reader-item-title { font-family: var(--font-serif); font-size: 1.15rem; font-weight: 500; line-height: 1.32; overflow-wrap: anywhere; min-width: 0; }
 .reader-item.unread .reader-item-title { font-weight: 700; }
 .reader-item.unread .reader-item-title::before {
     content: '';
@@ -3518,7 +3518,7 @@ details.account-section > summary:hover { background: var(--surface-light); }
     vertical-align: 0.1em;
 }
 .reader-item.reader-auto-read { opacity: 0.62; }
-.reader-item-meta { color: var(--text-muted); font-size: 0.82rem; }
+.reader-item-meta { color: var(--text-muted); font-size: 0.82rem; overflow-wrap: anywhere; min-width: 0; }
 .reader-item-body { padding: 0.1rem 1.05rem 1.05rem; display: flex; flex-direction: column; gap: 0.8rem; }
 .reader-item-content { color: var(--text); line-height: 1.65; overflow-wrap: anywhere; }
 .reader-item-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
@@ -6156,6 +6156,33 @@ button.provider-picker-btn.is-active {
     max-height: 12rem;
     overflow-y: auto;
     margin-top: 0.4rem;
+}
+
+@media (max-width: 640px) {
+    .reader-manage-feed-item {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.5rem;
+        padding: 0.65rem 0.7rem;
+    }
+    .reader-manage-feed-toggle {
+        flex: none;
+        width: 100%;
+    }
+    .reader-manage-feed-name {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        min-width: 0;
+    }
+    .reader-manage-folder-select {
+        width: 100%;
+        min-width: 0;
+        max-width: none;
+        min-height: 44px;
+        padding: 0.45rem 0.6rem;
+    }
 }
 
 /* Post History: two-row filter card, bulk action bar, and keyset pagination */

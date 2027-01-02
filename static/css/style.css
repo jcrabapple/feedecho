@@ -39,6 +39,7 @@
     --nav-bg: oklch(0.18 0.014 var(--hue-neutral) / 0.88);
     --border: oklch(0.305 0.018 var(--hue-neutral));
     --border-subtle: oklch(0.255 0.015 var(--hue-neutral));
+    --border-control: oklch(0.55 0.020 var(--hue-neutral));
     --text: oklch(0.945 0.006 var(--hue-neutral));
     --text-muted: oklch(0.71 0.014 var(--hue-neutral));
 
@@ -78,6 +79,7 @@
     --nav-bg: oklch(0.995 0.003 var(--hue-neutral) / 0.90);
     --border: oklch(0.878 0.010 var(--hue-neutral));
     --border-subtle: oklch(0.922 0.008 var(--hue-neutral));
+    --border-control: oklch(0.60 0.018 var(--hue-neutral));
     --text: oklch(0.20 0.016 var(--hue-neutral));
     --text-muted: oklch(0.455 0.018 var(--hue-neutral));
 
@@ -189,7 +191,7 @@ input[type="checkbox"] {
     height: 18px;
     min-width: 18px;
     min-height: 18px;
-    border: 1.5px solid var(--border);
+    border: 1.5px solid var(--border-control);
     border-radius: 5px;
     background: var(--input-bg);
     display: inline-grid;
@@ -221,6 +223,12 @@ input[type="checkbox"]:focus-visible {
 input[type="checkbox"]:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
 }
 
 /* ---------- Navbar ---------- */
@@ -373,7 +381,7 @@ input[type="checkbox"]:disabled {
 }
 .nav-logout {
     background: var(--surface-light);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius-sm);
     padding: 0.35rem 0.65rem;
@@ -392,7 +400,7 @@ input[type="checkbox"]:disabled {
 /* Theme toggle */
 .theme-toggle {
     background: var(--surface-light);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius-sm);
     padding: 0.35rem 0.5rem;
@@ -415,7 +423,7 @@ input[type="checkbox"]:disabled {
 .nav-menu-toggle {
     display: none;
     background: var(--surface-light);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius-sm);
     padding: 0.35rem 0.65rem;
@@ -997,7 +1005,7 @@ a.stat-card:hover {
 }
 .inline-form input, .inline-form select, .inline-form textarea {
     padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     color: var(--text);
@@ -1127,7 +1135,7 @@ a.stat-card:hover {
     min-width: 9.5rem;
     max-width: 16rem;
     padding: 0.45rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background-color: var(--input-bg);
     color: var(--text);
@@ -1285,7 +1293,7 @@ fieldset.compose-fieldset > legend {
 .form-row textarea {
     margin-top: 0.3rem;
     padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background-color: var(--input-bg);
     color: var(--text);
@@ -2162,13 +2170,13 @@ button[aria-disabled="true"], .btn[aria-disabled="true"], .btn-sm[aria-disabled=
 
 .btn-secondary {
     background: var(--surface-light);
-    border-color: var(--border);
+    border-color: var(--border-control);
     color: var(--text);
     font-weight: 550;
 }
 .btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--border);
-    border-color: var(--border);
+    border-color: var(--border-control);
     color: var(--text);
     text-decoration: none;
 }
@@ -2178,7 +2186,7 @@ button[aria-disabled="true"], .btn[aria-disabled="true"], .btn-sm[aria-disabled=
     font-size: 0.8rem;
     font-weight: 550;
     background: var(--surface-light);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     color: var(--text);
     text-decoration: none;
     margin-right: 0.25rem;
@@ -2186,7 +2194,7 @@ button[aria-disabled="true"], .btn[aria-disabled="true"], .btn-sm[aria-disabled=
     min-height: 34px;
 }
 a.btn-sm { min-height: 44px; min-width: 44px; }
-.btn-sm:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--border); border-color: var(--border); color: var(--text); text-decoration: none; }
+.btn-sm:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--border); border-color: var(--border-control); color: var(--text); text-decoration: none; }
 .btn-primary {
     background: var(--primary);
     border-color: var(--primary);
@@ -2655,7 +2663,7 @@ code {
 .auth-input {
     width: 100%;
     padding: 0.65rem 0.8rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     font-size: 0.95rem;
     background: var(--input-bg);
@@ -3265,7 +3273,7 @@ textarea[aria-invalid="true"]:focus,
     align-items: flex-start;
     gap: 0.5rem;
     padding: 0.65rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     cursor: pointer;
@@ -3517,7 +3525,7 @@ details.account-section > summary:hover { background: var(--surface-light); }
     margin-right: 0.55rem;
     vertical-align: 0.1em;
 }
-.reader-item.reader-auto-read { opacity: 0.62; }
+.reader-item.reader-auto-read .reader-item-title { color: var(--text-muted); }
 .reader-item-meta { color: var(--text-muted); font-size: 0.82rem; }
 .reader-item-body { padding: 0.1rem 1.05rem 1.05rem; display: flex; flex-direction: column; gap: 0.8rem; }
 .reader-item-content { color: var(--text); line-height: 1.65; overflow-wrap: anywhere; }
@@ -3621,7 +3629,7 @@ details.account-section > summary:hover { background: var(--surface-light); }
 .reader-search input[type="search"] {
     flex: 1 1 140px; min-width: 0; min-height: 44px;
     padding: 0.45rem 0.85rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text);
@@ -3947,7 +3955,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .compose-dest-label {
     display: inline-flex; align-items: center; gap: 0.45rem;
     padding: 0.35rem 0.7rem; min-height: 44px; min-width: 44px;
-    box-sizing: border-box; border: 1px solid var(--border);
+    box-sizing: border-box; border: 1px solid var(--border-control);
     border-radius: var(--radius-sm); background: var(--surface-light);
     font-size: 0.84rem; cursor: pointer; user-select: none;
     transition: border-color 0.12s ease, background 0.12s ease;
@@ -3970,13 +3978,13 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 }
 .compose-comment-input {
     flex: 1 1 12rem; min-width: 0; padding: 0.45rem 0.65rem;
-    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    border: 1px solid var(--border-control); border-radius: var(--radius-sm);
     background: var(--input-bg); color: var(--text);
     font-size: 0.85rem; min-height: 40px;
 }
 .reader-compose textarea {
     width: 100%; box-sizing: border-box; padding: 0.65rem 0.8rem;
-    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    border: 1px solid var(--border-control); border-radius: var(--radius-sm);
     background: var(--input-bg); color: var(--text);
     font-family: inherit; font-size: 0.94rem; resize: vertical; min-height: 92px;
 }
@@ -3991,7 +3999,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .compose-checkbox-inline { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.86rem; font-weight: 600; cursor: pointer; }
 .compose-alt-label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.78rem; color: var(--text-muted); font-weight: 600; }
 .compose-alt-label input {
-    padding: 0.4rem 0.65rem; border: 1px solid var(--border);
+    padding: 0.4rem 0.65rem; border: 1px solid var(--border-control);
     border-radius: var(--radius-sm); background: var(--input-bg);
     color: var(--text); font-size: 0.85rem; width: 100%; box-sizing: border-box; min-height: 38px;
 }
@@ -4105,7 +4113,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 .queue-cadence-field input[type="time"],
 .queue-cadence-field select {
     padding: 0.45rem 0.65rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     color: var(--text);
@@ -4135,7 +4143,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     min-height: 44px;
     min-width: 44px;
     box-sizing: border-box;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     color: var(--text);
@@ -4174,7 +4182,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     min-height: 44px;
     padding: 0.35rem 0.55rem;
     box-sizing: border-box;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     color: var(--text-muted);
@@ -4266,7 +4274,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
 }
 .queue-dest-filter {
     padding: 0.45rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text);
@@ -4359,7 +4367,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     width: 100%;
     box-sizing: border-box;
     padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     color: var(--text);
@@ -4469,7 +4477,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     width: 100%;
     box-sizing: border-box;
     padding: 0.45rem 0.65rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text);
@@ -4664,7 +4672,7 @@ a.reader-badge-delivery:hover { opacity: 0.85; text-decoration: underline; }
     padding: 0.45rem 0.7rem;
     font-size: 0.84rem;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--input-bg);
     color: var(--text);
 }
@@ -5050,7 +5058,7 @@ button.badge-error-toggle:hover {
     width: 100%;
     padding: 0.5rem 0.75rem;
     min-height: 44px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--input-bg);
     color: var(--text);
@@ -5381,7 +5389,7 @@ button.settings-tab:focus-visible {
 button.provider-picker-btn {
     background: var(--surface-light);
     color: var(--text);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     box-shadow: none;
     padding: 0.45rem 0.85rem;
@@ -5447,7 +5455,7 @@ button.provider-picker-btn.is-active {
 .echo-route-grid > .form-field > select {
     margin-top: 0.3rem;
     padding: 0.5rem 2.25rem 0.5rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background-color: var(--input-bg);
     color: var(--text);
@@ -6196,7 +6204,7 @@ button.provider-picker-btn.is-active {
     width: 100%;
     margin: 0;
     padding: 0.45rem 0.75rem 0.45rem 2.25rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background-color: var(--input-bg);
     color: var(--text);
@@ -6231,7 +6239,7 @@ button.provider-picker-btn.is-active {
 .history-date-field input[type="date"] {
     margin: 0;
     padding: 0.4rem 0.65rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background-color: var(--input-bg);
     color: var(--text);
